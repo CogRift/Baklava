@@ -91,6 +91,88 @@ test("sandbox RPC enforces message-size and per-second call limits", async () =>
   close(); port2.close();
 });
 
+test("sandbox RPC cancellation aborts the supervisor-owned network signal", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const session = Object.freeze({ appId: "com.test.cancel", uid: "u1" });
+  let networkSignal;
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const close = createApplicationRpcBroker({
+    api: {
+      network: {
+        request: async (_session, _url, _options, context) => {
+          networkSignal = context.signal;
+          markStarted();
+          await new Promise((resolve, reject) => {
+            context.signal.addEventListener("abort", () => reject(context.signal.reason), { once: true });
+          });
+        }
+      }
+    },
+    session,
+    apiShape: { network: ["request"] },
+    port: port1
+  });
+  const response = new Promise(resolve => {
+    const listener = event => {
+      if (event.data?.type !== "RPC_RESPONSE" || event.data.id !== 81) return;
+      port2.removeEventListener("message", listener);
+      resolve(event.data);
+    };
+    port2.addEventListener("message", listener);
+    port2.start();
+  });
+  port2.postMessage({
+    type: "RPC_REQUEST", id: 81, module: "network", method: "request",
+    args: ["https://example.com/resource", { method: "GET", cache: false }]
+  });
+  await started;
+  assert.equal(networkSignal.aborted, false);
+  port2.postMessage({ type: "RPC_CANCEL", id: 81 });
+  const result = await response;
+  assert.equal(networkSignal.aborted, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "ECANCELED");
+  assert.equal(result.error.name, "AbortError");
+  close();
+  port2.close();
+});
+
+test("closing the application RPC broker aborts all active operations", async () => {
+  const { port1, port2 } = new MessageChannel();
+  let networkSignal;
+  let markStarted;
+  let markAborted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const aborted = new Promise(resolve => { markAborted = resolve; });
+  const close = createApplicationRpcBroker({
+    api: {
+      network: {
+        request: async (_session, _url, _options, context) => {
+          networkSignal = context.signal;
+          markStarted();
+          await new Promise(resolve => context.signal.addEventListener("abort", () => {
+            markAborted();
+            resolve();
+          }, { once: true }));
+        }
+      }
+    },
+    session: { appId: "com.test.close", uid: "u1" },
+    apiShape: { network: ["request"] },
+    port: port1
+  });
+  port2.postMessage({
+    type: "RPC_REQUEST", id: 82, module: "network", method: "request",
+    args: ["https://example.com/resource", { method: "GET", cache: false }]
+  });
+  await started;
+  close();
+  await aborted;
+  assert.equal(networkSignal.aborted, true);
+  port2.close();
+});
+
 test("sandbox rewrites relative module imports into package-scoped import-map aliases", () => {
   const modules = prepareSandboxModules({
     "code/main.js": 'import { answer } from "./lib/math.js"; export function mount() { return answer; }',

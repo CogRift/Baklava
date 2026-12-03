@@ -124,11 +124,33 @@ test("Kernel refuses to boot when an audit record is deleted from the middle of 
 test("audit journal persistence failure makes later Kernel-gated mutations fail closed", async () => {
   const base = new MemoryDurableStateStore();
   let breakJournal = false;
+  const leaseMap = new WeakMap();
   const store = {
     persistent: false,
     get: key => base.get(key),
     list: prefix => base.list(prefix),
     getOrCreateCryptoKey: (key, crypto) => base.getOrCreateCryptoKey(key, crypto),
+    acquireLease: async (key, options) => {
+      const lease = await base.acquireLease(key, options);
+      const wrapped = Object.freeze({
+        renew: () => lease.renew(),
+        release: () => lease.release(),
+        commit: operations => {
+          if (breakJournal && operations.some(item => item.key.startsWith("security/audit/"))) {
+            throw Object.assign(new Error("simulated audit write failure"), { code: "EIO" });
+          }
+          return lease.commit(operations);
+        }
+      });
+      leaseMap.set(wrapped, lease);
+      return wrapped;
+    },
+    commitWithLeases: (leases, operations) => {
+      if (breakJournal && operations.some(item => item.key.startsWith("security/audit/"))) {
+        throw Object.assign(new Error("simulated audit write failure"), { code: "EIO" });
+      }
+      return base.commitWithLeases(leases.map(lease => leaseMap.get(lease) || lease), operations);
+    },
     commit: operations => {
       if (breakJournal && operations.some(item => item.key.startsWith("security/audit/"))) {
         throw Object.assign(new Error("simulated audit write failure"), { code: "EIO" });

@@ -127,6 +127,18 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   }),
 
   Object.freeze({
+    id: "system-api.publishers.manage",
+    systemOnly: true,
+    category: "system",
+    label: { ru: "Доверие к издателям", en: "Manage publisher trust" },
+    description: {
+      ru: "Регистрация, отзыв и ротация ключей издателей системных модулей и приложений.",
+      en: "Enroll, revoke and rotate publisher keys for system extensions and applications."
+    },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
     id: "system-api.migrations.manage",
     systemOnly: true,
     category: "system",

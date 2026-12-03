@@ -171,7 +171,9 @@ export class MockKernel {
   #compiled = new Map();
   #transformOperations = new Map();
   #installedApps = new Map();
+  #appRegistrySeals = new Map();
   #durableStore;
+  #publisherKeyResolver;
   #preinstalledAppIds = new Set();
   #preinstallSuppressed = new Set();
   #appRecoveryPromise;
@@ -183,10 +185,17 @@ export class MockKernel {
   #gate = Promise.resolve();
   #nextSequence = 1;
 
-  constructor({ platformAnchor = false, cryptoProvider = globalThis.crypto, durableStore = null, preinstalledAppIds = [] } = {}) {
+  constructor({
+    platformAnchor = false,
+    cryptoProvider = globalThis.crypto,
+    durableStore = null,
+    preinstalledAppIds = [],
+    publisherKeyResolver = null
+  } = {}) {
     if (!cryptoProvider?.subtle) throw new Error("WebCrypto is required (use localhost or HTTPS)");
     this.#crypto = globalThis.crypto?.subtle?.sign ? globalThis.crypto : cryptoProvider;
     this.#durableStore = durableStore;
+    this.#publisherKeyResolver = typeof publisherKeyResolver === "function" ? publisherKeyResolver : null;
     if (!Array.isArray(preinstalledAppIds) || preinstalledAppIds.some(id => typeof id !== "string" || !SAFE_ID.test(id))) {
       throw new KernelError("EINVAL", "Invalid trusted base-image application catalogue");
     }
@@ -205,11 +214,7 @@ export class MockKernel {
       platform_monotonic_anchor: platformAnchor ? "mock-present" : null,
       profile_reason: platformAnchor ? "mock anchor enabled" : "platform monotonic anchor unavailable"
     }, null, 2)));
-    // Browser prototype durability shim for the source graph; the real OS stores this under /state/.
-    try {
-      const storedGraph = globalThis.localStorage?.getItem("baklava:kernel:visual-graph:v1");
-      if (storedGraph) this.#files.set("/state/visual-graph.json", bytes(storedGraph));
-    } catch { /* Private browsing/quota failures leave the mock FS in memory-only mode. */ }
+    // VisualGraph is persisted by the Kernel Durable State Store below; application code never touches browser storage.
     this.#auditJournalReadyPromise = this.#recoverAuditJournal().catch(error => {
       this.#auditJournalError = error instanceof KernelError
         ? error : new KernelError("E_AUDIT_INTEGRITY", String(error?.message || error));
@@ -928,7 +933,12 @@ export class MockKernel {
   async #verifyBapSignature(entries, signatureEnvelope) {
     const payload = await packageSignaturePayload(entries, this.#crypto);
     if (signatureEnvelope?.algorithm === "Ed25519") {
-      const encodedPublicKey = TRUSTED_BAP_PUBLISHERS.get(signatureEnvelope.key_id);
+      const builtInPublicKey = TRUSTED_BAP_PUBLISHERS.get(signatureEnvelope.key_id);
+      const encodedPublicKey = builtInPublicKey || (
+        typeof signatureEnvelope.publisher === "string" && this.#publisherKeyResolver
+          ? await this.#publisherKeyResolver(signatureEnvelope.publisher, signatureEnvelope.key_id, "bap")
+          : null
+      );
       if (!encodedPublicKey) throw new KernelError("E_INTEGRITY", "BAP publisher is not trusted: " + signatureEnvelope.key_id);
       const signature = decodeHex(signatureEnvelope.signature);
       if (signature.byteLength !== 64) throw new KernelError("E_INTEGRITY", "Ed25519 signature must be 64 bytes");
@@ -1032,6 +1042,7 @@ export class MockKernel {
           this.#files.set("/" + meta.namespace + "/" + appId + "/" + path, content.slice());
         }
         this.#installedApps.set(appId, record);
+        this.#appRegistrySeals.set(appId, meta.seal);
         restored++;
       } catch (error) {
         quarantined++;
@@ -1237,6 +1248,7 @@ export class MockKernel {
       if (previous) {
         this.#invalidateAppSessions(appId);
         this.#installedApps.delete(appId);
+        this.#appRegistrySeals.delete(appId);
         for (const [key, grant] of [...this.#grants.entries()]) {
           if (grant.appId === appId) this.#grants.delete(key);
         }
@@ -1250,7 +1262,35 @@ export class MockKernel {
     const namespaceRoot = "/" + loaded.record.namespace + "/" + appId + "/";
     for (const [path, content] of loaded.entries) this.#files.set(namespaceRoot + path, content.slice());
     this.#installedApps.set(appId, loaded.record);
+    this.#appRegistrySeals.set(appId, loaded.meta.seal);
     return loaded.record;
+  }
+
+  // Permission decisions need a fresh registry check, not a second full package
+  // read/signature pass. The package was publisher-verified during boot/install;
+  // the sealed descriptor detects cross-tab install, update, move or uninstall.
+  async #refreshInstalledAppForPermissionDecision(appId) {
+    if (!this.#durableStore) return this.#installedApps.get(appId) || null;
+    const previous = this.#installedApps.get(appId) || null;
+    const knownSeal = this.#appRegistrySeals.get(appId);
+    if (!previous || typeof knownSeal !== "string") return this.#refreshInstalledApp(appId);
+
+    const meta = await this.#durableStore.get("apps/" + appId + "/meta");
+    if (!meta) return this.#refreshInstalledApp(appId);
+    if (meta.schema !== "bap-installed-v1" ||
+        !Array.isArray(meta.entryPaths) || meta.entryPaths.length < 2 || meta.entryPaths.length > 1000 ||
+        new Set(meta.entryPaths).size !== meta.entryPaths.length ||
+        typeof meta.signature !== "string" ||
+        !Number.isSafeInteger(meta.signatureBytesLength) || meta.signatureBytesLength < 1 ||
+        meta.signatureBytesLength > 4096 ||
+        !["apps", "priv-app"].includes(meta.namespace) ||
+        await this.#verifyAppRegistrySeal(appId, meta) !== true) {
+      throw new KernelError("E_INTEGRITY", "Durable installed app registry descriptor is invalid");
+    }
+    if (meta.seal === knownSeal && meta.namespace === previous.namespace) return previous;
+    // Another trusted Kernel instance changed the package descriptor. Perform
+    // the complete publisher-signature and file-tree recovery before deciding.
+    return this.#refreshInstalledApp(appId);
   }
 
   get audit() {
@@ -2139,7 +2179,7 @@ export class MockKernel {
           ? await this.#durableStore.get("apps/" + appId + "/meta")
           : null;
         const hasManagedApp = this.#installedApps.has(appId) || durableMeta !== null;
-        const app = hasManagedApp ? await this.#refreshInstalledApp(appId) : null;
+        const app = hasManagedApp ? await this.#refreshInstalledAppForPermissionDecision(appId) : null;
         if (hasManagedApp && !app) {
           throw new KernelError("ENOENT", "Application was uninstalled before permission decision");
         }
@@ -2175,6 +2215,46 @@ export class MockKernel {
     );
   }
 
+  async #readVisualGraphState() {
+    const key = "state/visual-graph";
+    let record = null;
+    if (this.#durableStore?.get) {
+      record = await this.#durableStore.get(key);
+    } else {
+      const value = this.#files.get("/state/visual-graph.json");
+      if (value) {
+        try { record = JSON.parse(text(value)); }
+        catch { throw new KernelError("E_INTEGRITY", "VisualGraph memory record is malformed"); }
+      }
+    }
+    if (!record) return { generation: 0, graph: null };
+    if (record.schema !== "visual-graph-v1" ||
+        !Number.isSafeInteger(record.generation) || record.generation < 1 ||
+        !record.graph || typeof record.graph !== "object" || Array.isArray(record.graph) ||
+        typeof record.seal !== "string" || !/^(?:[a-f0-9]{2}){32}$/i.test(record.seal)) {
+      throw new KernelError("E_INTEGRITY", "VisualGraph durable record is malformed");
+    }
+    const { seal, ...payload } = record;
+    const valid = await this.#crypto.subtle.verify(
+      "HMAC",
+      await this.#masterKeyPromise,
+      decodeHex(seal),
+      encoder.encode(JSON.stringify(payload))
+    );
+    if (!valid) throw new KernelError("E_INTEGRITY", "VisualGraph HMAC verification failed");
+    return { generation: record.generation, graph: structuredClone(record.graph) };
+  }
+
+  async #sealVisualGraphRecord(payload) {
+    const signature = new Uint8Array(await this.#crypto.subtle.sign(
+      "HMAC",
+      await this.#masterKeyPromise,
+      encoder.encode(JSON.stringify(payload))
+    ));
+    const seal = [...signature].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    return { ...payload, seal };
+  }
+
   async _system(authority, operation, ...args) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel system service only");
     switch (operation) {
@@ -2186,7 +2266,8 @@ export class MockKernel {
           "system.app-manager", "system.permissions", "system.network", "system.cache",
           "device.location", "device.camera",
           "system-api.dynarouter.read", "system-api.dynarouter.edit", "system-api.graph.execute",
-          "system-api.objects.global.read", "system-api.objects.global.write", "network.configure"
+          "system-api.objects.global.read", "system-api.objects.global.write",
+          "system-api.publishers.manage", "network.configure"
         ].includes(capability)) throw new KernelError("EACCES", "Not a builtin capability");
         this.#grants.set(principalKey(session) + ":" + capability + ":{}", {
           scope: {}, capability, session, appId: session.appId, uid: session.uid, grantedAt: Date.now()
@@ -2246,26 +2327,47 @@ export class MockKernel {
         return JSON.parse(text(value));
       }
       case "visualGraphRead": {
-        const value = this.#files.get("/state/visual-graph.json");
-        if (!value) return { generation: 0, graph: null };
-        return JSON.parse(text(value));
+        return await this.#readVisualGraphState();
       }
       case "visualGraphCommit": {
         const [graph, expectedGeneration] = args;
         const path = "/state/visual-graph.json";
-        const currentBytes = this.#files.get(path);
-        const current = currentBytes ? JSON.parse(text(currentBytes)) : { generation: 0, graph: null };
-        if (current.generation !== expectedGeneration) throw new KernelError("ESTALE", "VisualGraph changed since it was read");
-        const generation = current.generation + 1;
-        const snapshot = structuredClone(graph);
-        snapshot.generation = generation;
-        const serialized = JSON.stringify({ generation, graph: snapshot });
-        if (serialized.length > 4 * 1024 * 1024) throw new KernelError("EFBIG", "VisualGraph exceeds the 4 MiB kernel limit");
-        try { globalThis.localStorage?.setItem("baklava:kernel:visual-graph:v1", serialized); }
-        catch { throw new KernelError("ENOSPC", "VisualGraph could not be persisted by the browser storage adapter"); }
-        this.#files.set(path, bytes(serialized));
-        this.#auditEvent("router.visual_graph.commit", null, { generation, nodes: snapshot.nodes.length, edges: snapshot.edges.length });
-        return { generation, committed: true };
+        const key = "state/visual-graph";
+        const lease = this.#durableStore?.acquireLease
+          ? await this.#durableStore.acquireLease("locks/state/visual-graph", {
+              ttlMs: 15000,
+              cryptoProvider: this.#crypto
+            })
+          : null;
+        if (this.#durableStore && !lease) {
+          throw new KernelError("ENOSYS", "Durable VisualGraph commits require fenced storage leases");
+        }
+        try {
+          const current = await this.#readVisualGraphState();
+          if (current.generation !== expectedGeneration) {
+            throw new KernelError("ESTALE", "VisualGraph changed since it was read");
+          }
+          const generation = current.generation + 1;
+          const snapshot = structuredClone(graph);
+          snapshot.generation = generation;
+          const payload = { schema: "visual-graph-v1", generation, graph: snapshot };
+          const serialized = JSON.stringify(payload);
+          if (serialized.length > 4 * 1024 * 1024) {
+            throw new KernelError("EFBIG", "VisualGraph exceeds the 4 MiB kernel limit");
+          }
+          const record = await this.#sealVisualGraphRecord(payload);
+          if (lease) {
+            await lease.commit([{ type: "put", key, value: record }]);
+          } else {
+            this.#files.set(path, bytes(JSON.stringify(record)));
+          }
+          this.#auditEvent("router.visual_graph.commit", null, {
+            generation, nodes: snapshot.nodes.length, edges: snapshot.edges.length
+          });
+          return { generation, committed: true };
+        } finally {
+          await lease?.release?.().catch(() => {});
+        }
       }
       case "cachePut": {
         const [sha, value] = args;
@@ -2376,7 +2478,7 @@ export class MockKernel {
       "device.location", "device.camera",
       "system-api.kernel.modules.install", "system-api.kernel.modules.manage",
       "system-api.extensions.install", "system-api.extensions.manage",
-      "system-api.migrations.manage",
+      "system-api.publishers.manage", "system-api.migrations.manage",
       "system-api.dynarouter.read", "system-api.dynarouter.edit", "system-api.graph.execute",
       "system-api.objects.global.read", "system-api.objects.global.write", "network.configure"
     ].includes(capability)) throw new KernelError("EACCES", "Not a builtin capability");
@@ -2517,6 +2619,7 @@ export class MockKernel {
         }
         await lease.renew();
         await lease.commit(operations);
+        this.#appRegistrySeals.set(manifest.id, meta.seal);
       }
       // Publish into the in-memory namespace only after the durable transaction commits.
       const stagingPrefix = `/apps/${manifest.id}/staging/`;
@@ -2641,6 +2744,7 @@ export class MockKernel {
             await appLease.renew();
             for (const lease of leases) await lease.renew();
             await this.#durableStore.commitWithLeases([appLease, ...leases], finalOperations);
+            this.#appRegistrySeals.set(appId, nextMeta.seal);
 
             const nextRecord = Object.freeze({
               id: validation.id,
@@ -2772,6 +2876,7 @@ export class MockKernel {
       }
       this.#invalidateAppSessions(appId);
       this.#installedApps.delete(appId);
+      this.#appRegistrySeals.delete(appId);
       this.#auditEvent("app.uninstall.commit", null, { appId, scopedDataRemoved: true });
       return true;
     }));
@@ -2810,6 +2915,7 @@ export class MockKernel {
         nextMeta.seal = await this.#appRegistrySeal(appId, nextMeta);
         await lease.renew();
         await lease.commit([{ type: "put", key: metaKey, value: nextMeta }]);
+        this.#appRegistrySeals.set(appId, nextMeta.seal);
       }
       // The in-memory namespace changes only after its durable registry update.
       for (const [path, value] of moved) this.#files.set(path, value.slice());
@@ -2872,7 +2978,7 @@ export class MockKernel {
     const normalizedScope = enabled ? normalizeGrantScope(capability, scope) : {};
     return this.#withDurableLease("apps/locks/" + appId, async lease =>
       this.#withGate(async () => {
-        const app = await this.#refreshInstalledApp(appId);
+        const app = await this.#refreshInstalledAppForPermissionDecision(appId);
         if (!app) throw new KernelError("ENOENT", "Application is not installed");
         if (!app.requested.includes(capability)) {
           throw new KernelError("EACCES", "Application did not request this permission");

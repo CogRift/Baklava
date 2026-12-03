@@ -98,5 +98,6 @@
   "addBlock": "Добавить блок",
   "nodeCountShort": "{count} блоков",
   "paletteToggle": "Узлы",
-  "paletteTitle": "Блоки"
+  "paletteTitle": "Блоки",
+  "appliedRuntime": "Изменения применены · поколение {generation} · Router {routerGeneration} · выполнение {executionGeneration}"
 }

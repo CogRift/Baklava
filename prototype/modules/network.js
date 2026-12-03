@@ -17,6 +17,15 @@ function normalizeHeaders(input = {}) {
   return headers;
 }
 
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    const reason = signal.reason instanceof Error ? signal.reason : new Error("Network request was cancelled");
+    reason.name = "AbortError";
+    if (typeof reason.code !== "string") reason.code = "ECANCELED";
+    throw reason;
+  }
+}
+
 async function readBounded(response, limit) {
   const declared = Number(response.headers.get("content-length") || 0);
   if (declared > limit) throw new KernelError("EFBIG", "Network response exceeds configured limit");
@@ -105,6 +114,8 @@ export class NetworkService {
   }
 
   async request(session, input, options = {}, executionContext = {}) {
+    const signal = executionContext.signal || null;
+    throwIfAborted(signal);
     const url = new URL(input);
     if (url.protocol !== "https:" || url.username || url.password) {
       throw new KernelError("EACCES", "Only credential-free HTTPS URLs are allowed");
@@ -142,7 +153,8 @@ export class NetworkService {
         }
       }, {
         generation: executionContext.generation ?? this.#router.status().generation,
-        capabilityScope: { origin: url.origin, method }
+        capabilityScope: { origin: url.origin, method },
+        signal
       });
     }
     const cacheable = method === "GET" && options.cache !== false && !headers.authorization;
@@ -153,10 +165,12 @@ export class NetworkService {
         const cached = await this.#cache.get(cacheKey);
         const metadata = this.#responseMeta.get(cacheKey) || { status: 200, statusText: "OK", headers: {} };
         const sha256 = await this.#cache.digest(cached);
+        throwIfAborted(signal);
         await this.#services.networkAudit(session, "network.cache.hit", {
           origin, method, bytes: cached.byteLength, sha256
         });
         await this.#services.auditPermissionUse?.(session, "network.egress", "network.cache.hit");
+        throwIfAborted(signal);
         return { ...metadata, body: cached, sha256, fromCache: true, url: url.href };
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
@@ -192,8 +206,10 @@ export class NetworkService {
           redirect: "error",
           credentials: "omit",
           referrerPolicy: "no-referrer",
-          cache: "no-store"
+          cache: "no-store",
+          signal: signal || undefined
         });
+        throwIfAborted(signal);
         return {
           status: response.status,
           statusText: response.statusText,
@@ -202,13 +218,16 @@ export class NetworkService {
           url: finalUrl.href
         };
       },
-      { origin, method, generation: executionContext.generation ?? null }
+      { origin, method, generation: executionContext.generation ?? null, signal }
     );
 
+    throwIfAborted(signal);
     const result = pipeline.response;
     if (!(result.body instanceof Uint8Array)) result.body = toBytes(result.body);
     if (result.body.byteLength > maxBytes) throw new KernelError("EFBIG", "Network middleware exceeded response size limit");
+    throwIfAborted(signal);
     if (cacheable && result.status >= 200 && result.status < 300) {
+      throwIfAborted(signal);
       const cached = await this.#cache.put(cacheKey, result.body);
       result.sha256 = cached.sha256;
       this.#responseMeta.delete(cacheKey);
@@ -217,6 +236,7 @@ export class NetworkService {
     } else {
       result.sha256 = await this.#cache.digest(result.body);
     }
+    throwIfAborted(signal);
     result.fromCache = false;
     await this.#services.networkAudit(session, "network.request", {
       origin, method, status: result.status, bytes: result.body.byteLength,

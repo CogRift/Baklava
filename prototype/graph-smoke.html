@@ -9,37 +9,65 @@ async function waitFor(fn,label,timeout=12000){
   while(Date.now()<end){try{const v=fn();if(v)return v;}catch{}await sleep(100);}
   throw new Error("Timeout: "+label);
 }
+function generation(status){
+  const match=String(status||"").match(/(?:generation|поколение)\s*(\d+)/i);
+  return match?Number(match[1]):null;
+}
+function nodeCount(doc){
+  const text=doc.querySelector("[data-graph-count]")?.textContent||"";
+  const match=text.match(/\d+/);
+  return match?Number(match[0]):0;
+}
+async function apply(doc){
+  const button=doc.querySelector(".graph-apply-button");
+  if(!button||button.hidden)throw new Error("Apply button did not become available");
+  button.click();
+  await waitFor(()=>{
+    const current=doc.querySelector(".graph-apply-button");
+    return current?.hidden&&!current.disabled&&generation(doc.querySelector("[data-graph-status]")?.textContent)!==null;
+  },"durable graph commit",30000);
+  return generation(doc.querySelector("[data-graph-status]")?.textContent);
+}
 try{
   const doc=await waitFor(()=>frame.contentDocument?.querySelector(".graph-app")?frame.contentDocument:null,"editor module");
-  await waitFor(()=>doc.querySelector("[data-graph-status]")?.textContent.includes("VisualGraph сохранён"),"initial graph save");
-  const status=()=>doc.querySelector("[data-graph-status]").textContent;
-  const count=()=>doc.querySelector("[data-graph-count]").textContent;
-  const before=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
-  const beforeNodes=before.graph.nodes.length;
-  const paths=new Set(before.graph.nodes.map(n=>n.routePath).filter(Boolean));
-  if(!["audio.out.speaker","fs.io.transform","ui.design","network.egress"].every(p=>paths.has(p)))throw new Error("Router path coverage incomplete: "+[...paths]);
+  const status=()=>doc.querySelector("[data-graph-status]")?.textContent||"";
+  const applyButton=doc.querySelector(".graph-apply-button");
+  await waitFor(()=>doc.querySelector("[data-graph-count]")&&doc.querySelectorAll(".drawflow-node").length>0,"initial graph load");
+  const beforeNodes=nodeCount(doc);
+  if(beforeNodes<4)throw new Error("System VisualGraph appears incomplete: "+beforeNodes+" nodes");
   if(doc.querySelector("[data-view]"))throw new Error("Unexpected separate graph/navigation item");
-  doc.querySelector('[data-add="system"]').click();
-  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>before.generation&&s.graph.nodes.length===beforeNodes+1?s:null;},"add node commit");
-  const afterAdd=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
-  const node=doc.querySelector(".drawflow-node");
-  node.click();
+  const paletteAdd=()=>doc.querySelector("[data-system-palette] button[data-component='Button']");
+  const add=paletteAdd();
+  if(!add)throw new Error("System node palette is unavailable");
+  add.click();
+  await waitFor(()=>nodeCount(doc)===beforeNodes+1&&!doc.querySelector(".graph-apply-button")?.hidden,"add node draft");
+  const afterAdd=await apply(doc);
+  const addedNode=[...doc.querySelectorAll(".drawflow-node")].at(-1);
+  if(!addedNode)throw new Error("No graph node is rendered");
+  addedNode.click();
   const label=await waitFor(()=>doc.querySelector(".graph-inspector-field input"),"inspector input");
-  label.value="Smoke edited node";label.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}));
-  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>afterAdd.generation&&s.graph.nodes.some(n=>n.label==="Smoke edited node")?s:null;},"rename commit");
-  const renamed=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
-  const remove=doc.querySelector(".graph-node-delete");
-  if(!remove)throw new Error("Delete control is missing");
-  const countBeforeRemove=renamed.graph.nodes.length;
+  label.value="Smoke edited node";
+  label.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}));
+  await waitFor(()=>!doc.querySelector(".graph-apply-button")?.hidden,"rename draft");
+  const afterRename=await apply(doc);
+  paletteAdd().click();
+  await waitFor(()=>nodeCount(doc)===beforeNodes+2&&!doc.querySelector(".graph-apply-button")?.hidden,"second add draft");
+  const afterSecondAdd=await apply(doc);
+  const deleteTarget=[...doc.querySelectorAll(".drawflow-node")].at(-1);
+  deleteTarget?.click();
+  const remove=await waitFor(()=>doc.querySelector(".graph-node-delete"),"delete control");
+  const countBeforeRemove=nodeCount(doc);
   remove.click();
-  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>renamed.generation&&s.graph.nodes.length===countBeforeRemove-1?s:null;},"remove commit");
-  const final=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  await waitFor(()=>nodeCount(doc)===countBeforeRemove-1&&!doc.querySelector(".graph-apply-button")?.hidden,"remove draft");
+  const finalGeneration=await apply(doc);
   const geometry=[...doc.querySelectorAll(".drawflow-node")].slice(0,3).map(n=>{const r=n.getBoundingClientRect();return Math.round(r.x)+","+Math.round(r.y)+","+Math.round(r.width)+"x"+Math.round(r.height)}).join(" | ");
-  out.textContent="ROUTE COVERAGE: PASS · "+[...paths].join(", ")+"\nNO SEPARATE NETWORK TAB: PASS\nADD NODE: PASS\nRENAME NODE: PASS\nDELETE NODE: PASS\nSAVED GENERATION: "+final.generation+"\nNODE COUNT: "+beforeNodes+" → "+final.graph.nodes.length+"\nLIVE NODES: "+doc.querySelectorAll(".drawflow-node").length+"\nGEOMETRY: "+geometry+"\nSTATUS: "+status();
-  frame.src="/";
-  await waitFor(()=>frame.contentDocument?.querySelector("[data-graph-status]")?.textContent.includes("VisualGraph загружен"),"reload graph");
-  const reload=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
-  if(reload.generation!==final.generation||!reload.graph.nodes.some(n=>n.label==="Smoke edited node"))throw new Error("Graph failed to persist after reload");
+  out.textContent="INITIAL GENERATION: "+beforeGeneration+"\nADD NODE: PASS · generation "+afterAdd+"\nRENAME NODE: PASS · generation "+afterRename+"\nDELETE NODE: PASS · generation "+finalGeneration+"\nNODE COUNT: "+beforeNodes+" → "+nodeCount(doc)+"\nLIVE NODES: "+doc.querySelectorAll(".drawflow-node").length+"\nGEOMETRY: "+geometry+"\nSTATUS: "+status();
+  const reloadedPage=new Promise(resolve=>frame.addEventListener("load",resolve,{once:true}));
+  frame.src="/?visual-graph-smoke="+Date.now();
+  await reloadedPage;
+  const reloaded=await waitFor(()=>frame.contentDocument?.querySelector(".graph-app")?frame.contentDocument:null,"editor reload");
+  await waitFor(()=>generation(reloaded.querySelector("[data-graph-status]")?.textContent)===finalGeneration,"durable graph reload");
+  if(![...reloaded.querySelectorAll(".drawflow-node")].some(n=>n.textContent.includes("Smoke edited node")))throw new Error("Edited node is missing after reload");
   out.textContent+="\nRELOAD PERSISTENCE: PASS";
 }catch(error){out.textContent="FAIL: "+(error.stack||error);}
 </script>

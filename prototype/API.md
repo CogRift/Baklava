@@ -161,3 +161,58 @@ The mock routes require the corresponding capability and a matching
 `{ mode: "mock", mockId }` grant. They return deterministic test descriptors,
 not a real GPS fix, camera stream or browser device handle. The administrative
 `system.permissions` route remains restricted to the trusted system Permissions app.
+
+
+## Request cancellation and System Extension packages (0.9.0)
+
+### Network request cancellation
+
+Sandboxed applications may pass a standard AbortSignal as the signal property of the final network options object. The MessagePort broker strips it from the serialized arguments, owns the corresponding AbortController and forwards only the signal to the trusted NetworkService.
+
+```js
+const controller = new AbortController();
+const request = core.network.request("https://example.com/data", {
+  method: "GET",
+  signal: controller.signal
+});
+controller.abort();
+await request;
+```
+
+Cancellation rejects the matching request with AbortError/ECANCELED. It propagates through the network middleware, transport and active RTOS dispatch. Cancelling one RTOS call does not terminate the route Worker. Closing the app session aborts all outstanding RPC operations. An extension handler that performs non-abortable external work must implement its own cancellation contract; the supervisor still blocks delivery/cache commit after revocation or cancellation.
+
+### System Extension package manager
+
+System Extension management is a trusted bootstrap API, not an ordinary application Core facade:
+
+| API | Contract |
+|---|---|
+| `env.systemExtensions.previewArchive(file)` | Parse a .bsm package and return descriptor identity, digest status, publisher/key IDs and signature-trust status without activating it. |
+| `env.systemExtensions.installArchive(actor, file, {confirmed:true})` | Install the package through the existing staged lifecycle after explicit confirmation and successful external trust verification. Missing confirmation returns ECANCELED. |
+
+The .bsm ZIP layout is:
+
+- `extension.json`: System Extension descriptor.
+- `payload.json`: declarative payload / trusted loader metadata.
+- `files/**`: optional package resources.
+- `signature.json`: Ed25519 publisher, key ID, SHA-256 digest and signature envelope.
+
+Build a package with `node tools/sign-system-extension.mjs <source-dir> <output.bsm>`. The signing tool reads a private Ed25519 key from `BAKLAVA_EXTENSION_PRIVATE_KEY` or `~/.config/baklava/keys/dev-publisher-private.pem`; the key is never written to the project. Set `BAKLAVA_EXTENSION_PUBLISHER` and `BAKLAVA_EXTENSION_KEY_ID` to identify the enrolled publisher key. The bootstrap trust verifier remains deny-by-default unless a trusted publisher provider is explicitly configured.
+
+
+## Publisher Trust Store (0.9.0)
+
+env.publisherTrust is a trusted bootstrap service and is never exported through the third-party application Core facade. All management methods require the system-only system-api.publishers.manage capability.
+
+| API | Contract |
+|---|---|
+| publisherTrust.enroll(actor, {publisher, keyId, publicKeySpki, usages}) | Enroll an Ed25519 SPKI public key. Usages are explicitly scoped to bap, system-extension, kernel-module or migration. Key IDs are immutable and cannot be reused after revocation. |
+| publisherTrust.revoke(actor, publisher, keyId, reason?) | Revoke a key immediately. New .bap and .bsm verification attempts using it are denied. |
+| publisherTrust.rotate(actor, {publisher, oldKeyId, newKeyId, publicKeySpki, usages, reason?}) | Atomically revoke the active key and enroll the new key under a new ID with one fenced commit. |
+| publisherTrust.list(actor, {publisher?, status?}) | List HMAC-verified public-key records and revocation state. |
+| publisherTrust.resolvePublicKey(publisher, keyId, usage) | Internal trust lookup; returns SPKI only for active keys whose usage scope matches. Do not expose this method to ordinary applications. |
+| publisherTrust.verifySystemExtension(packageRecord) | Verify the .bsm Ed25519 envelope against the enrolled system-extension trust key. |
+
+The registry stores public keys only. Each record is HMAC-sealed with a non-extractable Durable State Store key; enrollment/revocation/rotation use per-publisher durable leases. A missing, revoked, usage-mismatched or modified record fails closed. BAP verification resolves dynamically enrolled keys with usage bap; the built-in release key is a separate immutable anchor.
+
+The backend is implemented; an administrative trust UI, offline root recovery and production publisher governance are not yet implemented.

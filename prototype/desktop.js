@@ -1,4 +1,4 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.8.5";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.8.6";
 import { mountGraphEditor } from "./priv-app/com.system.dynarouter.ui/entry.js";
 import { mountPermissions } from "./priv-app/com.system.permissions/entry.js";
 import { mountSettings } from "./priv-app/com.system.settings/entry.js";
@@ -18,7 +18,7 @@ import { provisionPreinstalledApps } from "./modules/preinstalled-apps.js?v=0.8.
 import { SYSTEM_IMAGE_PACKAGES } from "./modules/system-image-packages.js?v=0.8.4";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.8.4";
+} from "./modules/application-sandbox.js?v=0.9.0";
 
 const env = createPrototypeEnvironment({
   preinstalledAppIds: SYSTEM_IMAGE_PACKAGES.map(item => item.id)

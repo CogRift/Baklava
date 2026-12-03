@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.0 — Abortable sandbox RPC, System Extension archives and Publisher Trust
+
+### Added
+- Added RPC_CANCEL and per-request supervisor AbortControllers. Closing an app RPC broker aborts every active request.
+
+### Fixed
+- Permission grants and denials no longer re-read every file in an already boot-verified `.bap` package. The Kernel checks its HMAC-sealed registry descriptor and reuses the trusted in-memory manifest only while the descriptor remains identical; a cross-tab update, move or uninstall still forces full package/signature validation before a decision.
+- Raised the default Router per-call watchdog from 5 to 15 seconds to tolerate slower mobile IndexedDB and WebCrypto operations while retaining a bounded fail-closed timeout.
+- IndexedDB prefix listing now uses a primary-key range instead of cloning every record in the database for each namespace recovery query.
+- Propagated AbortSignal through the sandbox network facade, Dynarouter middleware/transport and RTOS per-call dispatch. A single cancelled RTOS call no longer terminates its route Worker.
+- Added a separate .bsm System Extension ZIP format with extension.json, payload.json, optional files/** resources and an Ed25519 publisher signature envelope.
+- Added System Extension archive preview and explicitly confirmed staged installation APIs, plus tools/sign-system-extension.mjs for offline package signing.
+- Added a durable Publisher Trust Store for Ed25519 SPKI keys, usage-scoped enrollment, revocation, atomic key rotation and listing. HMAC-sealed trust records use fenced per-publisher commits and fail closed on tampering.
+- Connected dynamic publisher trust to both .bsm System Extension verification and .bap application installation; revoking a key immediately rejects subsequent package installs.
+- Added a dedicated system-only system-api.publishers.manage capability, separate from ordinary extension lifecycle permissions.
+
+### Security
+- AbortSignal objects never cross structured-clone IPC; the broker strips signal from app arguments and forwards only a supervisor-owned signal.
+- Cancelled network responses are not returned to the app or published to the checksum cache. Capability checks remain enforced before delivery/commit.
+- .bsm archives are bounded to 50 MiB expanded content / 1000 files, reject symlinks, path traversal and unexpected paths, and require an injected publisher trust verifier. The default verifier remains deny-by-default.
+- Publisher private keys are read from user configuration or an explicit environment variable and are not stored in the repository.
+
+### Verification
+- Added RPC cancellation/session-close, network transport cancellation/cache prevention and per-call RTOS cancellation regression tests.
+- Added .bsm package parser, digest/signature, preview, confirmation and tamper-rejection tests; trust registry enrollment/revocation/rotation/HMAC tests; and dynamic .bap publisher revocation integration coverage.
+- Full regression result is recorded in SPEC-COMPLIANCE.md after the release verification run.
+
 ## 0.8.0 — Durable user-scoped filesystem, audit journal and atomic BAP updates
 
 ### Added

@@ -1,6 +1,6 @@
 import { createCore } from "./core.js?v=0.8.4";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.8.4";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.0";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js";
 import { ChecksumCache } from "./modules/checksum-cache.js";
@@ -8,15 +8,16 @@ import { DomVdomBridge } from "./modules/dom-vdom-bridge.js";
 import { AppManager } from "./modules/app-manager.js?v=0.8.4";
 // The Router instance is boot-owned by Kernel; bootstrap only obtains its restricted API.
 import { PolicyClient } from "./modules/policy.js";
-import { NetworkService } from "./modules/network.js";
+import { NetworkService } from "./modules/network.js?v=0.9.0";
 import { ScopedStore } from "./modules/scoped-store.js";
 import { UserFilesystemApi } from "./modules/user-filesystem.js";
 import { ThreadgenCache } from "./modules/threadgen-cache.js";
-import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js";
+import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.0";
 import { KernelModuleManager } from "./modules/kernel-module-manager.js";
-import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.8.4";
+import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.0";
 import { KernelNucleus } from "./modules/kernel-nucleus.js";
-import { SystemExtensionManager } from "./modules/system-extension-manager.js";
+import { SystemExtensionManager } from "./modules/system-extension-manager.js?v=0.9.0";
+import { PublisherTrustStore } from "./modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "./modules/kernel-migration-runner.js";
 import { UiDesignPipeline } from "./modules/ui-design.js";
 import { SystemInstaller } from "./modules/system-installer.js";
@@ -27,12 +28,12 @@ export function createPrototypeEnvironment({
   platformAnchor = false, documentRef = globalThis.document,
   networkTransport = globalThis.fetch, cacheMaxBytes = 32 * 1024 * 1024,
   rtosWorkerCtor = globalThis.Worker, rtosWorkerFactory = null,
-  rtosWatchdogMs = 3000, rtosCallTimeoutMs = 5000,
+  rtosWatchdogMs = 3000, rtosCallTimeoutMs = 15000,
   kernelModuleTrustVerifier = async () => false,
   kernelModuleLoader = async () => {
     throw Object.assign(new Error("No trusted Kernel Module loader is configured"), { code: "ENOSYS" });
   },
-  systemExtensionTrustVerifier = async () => false,
+  systemExtensionTrustVerifier = null,
   systemExtensionLoader = async () => {
     throw Object.assign(new Error("No trusted System Module loader is configured"), { code: "ENOSYS" });
   },
@@ -49,7 +50,15 @@ export function createPrototypeEnvironment({
     typeof globalThis.crypto?.subtle?.verify === "function";
   const durableStore = providedDurableStore ||
     (hasNativeWebCrypto ? createDurableStateStore() : new MemoryDurableStateStore());
-  const harness=createKernelHarness({platformAnchor, cryptoProvider, durableStore, preinstalledAppIds});
+  let publisherTrust = null;
+  const harness=createKernelHarness({
+    platformAnchor,
+    cryptoProvider,
+    durableStore,
+    preinstalledAppIds,
+    publisherKeyResolver: (publisher, keyId, usage) =>
+      publisherTrust ? publisherTrust.resolvePublicKey(publisher, keyId, usage) : null
+  });
   const {kernel,permissionsUI,systemServices,testHooks,router}=harness;
   const systemSession=kernel.createSession({appId:"com.system.ui",uid:"system",sandboxMode:"strict"});
   systemServices.grantBuiltin(systemSession,"system-api.dynarouter.edit");
@@ -57,6 +66,7 @@ export function createPrototypeEnvironment({
   systemServices.grantBuiltin(systemSession,"system-api.kernel.modules.manage");
   systemServices.grantBuiltin(systemSession,"system-api.extensions.install");
   systemServices.grantBuiltin(systemSession,"system-api.extensions.manage");
+  systemServices.grantBuiltin(systemSession,"system-api.publishers.manage");
   systemServices.grantBuiltin(systemSession,"system-api.migrations.manage");
   systemServices.grantBuiltin(systemSession,"ui.design");
   systemServices.grantBuiltin(systemSession,"system.ui-design");
@@ -64,6 +74,18 @@ export function createPrototypeEnvironment({
   systemServices.grantBuiltin(systemSession,"system-api.graph.execute");
   systemServices.grantBuiltin(systemSession,"system-api.objects.global.read");
   systemServices.grantBuiltin(systemSession,"system-api.objects.global.write");
+  publisherTrust = new PublisherTrustStore({
+    storage: durableStore,
+    cryptoProvider,
+    authorize: async (actor, capability, context = {}) => {
+      if (!kernel.hasGrant(actor, capability)) {
+        await systemServices.auditDenied(actor, "publisher.trust", context.operation || "manage", "capability_missing");
+        throw Object.assign(new Error("Publisher trust management capability denied"), { code: "EACCES" });
+      }
+      return true;
+    },
+    audit: (actor, type, detail) => systemServices.networkAudit(actor, type, detail)
+  });
   const cache=new ChecksumCache(systemServices,cryptoProvider,{maxBytes:cacheMaxBytes});
   const policy=new PolicyClient(kernel);
   const network=new NetworkService({policy,systemServices,cache,router,transport:networkTransport});
@@ -107,7 +129,9 @@ export function createPrototypeEnvironment({
     storage: durableStore
   });
   const systemExtensions = new SystemExtensionManager({
-    verifySignature: systemExtensionTrustVerifier,
+    verifySignature: typeof systemExtensionTrustVerifier === "function"
+      ? systemExtensionTrustVerifier
+      : packageRecord => publisherTrust.verifySystemExtension(packageRecord),
     authorize: async (actor, capability) => {
       if (!kernel.hasGrant(actor, capability)) {
         try {
@@ -178,7 +202,8 @@ export function createPrototypeEnvironment({
         if (path.kind === "map") {
           return router.processMap(session, pathId, payload, {
             generation: context.generation,
-            fromRtos: true
+            fromRtos: true,
+            signal: context.signal
           });
         }
         if (path.kind === "pipeline") {
@@ -203,7 +228,7 @@ export function createPrototypeEnvironment({
   }
   const core=createCore({kernel,modules});
   return Object.freeze({
-    core, kernel, nucleus, kernelModules, systemExtensions, migrationRunner,
+    core, kernel, nucleus, kernelModules, systemExtensions, publisherTrust, migrationRunner,
     durableStore, ready: nucleus.ready,
     permissionsUI, systemServices, systemSession, testHooks, threadgen, rtosRuntime, modules, router
   });

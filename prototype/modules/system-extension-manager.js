@@ -1,6 +1,7 @@
 import { KernelError } from "./contracts.js";
 import { MemoryDurableStateStore } from "./durable-state-store.js";
 import { verifyPackageDigest } from "./package-integrity.js";
+import { readSystemExtensionPackage } from "./system-extension-package.js";
 
 const ID = /^[a-z][a-z0-9._-]{1,95}$/;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -230,6 +231,45 @@ export class SystemExtensionManager {
       staging: this.#staged.size,
       extensions: this.list()
     });
+  }
+
+  async previewArchive(file) {
+    const packageRecord = await readSystemExtensionPackage(file);
+    const descriptor = validateSystemExtensionDescriptor(packageRecord.descriptor);
+    const digestValid = await this.#verifyPackageDigest(
+      packageRecord, packageRecord.sha256, globalThis.baklavaCrypto || globalThis.crypto
+    );
+    let signatureValid = false;
+    let signatureError = null;
+    try {
+      signatureValid = await this.#verifySignature(packageRecord, descriptor) === true;
+    } catch (error) {
+      signatureError = this.#error(error);
+    }
+    return Object.freeze({
+      id: descriptor.id,
+      version: descriptor.version,
+      type: descriptor.type,
+      publisher: packageRecord.publisher,
+      publisherKeyId: packageRecord.publisherKeyId,
+      sha256: packageRecord.sha256,
+      digestValid,
+      signatureValid,
+      canInstall: digestValid && signatureValid,
+      signatureError,
+      fileCount: packageRecord.fileCount,
+      resourceCount: packageRecord.resourceCount,
+      archiveBytes: packageRecord.archiveBytes,
+      requestedCapabilities: descriptor.capabilities
+    });
+  }
+
+  async installArchive(actor, file, { confirmed = false } = {}) {
+    if (confirmed !== true) {
+      throw new KernelError("ECANCELED", "System Extension installation requires explicit confirmation");
+    }
+    const packageRecord = await readSystemExtensionPackage(file);
+    return this.install(actor, packageRecord);
   }
 
   async install(actor, packageRecord) {

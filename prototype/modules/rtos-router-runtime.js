@@ -178,7 +178,7 @@ export class RtosRouterRuntime {
     try {
       worker = this.#workerFactory
         ? this.#workerFactory(descriptor)
-        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js", import.meta.url), {
+        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js?v=0.9.0", import.meta.url), {
           type: "module",
           name: "baklava-rtos-" + routePath
         });
@@ -324,7 +324,7 @@ export class RtosRouterRuntime {
     });
   }
 
-  async dispatch(session, routePath, payload) {
+  async dispatch(session, routePath, payload, { signal = null } = {}) {
     const thread = this.#threads.get(routePath);
     if (!thread || thread.state !== "ready") {
       throw new KernelError("ENOTCONN", "Router path has no active WASM RTOS thread");
@@ -333,6 +333,13 @@ export class RtosRouterRuntime {
       throw new KernelError("EINVAL", "Router call requires a bound Kernel session");
     }
     if (thread.retired) throw new KernelError("ESTALE", "Router thread generation is retired");
+
+    if (signal?.aborted) {
+      const reason = signal.reason instanceof Error ? signal.reason : new Error("Router call was cancelled");
+      reason.name = "AbortError";
+      if (typeof reason.code !== "string") reason.code = "ECANCELED";
+      throw reason;
+    }
 
     try { encodeRtosEnvelope(payload, this.#maxPayloadBytes); }
     catch (error) {
@@ -343,15 +350,40 @@ export class RtosRouterRuntime {
     const callId = this.#nextCall++;
     thread.inFlight += 1;
     return await new Promise((resolve, reject) => {
-      const timer = this.#setTimeout(() => {
+      const pending = { resolve, reject, timer: null, session, signal, onAbort: null };
+      const settleAbort = () => {
+        if (thread.pending.get(callId) !== pending) return;
+        const reason = signal?.reason instanceof Error ? signal.reason :
+          new KernelError("ECANCELED", "Router RTOS call was cancelled");
+        reason.name = "AbortError";
+        if (typeof reason.code !== "string") reason.code = "ECANCELED";
+        thread.pending.delete(callId);
+        this.#clearTimeout(pending.timer);
+        signal?.removeEventListener("abort", pending.onAbort);
+        thread.ipc.get(callId)?.abort(reason);
+        try {
+          thread.worker.postMessage({ type: "CANCEL", callId, error: toError(reason) });
+        } catch {}
+        thread.inFlight = Math.max(0, thread.inFlight - 1);
+        reject(reason);
+        this.#drainRetired(thread);
+      };
+      pending.onAbort = settleAbort;
+      pending.timer = this.#setTimeout(() => {
         const error = new KernelError("ETIMEDOUT", "Router RTOS thread call watchdog expired");
         this.#failThread(thread, error);
       }, this.#callTimeoutMs);
-      thread.pending.set(callId, { resolve, reject, timer, session });
+      thread.pending.set(callId, pending);
+      signal?.addEventListener("abort", pending.onAbort, { once: true });
+      if (signal?.aborted) {
+        settleAbort();
+        return;
+      }
       try {
         thread.worker.postMessage({ type: "DISPATCH", callId, payload: clone(payload) });
       } catch (error) {
-        this.#clearTimeout(timer);
+        this.#clearTimeout(pending.timer);
+        signal?.removeEventListener("abort", pending.onAbort);
         thread.pending.delete(callId);
         thread.inFlight = Math.max(0, thread.inFlight - 1);
         reject(error);
@@ -467,6 +499,7 @@ export class RtosRouterRuntime {
       if (!pending) return;
       thread.pending.delete(message.callId);
       this.#clearTimeout(pending.timer);
+      pending.signal?.removeEventListener("abort", pending.onAbort);
       thread.inFlight = Math.max(0, thread.inFlight - 1);
       if (message.ok) pending.resolve(clone(message.value));
       else pending.reject(new KernelError(message.error?.code || "EIO", message.error?.message || "Router thread failed"));
@@ -536,6 +569,7 @@ export class RtosRouterRuntime {
     thread.ipc.clear();
     for (const pending of thread.pending.values()) {
       this.#clearTimeout(pending.timer);
+      pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);
     }
     thread.pending.clear();
@@ -556,6 +590,7 @@ export class RtosRouterRuntime {
     for (const controller of thread.ipc.values()) controller.abort(error);
     for (const pending of thread.pending.values()) {
       this.#clearTimeout(pending.timer);
+      pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);
     }
     thread.ipc.clear();

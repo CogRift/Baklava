@@ -186,7 +186,8 @@ export class KernelRouter {
 
   async dispatchRtosPath(session, pathId, payload, {
     generation = this.#current.generation,
-    capabilityScope = null
+    capabilityScope = null,
+    signal = null
   } = {}) {
     if (!this.#rtosRuntime || !this.#rtosOwnerSession) throw new KernelError("ENOSYS", "Router RTOS runtime is not attached");
     if (!PATHS.has(pathId)) throw new KernelError("ENOENT", "Unknown Router path");
@@ -198,7 +199,7 @@ export class KernelRouter {
     }
     await this.#rtosRuntime.startPath(this.#rtosOwnerSession,
       this.#rtosDescriptor(pathId, generation));
-    return this.#rtosRuntime.dispatch(session, pathId, payload);
+    return this.#rtosRuntime.dispatch(session, pathId, payload, { signal });
   }
 
   stopRtosPath(session, pathId) {
@@ -363,7 +364,15 @@ export class KernelRouter {
   }
 
   // Pin one graph generation across request middleware, kernel transport and response middleware.
-  async processPipeline(session, pathId, payload, transport, { origin, method, generation = null } = {}) {
+  async processPipeline(session, pathId, payload, transport, { origin, method, generation = null, signal = null } = {}) {
+    const throwIfAborted = () => {
+      if (!signal?.aborted) return;
+      const reason = signal.reason instanceof Error ? signal.reason : new Error("Router pipeline was cancelled");
+      reason.name = "AbortError";
+      if (typeof reason.code !== "string") reason.code = "ECANCELED";
+      throw reason;
+    };
+    throwIfAborted();
     const path = PATHS.get(pathId);
     if (!path || path.kind !== "pipeline") throw new KernelError("EINVAL", "Path is not a middleware pipeline");
     if (typeof transport !== "function") throw new KernelError("EINVAL", "Kernel transport callback is required");
@@ -384,28 +393,40 @@ export class KernelRouter {
     try {
       let request = payload;
       for (const record of records) {
+        throwIfAborted();
         if (!this.#kernel.hasGrant(session, pathId, scope)) {
           await this.#services.auditDenied(session, "router.pipeline.process", pathId, "grant_revoked_during_pipeline");
           throw new KernelError("EACCES", "Network permission was revoked during request processing");
         }
         request = await record.handler.processRequest(request, {
-          generation: graph.generation, handlerId: record.id, origin, method: scope.method, stage: "request"
+          generation: graph.generation, handlerId: record.id, origin, method: scope.method, stage: "request", signal
         });
+        throwIfAborted();
       }
-      let response = await transport(request, { generation: graph.generation });
+      throwIfAborted();
+      let response;
+      try {
+        response = await transport(request, { generation: graph.generation, signal });
+      } catch (error) {
+        throwIfAborted();
+        throw error;
+      }
+      throwIfAborted();
       if (!this.#kernel.hasGrant(session, pathId, scope)) {
         await this.#services.auditDenied(session, "router.pipeline.process", pathId, "grant_revoked_after_transport");
         throw new KernelError("EACCES", "Network permission was revoked before response delivery");
       }
       for (const record of records.slice().reverse()) {
+        throwIfAborted();
         if (!this.#kernel.hasGrant(session, pathId, scope)) {
           await this.#services.auditDenied(session, "router.pipeline.process", pathId, "grant_revoked_during_response");
           throw new KernelError("EACCES", "Network permission was revoked during response processing");
         }
         if (typeof record.handler.processResponse === "function") {
           response = await record.handler.processResponse(response, {
-            generation: graph.generation, handlerId: record.id, origin, method: scope.method, stage: "response"
+            generation: graph.generation, handlerId: record.id, origin, method: scope.method, stage: "response", signal
           });
+          throwIfAborted();
         }
       }
       return { response, generation: graph.generation };
@@ -696,7 +717,7 @@ export class KernelRouter {
       await this.#services.auditDenied(session, "router.visualGraph.read", "visual", "capability_missing");
       throw new KernelError("EACCES", "VisualGraph read capability is not granted");
     }
-    const stored = this.#services.visualGraphRead();
+    const stored = await this.#services.visualGraphRead();
     if (stored.graph && stored.generation >= this.#visualGraphGeneration) {
       const plan = compileVisualGraph(stored.graph, stored.generation);
       if (stored.generation !== this.#visualGraphGeneration ||
@@ -854,7 +875,7 @@ export class KernelRouter {
     let sourceGraph = graph;
     let generation = graph?.generation || 0;
     if (!sourceGraph || sourceGraph === "visual" || sourceGraph.id === "visual") {
-      const stored = this.#services.visualGraphRead();
+      const stored = await this.#services.visualGraphRead();
       if (!stored.graph) throw new KernelError("ENOENT", "VisualGraph is not committed");
       sourceGraph = stored.graph;
       generation = stored.generation;

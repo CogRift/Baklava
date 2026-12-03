@@ -4,7 +4,7 @@
 
 ## Краткий статус
 
-**Основная граница для стандартных UI-приложений .bap реализована:** каждое приложение запускается в iframe с sandbox="allow-scripts", непрозрачным origin, ограничивающим CSP и отдельным MessagePort RPC. Фактический Red-Team .bap проверен в Chrome: iframe не имеет same-origin доступа к родителю, а приложение не получает parent.document. Это не сертификация production security: ещё нужны adversarial browser E2E, отмена in-flight RPC при revoke, Worker/strict execution modes и publisher trust lifecycle. IndexedDB-backed Kernel registries, grants, user-scoped filesystem, atomic BAP updates, fenced FS operations and HMAC-linked append-only audit journal now have automated Node and Chrome reload smoke coverage.
+**Основная граница для стандартных UI-приложений .bap реализована:** каждое приложение запускается в iframe с sandbox="allow-scripts", непрозрачным origin, ограничивающим CSP и отдельным MessagePort RPC. Фактический Red-Team .bap проверен в Chrome: iframe не имеет same-origin доступа к родителю, а приложение не получает parent.document. Это не сертификация production security: ещё нужны adversarial browser E2E, полное прерывание каждого in-flight handler при revoke (сейчас гарантированы отказ доставки ответа и блокировка cache commit), Worker/strict execution modes и publisher trust administration UI/root enrollment governance. IndexedDB-backed Kernel registries, grants, user-scoped filesystem, atomic BAP updates, fenced FS operations and HMAC-linked append-only audit journal now have automated Node and Chrome reload smoke coverage.
 
 ## P0 — блокирует безопасный запуск сторонних приложений
 
@@ -17,10 +17,10 @@
 
 ### 2. Узкий брокер IPC и проверка каждой операции
 
-- **Статус:** PARTIAL — per-method schema registry и broker checks реализованы; in-flight revoke cancellation и automated browser adversarial suite ещё не завершены.
+- **Статус:** PARTIAL — per-method schema registry, RPC_CANCEL, supervisor-owned AbortController и cancellation propagation для Network/RTOS реализованы; active transport прерывается по caller AbortSignal. При отзыве grant response/durable cache commit блокируются повторной проверкой, но произвольный активный handler не всегда можно физически прервать.
 - **Реализация:** отдельный MessageChannel на каждый app window; app получает RPC client и allowlist методов из application API. Broker привязывает реальную Kernel session и сам инжектирует её в session-bound вызовы; appId из payload не принимается. Ограничения: 1 MiB на RPC payload, 120 вызовов/сек, максимум 32 аргумента. API shape без схемы отклоняется при создании broker. Схемы проверяют точное число аргументов, типы, обязательные/лишние поля, шаблоны, диапазоны, рекурсию, плотность массивов и prototype-mutating keys. Callback-bearing API, требующие передачи JS-функций, не экспортируются в sandbox.
 - **Проверки:** unit-тесты подтверждают привязку настоящей сессии, отказ неизвестных/недокументированных методов, malformed arguments, циклических/разреженных payload, payload limit и rate limit. Ручной Chrome-тест подписанного Red-Team .bap подтвердил работу API bridge в opaque-origin iframe.
-- **Остаток:** in-flight cancellation/revoke semantics, отдельные runtime budgets для дорогих операций и автоматизированные browser E2E для некорректных IPC-сообщений.
+- **Остаток:** активный transport не прерывается автоматически при каждом grant revoke (response/commit остаются fail-closed); отдельные runtime budgets для дорогих операций и автоматизированные browser E2E для некорректных IPC-сообщений остаются открытыми.
 
 ### 3. Системный UI не изолирован от недоверенного кода
 
@@ -89,9 +89,9 @@ desktop.js подписывается на события App Manager и доп�
 
 ## Рекомендуемый порядок работ
 
-1. **P0.2 completion:** in-flight RPC cancellation/revoke semantics and automated adversarial browser suite.
+1. **P0.2 completion:** complete handler-level cancellation on grant revocation (RPC_CANCEL, session close and network AbortSignal are implemented; handlers that ignore AbortSignal cannot currently be forcibly stopped) and automated adversarial browser suite.
 2. **P1.1:** browser user-scoped FS, per-operation app+FS fencing, cross-runtime grant refresh and atomic BAP package/grant/data update are implemented and covered by tests. Remaining scope is native VFS/ACL and exhaustive crash/fault testing.
-3. **P1.2:** publisher trust enrollment, revocation and key rotation; anti-downgrade is enforced for app updates, but trust lifecycle remains incomplete.
+3. **P1.2:** publisher trust administration UI, verified bootstrap/root enrollment ceremony, offline recovery and trust-anchor governance. HMAC-sealed backend enrollment/revocation/rotation/list and dynamic .bap/.bsm verification are implemented; anti-downgrade is enforced for app updates.
 4. **P1.3:** complete one-time grant semantics and the full capability scope matrix.
 5. **P2:** automate browser E2E security/crash-recovery suite and separate DOM/Compositor diagnostics.
 6. **P3:** finish the partial Kernel Module/System Extension prototype: isolated module runtime, signed extension installer and production key custody.
@@ -103,8 +103,8 @@ desktop.js подписывается на события App Manager и доп�
 
 ## P3 — Kernel Modules и System Extensions
 
-- **Kernel Nucleus / Module Manager / Module Bus:** PARTIAL prototype. Есть versioned descriptors, ABI/semver/dependencies, method allowlists, capability checks, watchdog, health check, staged publication, in-flight drain, rollback, persistent registry recovery and quarantine. Не хватает isolated runtime/loader и production trust provisioning.
-- **System Modules / Patches / Overlays:** PARTIAL prototype. Есть отдельные manifest types, signature/digest gates, declarative reversible patches, extension-point preconditions, deterministic overlays, dependency/conflict checks, Safe Mode, rollback and persistent recovery. Не хватает signed extension package installer, filesystem mounts и publisher trust lifecycle.
+- **Kernel Nucleus / Module Manager / Module Bus:** PARTIAL prototype. Есть versioned descriptors, ABI/semver/dependencies, method allowlists, capability checks, watchdog, health check, staged publication, in-flight drain, rollback, persistent registry recovery and quarantine. Не хватает isolated runtime/loader, trust administration UI/root enrollment ceremony и production trust governance.
+- **System Modules / Patches / Overlays:** PARTIAL prototype. Есть отдельные manifest types, signature/digest gates, declarative reversible patches, extension-point preconditions, deterministic overlays, dependency/conflict checks, Safe Mode, rollback and persistent recovery. Добавлены отдельный .bsm ZIP parser, Ed25519 signature envelope, archive preview, confirmed-install backend, offline CLI signer и HMAC-sealed Publisher Trust Store. Не хватает production installer UI/loader, trust admin/root enrollment governance, filesystem mounts и изолированного module runtime.
 - **Durable migrations:** PARTIAL runnable implementation. IndexedDB strict transactions, HMAC-signed pre-migration snapshots, deterministic N→N+1 steps, journal resume, stale rollback denial and durable cross-instance leases. HMAC-linked append-only Kernel audit journal is also implemented. Не хватает hardware-backed master key/KDF, Merkle seal, audit retention/rotation and automated browser crash/fault suite.
 - **Статус:** это работающий прототип с тестами, не production Kernel и не завершённый installer/trust stack. Подробности и критерии: `../spec.md`, §§39–40.
 
@@ -123,12 +123,12 @@ desktop.js подписывается на события App Manager и доп�
 - `.bap` package files and app registry are persisted atomically; HMAC-sealed permission grants survive restart, are scoped to installed apps/requested capabilities, and are removed durably on revoke/uninstall. System-only management permissions are not app-requestable.
 - Module Bus validates export/method allowlists, per-method capabilities and bounded payloads; lifecycle includes staged install/update, health check, drain, rollback and watchdog.
 - Default signature verifier denies and default loader returns ENOSYS. No untrusted package can become executable merely by writing a descriptor into storage.
-- Remaining: real isolated module loader/runtime, publisher trust lifecycle and filesystem-backed module mounts.
+- Remaining: real isolated module loader/runtime, publisher trust administration UI/root enrollment governance/offline recovery and filesystem-backed module mounts.
 
 ## P3.3 — System Extensions: partially implemented
 
 - Persistent registry and recovery for System Modules, declarative Patches and resource Overlays; digest/signature verification, target preconditions, dependency/conflict checks, Safe Mode and rollback.
-- No package format/installer UI, arbitrary filesystem patching, code injection or production publisher trust provisioning. Patches are restricted to registered extension points and reversible declarative operations.
+- Separate .bsm package format, bounded ZIP parser, Ed25519 signature envelope, archive preview, explicit-confirmation install backend and offline CLI signer are implemented. HMAC-sealed publisher trust records support usage-scoped enroll/revoke/rotate/list and both .bap/.bsm verification consume the trust registry. No production installer UI, trust administration UI/root enrollment ceremony, arbitrary filesystem patching or code injection is provided. Patches remain restricted to registered extension points and reversible declarative operations.
 
 ## P3.4 — Durable State and Migrations: partially implemented
 

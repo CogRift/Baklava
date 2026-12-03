@@ -42,6 +42,7 @@ const payload = await packageSignaturePayload(entries, globalThis.crypto);
 const signature = signBytes(null, Buffer.from(payload), privateKey).toString("hex");
 entries.set("signature.sig", JSON.stringify({
   algorithm: "Ed25519",
+  publisher: process.env.BAKLAVA_BAP_PUBLISHER || "com.baklava.dev",
   key_id: "baklava-dev-local",
   signature
 }) + "\n");

@@ -22,6 +22,13 @@ function errorRecord(error) {
   };
 }
 
+function rpcAbortError(reason, fallback = "Application RPC call was cancelled") {
+  const error = reason instanceof Error ? reason : new Error(fallback);
+  error.name = "AbortError";
+  if (typeof error.code !== "string") error.code = "ECANCELED";
+  return error;
+}
+
 function resolveApiTarget(api, moduleName) {
   if (moduleName === "kernel.router") return api.kernel?.router;
   if (moduleName === "kernel.objects") return api.kernel?.objects;
@@ -67,6 +74,7 @@ export function createApplicationRpcBroker({
   let closed = false;
   let rateWindow = now();
   let rateCount = 0;
+  const activeCalls = new Map();
 
   const send = message => {
     if (closed) return;
@@ -80,8 +88,21 @@ export function createApplicationRpcBroker({
     if (closed || !request || request.type !== "RPC_REQUEST") return;
     const id = request.id;
     const reject = error => send({ type: "RPC_RESPONSE", id, ok: false, error: errorRecord(error) });
+    if (!Number.isSafeInteger(id) || id < 1) {
+      reject(Object.assign(new Error("Invalid RPC request id"), { code: "EINVAL" }));
+      return;
+    }
+    if (activeCalls.has(id)) {
+      reject(Object.assign(new Error("Duplicate active RPC request id"), { code: "EEXIST" }));
+      return;
+    }
+
+    const controller = new AbortController();
+    activeCalls.set(id, controller);
+    const throwIfAborted = () => {
+      if (controller.signal.aborted) throw rpcAbortError(controller.signal.reason);
+    };
     try {
-      if (!Number.isSafeInteger(id) || id < 1) throw Object.assign(new Error("Invalid RPC request id"), { code: "EINVAL" });
       const current = now();
       if (current - rateWindow >= 1000 || current < rateWindow) {
         rateWindow = current;
@@ -103,6 +124,7 @@ export function createApplicationRpcBroker({
       if (encoded.length > maxMessageBytes) {
         throw Object.assign(new Error("Application RPC payload exceeds the limit"), { code: "EFBIG" });
       }
+      throwIfAborted();
       rateCount += 1;
       if (rateCount > maxCallsPerSecond) {
         throw Object.assign(new Error("Application RPC rate limit exceeded"), { code: "EBUSY" });
@@ -114,15 +136,27 @@ export function createApplicationRpcBroker({
       }
       const key = moduleName + "." + methodName;
       const needsSession = APPLICATION_RPC_SESSION_METHODS.has(key);
-      const result = await method.apply(target, needsSession ? [session, ...args] : args);
+      const invokeArgs = needsSession ? [session, ...args] : [...args];
+      // The cancellation signal is supervisor-owned and never crosses structured-clone IPC.
+      if (key === "network.request") invokeArgs.push({ signal: controller.signal });
+      const result = await method.apply(target, invokeArgs);
+      throwIfAborted();
       send({ type: "RPC_RESPONSE", id, ok: true, value: result });
     } catch (error) {
       reject(error);
+    } finally {
+      if (activeCalls.get(id) === controller) activeCalls.delete(id);
     }
   };
 
   port.onmessage = event => {
     const message = event.data;
+    if (message?.type === "RPC_CANCEL") {
+      if (Number.isSafeInteger(message.id) && message.id > 0) {
+        activeCalls.get(message.id)?.abort(rpcAbortError());
+      }
+      return;
+    }
     if (message?.type !== "RPC_REQUEST") {
       onMessage(message);
       return;
@@ -134,6 +168,9 @@ export function createApplicationRpcBroker({
   return () => {
     if (closed) return;
     closed = true;
+    const reason = Object.assign(new Error("Application RPC broker was closed"), { code: "ESTALE" });
+    for (const controller of activeCalls.values()) controller.abort(reason);
+    activeCalls.clear();
     port.onmessage = null;
     port.close?.();
   };
@@ -170,14 +207,51 @@ function fail(error){
   const value={name:String(error?.name||"Error"),message:String(error?.message||error||"Application error"),code:String(error?.code||"EAPP")};
   try{activePort?.postMessage({type:"APP_ERROR",error:value})}catch{}
 }
-function rpc(moduleName,methodName,args){
+function abortError(reason){
+  const error=reason instanceof Error?reason:new Error("Application RPC call was cancelled");
+  error.name="AbortError";
+  if(typeof error.code!=="string")error.code="ECANCELED";
+  return error;
+}
+function cleanupPending(call){
+  call.signal?.removeEventListener("abort",call.onAbort);
+}
+function rejectPending(error){
+  for(const call of pending.values()){cleanupPending(call);call.reject(error)}
+  pending.clear();
+}
+function rpc(moduleName,methodName,args,signal=null){
   if(disposed||!activePort)return Promise.reject(Object.assign(new Error("Application session is closed"),{code:"ESTALE"}));
+  if(signal?.aborted)return Promise.reject(abortError(signal.reason));
   const id=++nextRequestId;
   return new Promise((resolve,reject)=>{
-    pending.set(id,{resolve,reject});
+    const call={resolve,reject,signal,onAbort:null};
+    call.onAbort=()=>{
+      if(pending.get(id)!==call)return;
+      pending.delete(id);
+      cleanupPending(call);
+      try{activePort?.postMessage({type:"RPC_CANCEL",id})}catch{}
+      reject(abortError(signal?.reason));
+    };
+    pending.set(id,call);
+    signal?.addEventListener("abort",call.onAbort,{once:true});
+    if(signal?.aborted){call.onAbort();return}
     try{activePort.postMessage({type:"RPC_REQUEST",id,module:moduleName,method:methodName,args})}
-    catch(error){pending.delete(id);reject(error)}
+    catch(error){pending.delete(id);cleanupPending(call);reject(error)}
   });
+}
+function extractCallSignal(args){
+  const values=args.slice();
+  const last=values[values.length-1];
+  const signal=last&&typeof last==="object"&&!Array.isArray(last)?last.signal:null;
+  if(!signal||typeof signal.aborted!=="boolean"||
+      typeof signal.addEventListener!=="function"||typeof signal.removeEventListener!=="function"){
+    return {args:values,signal:null};
+  }
+  const clean={...last};
+  delete clean.signal;
+  values[values.length-1]=clean;
+  return {args:values,signal};
 }
 function makeApi(shape,session,version){
   const api={version:String(version||"")};
@@ -185,7 +259,8 @@ function makeApi(shape,session,version){
     api[moduleName]=Object.freeze(Object.fromEntries(methods.map(methodName=>[
       methodName,(...args)=>{
         if(args[0]===session)args=args.slice(1);
-        return rpc(moduleName,methodName,args);
+        const call=extractCallSignal(args);
+        return rpc(moduleName,methodName,call.args,call.signal);
       }
     ])));
   }
@@ -205,14 +280,14 @@ window.addEventListener("message",async event=>{
   activePort.onmessage=messageEvent=>{
     const message=messageEvent.data;
     if(message?.type==="RPC_FATAL"){
-      for(const call of pending.values())call.reject(Object.assign(new Error(message.error?.message||"Application API transport failed"),{code:message.error?.code||"EIO"}));
-      pending.clear();
+      rejectPending(Object.assign(new Error(message.error?.message||"Application API transport failed"),{code:message.error?.code||"EIO"}));
       return;
     }
     if(message?.type==="RPC_RESPONSE"){
       const pendingCall=pending.get(message.id);
       if(!pendingCall)return;
       pending.delete(message.id);
+      cleanupPending(pendingCall);
       if(message.ok)pendingCall.resolve(message.value);
       else pendingCall.reject(Object.assign(new Error(message.error?.message||"Application API error"),{
         name:message.error?.name||"Error",code:message.error?.code||"EAPP"
@@ -222,8 +297,7 @@ window.addEventListener("message",async event=>{
     if(message?.type==="DISPOSE"){
       disposed=true;
       try{appDisposer?.()}catch(error){fail(error)}
-      for(const call of pending.values())call.reject(Object.assign(new Error("Application session closed"),{code:"ESTALE"}));
-      pending.clear();
+      rejectPending(Object.assign(new Error("Application session closed"),{code:"ESTALE"}));
       for(const url of moduleUrls)URL.revokeObjectURL(url);
       moduleUrls=[];
       importMapElement?.remove();

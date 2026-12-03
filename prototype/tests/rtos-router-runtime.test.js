@@ -5,6 +5,9 @@ import { EventEmitter } from "node:events";
 import { compileRouterThread, inspectRouterThreadModule } from "../modules/wasm-router-compiler.js";
 import { RtosRouterRuntime } from "../modules/rtos-router-runtime.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createDemoBap } from "../modules/system-installer.js";
+import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
+import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 
 const route = {
   routePath: "ui.design",
@@ -96,6 +99,36 @@ test("RTOS runtime boots a dedicated WASM Worker and routes payload through Kern
     payload: { component: "Card", value: 42 }
   });
   assert.equal(runtime.status(session).threads[0].inFlight, 0);
+});
+
+test("RTOS runtime cancels one in-flight dispatch without terminating the route thread", async t => {
+  let enteredResolve;
+  let abortedResolve;
+  const entered = new Promise(resolve => { enteredResolve = resolve; });
+  const aborted = new Promise(resolve => { abortedResolve = resolve; });
+  const { env, runtime } = makeRuntime(t, {
+    dispatcher: async (_session, _path, _payload, context) => {
+      enteredResolve();
+      await new Promise((resolve, reject) => {
+        context.signal.addEventListener("abort", () => {
+          abortedResolve();
+          reject(context.signal.reason);
+        }, { once: true });
+      });
+    }
+  });
+  const session = env.kernel.createSession({ appId: "com.test.rtos.cancel", uid: "u1" });
+  await runtime.startPath(session, route);
+  const controller = new AbortController();
+  const call = runtime.dispatch(session, "ui.design", { component: "Card" }, { signal: controller.signal });
+  await entered;
+  controller.abort(Object.assign(new Error("caller cancelled"), { code: "ECANCELED" }));
+  await assert.rejects(call, error => error.code === "ECANCELED");
+  await aborted;
+  const state = runtime.status(session);
+  assert.equal(state.active, 1);
+  assert.equal(state.threads[0].state, "ready");
+  assert.equal(state.threads[0].inFlight, 0);
 });
 
 test("RTOS worker keeps the Kernel owner separate from the caller session and rejects stale generations", async t => {
@@ -463,4 +496,122 @@ test("RTOS generation commit retires a Worker when its route disappears from the
   }
   assert.equal(env.router.rtosStatus(env.systemSession).active, 0);
   assert.equal(env.router.rtosStatus(env.systemSession).staged, 0);
+});
+
+
+test("trusted permission decisions use the sealed installed-app snapshot and complete through RTOS IPC", async t => {
+  class CountingStore extends MemoryDurableStateStore {
+    packageTreeReads = 0;
+    async list(prefix = "") {
+      if (prefix === "apps/permission.rtos.demo/files/") this.packageTreeReads++;
+      return super.list(prefix);
+    }
+  }
+  const storage = new CountingStore();
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    durableStateStore: storage,
+    rtosWorkerCtor: Worker,
+    rtosCallTimeoutMs: 15000
+  });
+  t.after(() => env.rtosRuntime?.dispose());
+  await env.ready;
+  const file = await createDemoBap(env.systemServices, {
+    id: "permission.rtos.demo",
+    name: "RTOS Permission Demo",
+    requested: ["device.camera"]
+  });
+  const app = await env.core.installer.install(file, true);
+  const appSession = env.kernel.createSession({ appId: app.id, uid: "local", sandboxMode: "standard" });
+  const pending = env.core.policy.request(appSession, "device.camera");
+  assert.equal(pending.status, "pending");
+
+  const managerSession = env.kernel.createSession({
+    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(managerSession, "system.permissions");
+  const dispose = await startPermissionsService({
+    core: env.core, session: managerSession, systemServices: env.systemServices
+  });
+  try {
+    const packageTreeReadsBeforeDecision = storage.packageTreeReads;
+    const result = await env.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide",
+      requestId: pending.requestId,
+      capability: "device.camera",
+      approved: true
+    });
+    assert.deepEqual(result, { status: "granted", capability: "device.camera" });
+    assert.equal(env.core.policy.check(appSession, "device.camera"), true);
+    assert.equal(storage.packageTreeReads, packageTreeReadsBeforeDecision,
+      "an unchanged, boot-verified BAP must not be re-read file-by-file during a permission decision");
+    assert.equal(env.router.rtosStatus(env.systemSession).threads.some(thread =>
+      thread.routePath === "system.permissions" && thread.state === "ready"), true);
+  } finally {
+    await dispose();
+  }
+});
+
+test("trusted permission decisions fully revalidate a package changed by another Kernel runtime", async t => {
+  class CountingStore extends MemoryDurableStateStore {
+    packageTreeReads = 0;
+    async list(prefix = "") {
+      if (prefix === "apps/permission.cross-tab.demo/files/") this.packageTreeReads++;
+      return super.list(prefix);
+    }
+  }
+  const storage = new CountingStore();
+  const options = {
+    documentRef: null,
+    durableStateStore: storage,
+    rtosWorkerCtor: Worker,
+    rtosCallTimeoutMs: 15000
+  };
+  const first = createPrototypeEnvironment(options);
+  t.after(() => first.rtosRuntime?.dispose());
+  await first.ready;
+  const initialFile = await createDemoBap(first.systemServices, {
+    id: "permission.cross-tab.demo",
+    name: "Cross Tab Permission Demo",
+    version: "1.0.0",
+    requested: ["device.camera"]
+  });
+  await first.core.installer.install(initialFile, true);
+  const appSession = first.kernel.createSession({
+    appId: "permission.cross-tab.demo", uid: "local", sandboxMode: "standard"
+  });
+  const pending = first.core.policy.request(appSession, "device.camera");
+  assert.equal(pending.status, "pending");
+  const managerSession = first.kernel.createSession({
+    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  });
+  first.systemServices.grantBuiltin(managerSession, "system.permissions");
+  const dispose = await startPermissionsService({
+    core: first.core, session: managerSession, systemServices: first.systemServices
+  });
+
+  const second = createPrototypeEnvironment(options);
+  t.after(() => second.rtosRuntime?.dispose());
+  await second.ready;
+  const updatedFile = await createDemoBap(second.systemServices, {
+    id: "permission.cross-tab.demo",
+    name: "Cross Tab Permission Demo",
+    version: "2.0.0",
+    requested: []
+  });
+  await second.core.installer.update(updatedFile, true);
+
+  try {
+    const readsBeforeDecision = storage.packageTreeReads;
+    await assert.rejects(first.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide",
+      requestId: pending.requestId,
+      capability: "device.camera",
+      approved: true
+    }), error => error.code === "EACCES");
+    assert.equal(storage.packageTreeReads, readsBeforeDecision + 1,
+      "a changed sealed descriptor must trigger full BAP signature and manifest validation");
+  } finally {
+    await dispose();
+  }
 });

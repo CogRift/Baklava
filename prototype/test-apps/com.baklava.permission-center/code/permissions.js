@@ -13,6 +13,7 @@ export const SYSTEM_ONLY_PERMISSIONS = Object.freeze([
   { id:"system-api.kernel.modules.manage", label:"Управление модулями Kernel" },
   { id:"system-api.extensions.install", label:"Установка системных расширений" },
   { id:"system-api.extensions.manage", label:"Управление системными расширениями" },
+  { id:"system-api.publishers.manage", label:"Управление доверием к издателям" },
   { id:"system-api.migrations.manage", label:"Управление миграциями" }
 ]);
 const fail = message => { throw Object.assign(new Error(message), { code:"EINVAL" }); };

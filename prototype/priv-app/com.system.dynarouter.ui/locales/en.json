@@ -98,5 +98,6 @@
   "addBlock": "Add block",
   "nodeCountShort": "{count} blocks",
   "paletteToggle": "Nodes",
-  "paletteTitle": "Blocks"
+  "paletteTitle": "Blocks",
+  "appliedRuntime": "Changes applied · generation {generation} · Router {routerGeneration} · execution {executionGeneration}"
 }

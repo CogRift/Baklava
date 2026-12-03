@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign as signBytes, webcrypto } from "node:crypto";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
-import { createStoredZip, readBapArchive, normalizeBapPath } from "../modules/bap-archive.js";
+import { createStoredZip, readBapArchive, normalizeBapPath, packageSignaturePayload } from "../modules/bap-archive.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 
 function named(blob, name = "test.bap") {
@@ -59,6 +60,42 @@ test("BAP: installer previews manifest in memory and requires explicit confirmat
 
   await assert.rejects(env.core.installer.install(file, false), error => error.code === "EACCES");
   assert.equal(env.core.installer.list().length, 0);
+});
+
+test("BAP: enrolled publisher key is used for installation and revocation immediately denies new packages", async () => {
+  const storage = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await env.ready;
+  const pair = generateKeyPairSync("ed25519");
+  const publisher = "com.test.publisher";
+  const keyId = "bap-release-2026";
+  const publicKeySpki = pair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  await env.publisherTrust.enroll(env.systemSession, {
+    publisher, keyId, publicKeySpki, usages: ["bap"]
+  });
+
+  async function signedPackage(id) {
+    const entries = new Map([
+      ["manifest.json", JSON.stringify({
+        id, name: "Trusted Third Party", version: "1.0.0", requested: [], provides: []
+      })],
+      ["code/main.js", "export const entry = true;"]
+    ]);
+    const payload = await packageSignaturePayload(entries, webcrypto);
+    const signature = signBytes(null, Buffer.from(payload), pair.privateKey).toString("hex");
+    entries.set("signature.sig", JSON.stringify({
+      algorithm: "Ed25519", publisher, key_id: keyId, signature
+    }));
+    return named(createStoredZip(entries), id + ".bap");
+  }
+
+  const installed = await env.core.installer.install(await signedPackage("trusted.sample"), true);
+  assert.equal(installed.id, "trusted.sample");
+  await env.publisherTrust.revoke(env.systemSession, publisher, keyId, "publisher key compromised");
+  await assert.rejects(
+    env.core.installer.install(await signedPackage("trusted.after-revoke"), true),
+    error => error.code === "E_INTEGRITY"
+  );
 });
 
 test("BAP: valid signed package is staged and atomically published by Kernel", async () => {
@@ -301,11 +338,33 @@ test("BAP manifest cannot request system-only Kernel and extension management ca
 
 test("BAP install does not publish an in-memory app when durable registry commit fails", async () => {
   const base = new MemoryDurableStateStore();
+  const leaseMap = new WeakMap();
   const storage = {
     persistent: false,
     get: key => base.get(key),
     list: prefix => base.list(prefix),
     getOrCreateCryptoKey: (key, crypto) => base.getOrCreateCryptoKey(key, crypto),
+    acquireLease: async (key, options) => {
+      const lease = await base.acquireLease(key, options);
+      const wrapped = Object.freeze({
+        renew: () => lease.renew(),
+        release: () => lease.release(),
+        commit: operations => {
+          if (operations.some(item => item.key.startsWith("apps/"))) {
+            throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });
+          }
+          return lease.commit(operations);
+        }
+      });
+      leaseMap.set(wrapped, lease);
+      return wrapped;
+    },
+    commitWithLeases: (leases, operations) => {
+      if (operations.some(item => item.key.startsWith("apps/"))) {
+        throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });
+      }
+      return base.commitWithLeases(leases.map(lease => leaseMap.get(lease) || lease), operations);
+    },
     commit: operations => {
       if (operations.some(item => item.key.startsWith("apps/"))) {
         throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });

@@ -282,7 +282,14 @@ export class IndexedDbDurableStateStore {
     const db = await this.#open();
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction(this.#storeName, "readonly");
-      const request = transaction.objectStore(this.#storeName).getAll();
+      const store = transaction.objectStore(this.#storeName);
+      // Records are keyed by their full durable key. Use the primary-key range
+      // so recovery reads only the requested namespace instead of cloning every
+      // package, audit entry and user file on every boot.
+      const range = prefix && typeof globalThis.IDBKeyRange?.bound === "function"
+        ? globalThis.IDBKeyRange.bound(prefix, prefix + "\uffff", false, false)
+        : undefined;
+      const request = range ? store.getAll(range) : store.getAll();
       request.onsuccess = () => {
         const rows = request.result
           .filter(row => typeof row?.key === "string" && row.key.startsWith(prefix))

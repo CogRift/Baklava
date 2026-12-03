@@ -141,6 +141,15 @@ function receive(message) {
     void boot(message);
   } else if (message.type === "DISPATCH") {
     void dispatch(message);
+  } else if (message.type === "CANCEL") {
+    const call = pending.get(message.callId);
+    if (call) {
+      pending.delete(message.callId);
+      call.reject(Object.assign(new Error(message.error?.message || "Router call was cancelled"), {
+        name: "AbortError",
+        code: message.error?.code || "ECANCELED"
+      }));
+    }
   } else if (message.type === "IPC_RESULT") {
     const call = pending.get(message.callId);
     if (!call) return;

@@ -159,6 +159,34 @@ test("network: revocation during transport prevents response delivery and cache 
   assert.equal(env.core.cache.status().entries, 0);
 });
 
+test("network: AbortSignal cancels transport and prevents cache publication", async () => {
+  let enteredResolve;
+  let transportSignal;
+  const entered = new Promise(resolve => { enteredResolve = resolve; });
+  const env = createPrototypeEnvironment({
+    networkTransport: async (_url, init) => {
+      transportSignal = init.signal;
+      enteredResolve();
+      await new Promise((resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      });
+      return new Response("unreachable");
+    }
+  });
+  const session = env.kernel.createSession({ appId: "net.cancel", uid: "alice" });
+  await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
+  const controller = new AbortController();
+  const request = env.core.network.request(
+    session, "https://example.com/cancelled", { cache: false }, { signal: controller.signal }
+  );
+  await entered;
+  assert.equal(transportSignal.aborted, false);
+  controller.abort(Object.assign(new Error("user cancelled"), { code: "ECANCELED" }));
+  await assert.rejects(request, error => error.code === "ECANCELED" && error.name === "AbortError");
+  assert.equal(transportSignal.aborted, true);
+  assert.equal(env.core.cache.status().entries, 0);
+});
+
 test("network: GET and HEAD reject request bodies", async () => {
   const env = createPrototypeEnvironment({ networkTransport: async () => new Response("unused") });
   const session = env.kernel.createSession({ appId: "net.body", uid: "alice" });
