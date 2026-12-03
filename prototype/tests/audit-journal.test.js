@@ -166,3 +166,46 @@ test("audit journal persistence failure makes later Kernel-gated mutations fail 
   await assert.rejects(env.kernel.flushAuditJournal(), error => error.code === "EIO");
   await assert.rejects(env.kernel.revokeGrant(session, "audio.out.speaker"), error => error.code === "EIO");
 });
+
+
+test("audit journal batches synchronous events into one fenced HMAC-linked transaction", async () => {
+  class CountingStore extends MemoryDurableStateStore {
+    auditBatchCommits = 0;
+    async commitWithLeases(leases, operations) {
+      if (operations.some(operation => operation.key.startsWith("security/audit/records/"))) {
+        this.auditBatchCommits += 1;
+      }
+      return super.commitWithLeases(leases, operations);
+    }
+  }
+  const store = new CountingStore();
+  const env = await createAuditedEnvironment(store);
+  await env.kernel.flushAuditJournal();
+  const beforeRows = await store.list("security/audit/records/");
+  const beforeCommits = store.auditBatchCommits;
+
+  for (let index = 0; index < 24; index += 1) {
+    const session = env.kernel.createSession({
+      appId: "audit.batch." + index,
+      uid: "alice"
+    });
+    const pending = env.core.policy.request(session, "device.camera");
+    assert.equal(pending.status, "pending");
+  }
+  await env.kernel.flushAuditJournal();
+
+  const rows = await store.list("security/audit/records/");
+  const appended = rows.slice(beforeRows.length);
+  assert.equal(appended.length, 24);
+  assert.equal(store.auditBatchCommits - beforeCommits, 1,
+    "a synchronous burst is committed as one transaction, not 24 serial IndexedDB transactions");
+  for (let index = 0; index < appended.length; index += 1) {
+    assert.equal(appended[index].value.sequence, beforeRows.length + index + 1);
+    if (index > 0) {
+      assert.equal(appended[index].value.previousSeal, appended[index - 1].value.seal);
+    }
+  }
+  const head = await store.get("security/audit/head");
+  assert.equal(head.sequence, rows.length);
+  assert.equal(head.seal, rows.at(-1).value.seal);
+});

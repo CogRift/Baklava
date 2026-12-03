@@ -8,7 +8,7 @@ const LOCALE = /^[a-z]{2}(?:-[A-Z]{2})?$/;
 const PROVIDER_ID = /^[a-z][a-z0-9._-]{0,63}$/i;
 const ALLOWED_FIELDS = new Set([
   "id", "name", "version", "requested", "provides", "entry",
-  "description", "icon", "locales", "execution_model", "dataMigration"
+  "description", "icon", "locales", "execution_model", "dataMigration", "desktop"
 ]);
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_PROVIDES_DEPTH = 8;
@@ -215,6 +215,9 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
       new Set(manifest.requested).size !== manifest.requested.length) {
     fail("EACCES", "Manifest requests an unknown, duplicate or unsupported application permission");
   }
+  if (manifest.desktop !== undefined && typeof manifest.desktop !== "boolean") {
+    fail("EINVAL", "manifest.desktop must be a boolean when provided");
+  }
   if (manifest.description !== undefined &&
       (typeof manifest.description !== "string" || manifest.description.length > 2048)) {
     fail("EINVAL", "Manifest description must be a string no longer than 2048 characters");
@@ -268,6 +271,7 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
     dataMigration,
     entry,
     icon: typeof manifest.icon === "string" ? manifest.icon : null,
+    desktop: manifest.desktop !== false,
     fileCount,
     totalUncompressedBytes: totalBytes
   });

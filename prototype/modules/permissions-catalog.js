@@ -92,6 +92,117 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     scoped: true
   }),
   Object.freeze({
+    id: "system.app-manager",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Управление приложениями", en: "Application management" },
+    description: { ru: "Установка, обновление, перенос и удаление приложений через системный менеджер.", en: "Install, update, move and remove applications through the system manager." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.permissions",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Центр разрешений", en: "Permission Center" },
+    description: { ru: "Просмотр и изменение разрешений приложений и системных компонентов.", en: "View and change permissions for applications and system components." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.network",
+    privAppOnly: true,
+    category: "network",
+    dangerous: false,
+    label: { ru: "Сетевой системный сервис", en: "System network service" },
+    description: { ru: "Управление системным сетевым маршрутом и его обработчиками.", en: "Manage the system network route and its handlers." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.cache",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Системный кэш", en: "System cache" },
+    description: { ru: "Доступ к операциям системного кэша.", en: "Access system cache operations." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.localization",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Системная локализация", en: "System localization" },
+    description: { ru: "Чтение и изменение системного языка.", en: "Read and change the system locale." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.window-manager",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Управление окнами", en: "Window management" },
+    description: { ru: "Создание, изменение и управление системными окнами.", en: "Create and manage system windows." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.ui-design",
+    privAppOnly: true,
+    category: "interface",
+    dangerous: false,
+    label: { ru: "Управление оформлением", en: "UI design control" },
+    description: { ru: "Изменение системной темы и визуальных эффектов.", en: "Change the system theme and visual effects." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.dynarouter.read",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Чтение Router", en: "Read Router graph" },
+    description: { ru: "Чтение графа и состояния системного Router.", en: "Read the system Router graph and state." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.dynarouter.edit",
+    privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Изменение Router", en: "Edit Router graph" },
+    description: { ru: "Регистрация исполняемых нод и изменение графа Router.", en: "Register executable nodes and modify the Router graph." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.root.console",
+    privAppOnly: true,
+    category: "dangerous",
+    dangerous: true,
+    label: { ru: "Root JS console", en: "Root JavaScript console" },
+    description: { ru: "Критически опасный доступ к привилегированной JS-консоли без изоляции. Разрешайте только доверенным системным приложениям.", en: "Critical access to a privileged JavaScript console without isolation. Grant only to trusted system applications." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.execution.unsandboxed",
+    privAppOnly: true,
+    category: "dangerous",
+    dangerous: true,
+    label: { ru: "Исполнение без песочницы", en: "Unsandboxed execution" },
+    description: { ru: "Критически опасное выполнение кода вне изоляции приложения. Даёт коду доступ к контексту главного процесса.", en: "Critical execution outside application isolation. Gives code access to the host process context." },
+    managed: true,
+    scoped: false
+  }),
+
+  Object.freeze({
     id: "system-api.kernel.modules.install",
     systemOnly: true,
     label: "Install Kernel modules",
@@ -150,8 +261,19 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
 ]);
 
 export const APP_PERMISSION_IDS = Object.freeze(
-  APP_PERMISSION_CATALOG.filter(item => item.managed && item.systemOnly !== true).map(item => item.id)
+  APP_PERMISSION_CATALOG.filter(item =>
+    item.managed && item.systemOnly !== true && item.privAppOnly !== true
+  ).map(item => item.id)
 );
+
+export const PRIV_APP_PERMISSION_IDS = Object.freeze(
+  APP_PERMISSION_CATALOG.filter(item => item.managed && item.privAppOnly === true).map(item => item.id)
+);
+
+export const REQUESTABLE_PERMISSION_IDS = Object.freeze([
+  ...APP_PERMISSION_IDS,
+  ...PRIV_APP_PERMISSION_IDS
+]);
 
 export function findAppPermission(id) {
   return APP_PERMISSION_CATALOG.find(item => item.id === id) || null;

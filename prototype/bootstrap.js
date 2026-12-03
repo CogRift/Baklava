@@ -1,6 +1,6 @@
 import { createCore } from "./core.js?v=0.8.4";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.0";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.1";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js";
 import { ChecksumCache } from "./modules/checksum-cache.js";
@@ -60,20 +60,18 @@ export function createPrototypeEnvironment({
       publisherTrust ? publisherTrust.resolvePublicKey(publisher, keyId, usage) : null
   });
   const {kernel,permissionsUI,systemServices,testHooks,router}=harness;
-  const systemSession=kernel.createSession({appId:"com.system.ui",uid:"system",sandboxMode:"strict"});
-  systemServices.grantBuiltin(systemSession,"system-api.dynarouter.edit");
-  systemServices.grantBuiltin(systemSession,"system-api.kernel.modules.install");
-  systemServices.grantBuiltin(systemSession,"system-api.kernel.modules.manage");
-  systemServices.grantBuiltin(systemSession,"system-api.extensions.install");
-  systemServices.grantBuiltin(systemSession,"system-api.extensions.manage");
-  systemServices.grantBuiltin(systemSession,"system-api.publishers.manage");
-  systemServices.grantBuiltin(systemSession,"system-api.migrations.manage");
-  systemServices.grantBuiltin(systemSession,"ui.design");
-  systemServices.grantBuiltin(systemSession,"system.ui-design");
-  systemServices.grantBuiltin(systemSession,"system.localization");
-  systemServices.grantBuiltin(systemSession,"system-api.graph.execute");
-  systemServices.grantBuiltin(systemSession,"system-api.objects.global.read");
-  systemServices.grantBuiltin(systemSession,"system-api.objects.global.write");
+  // Kernel owns a dedicated non-application principal. It has no app manifest,
+  // package namespace, or user-facing application identity.
+  const systemSession=systemServices.createKernelSession();
+  for (const capability of [
+    "system-api.dynarouter.edit",
+    "system-api.kernel.modules.install", "system-api.kernel.modules.manage",
+    "system-api.extensions.install", "system-api.extensions.manage",
+    "system-api.publishers.manage", "system-api.migrations.manage",
+    "ui.design", "system.ui-design", "system.localization",
+    "system-api.graph.execute",
+    "system-api.objects.global.read", "system-api.objects.global.write"
+  ]) systemServices.grantKernelCapability(systemSession, capability);
   publisherTrust = new PublisherTrustStore({
     storage: durableStore,
     cryptoProvider,

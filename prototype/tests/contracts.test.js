@@ -17,14 +17,14 @@ function moduleSet() {
       status: () => ({ generation: 1 }), visualGraphRead: noop, visualGraphCommit: noop,
       registerGraphHandler: noop, unregisterGraphHandler: noop, executeGraph: noop
     },
-    policy: { request: noop, check: () => false, revoke: noop },
+    policy: { request: noop, ensure: noop, check: () => false, revoke: noop },
     network: { request: noop, attachHandler: noop, detachHandler: noop, status: noop },
     scopedStore: { writeTemp: noop, readTemp: noop, writeCache: noop, readCache: noop },
     fs: { readFile: noop, writeFile: noop, unlink: noop, rename: noop, list: noop, stat: noop, lstat: noop,
       mkdir: noop, rmdir: noop, symlink: noop, readlink: noop, mkfifo: noop, fsync: noop },
     design: { render: noop, setThemeHandler: noop, setEffect: noop, setMD3Enabled: noop, setSeed: noop, status: noop },
     i18n: { getLocale: noop, setLocale: noop, subscribe: noop },
-    installer: { preview: noop, install: noop, update: noop, list: noop, uninstall: noop, move: noop }
+    installer: { preview: noop, install: noop, update: noop, list: noop, listPackages: noop, uninstall: noop, move: noop }
   };
 }
 

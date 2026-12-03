@@ -8,6 +8,10 @@ const Card = (title, subtitle, body, children = []) => node("Card", { title, sub
 const Button = (label, variant = "tonal") => node("Button", { label, variant });
 
 export async function mountSettings(root, { core, session }) {
+  for (const capability of ["system.window-manager", "system.ui-design", "ui.design", "system.localization"]) {
+    const permission = await core.policy.ensure(session, capability);
+    if (permission.status !== "granted") throw Object.assign(new Error("Permission denied: " + capability), { code: "EACCES" });
+  }
   const catalogs = { ru, en };
   const i18n = await resolveLocalizer(core, session, catalogs);
   const t = key => i18n.t(key);

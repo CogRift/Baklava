@@ -8,7 +8,7 @@ export async function startAppManagerService({ core, session, systemServices }) 
     async process(request) {
       switch (request?.action) {
         case "list":
-          return core.installer.list();
+          return core.installer.listPackages();
         case "read-entry":
           return systemServices.readInstalledEntry(request.appId, request.path);
         case "read-asset":

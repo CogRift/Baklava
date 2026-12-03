@@ -96,6 +96,10 @@ const schemas = {
   ],
 
   "policy.request": [str(128), optional(scope)],
+  "policy.ensure": [str(128), optional(scope), optional(obj({
+    timeoutMs: optional(int(1000, 300000)),
+    pollMs: optional(int(50, 1000))
+  }, [], false))],
   "policy.check": [str(128), optional(scope)],
   "policy.revoke": [str(128)],
 
@@ -151,7 +155,7 @@ export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
   "router.detach", "router.process", "router.processMap",
   "router.visualGraphRead", "router.visualGraphCommit", "router.unregisterGraphHandler",
   "router.detachPipelineNode", "router.executeGraph",
-  "policy.request", "policy.check", "policy.revoke",
+  "policy.request", "policy.ensure", "policy.check", "policy.revoke",
   "network.request", "network.detachHandler",
   "scopedStore.writeTemp", "scopedStore.readTemp",
   "scopedStore.writeCache", "scopedStore.readCache",

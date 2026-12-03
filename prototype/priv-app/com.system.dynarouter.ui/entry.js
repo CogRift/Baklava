@@ -17,6 +17,10 @@ import { resolveLocalizer } from "../../modules/localization.js";
 import { measureNestedGraphBounds, placeNestedField } from "../../modules/nested-field-layout.js";
 
 export async function mountGraphEditor(root, { core, session }) {
+  for (const capability of ["system-api.dynarouter.read", "system-api.dynarouter.edit", "ui.design", "system.localization"]) {
+    const permission = await core.policy.ensure(session, capability);
+    if (permission.status !== "granted") throw Object.assign(new Error("Permission denied: " + capability), { code: "EACCES" });
+  }
   const i18n = await resolveLocalizer(core, session, { ru: ruCatalog, en: enCatalog });
   const t = (key, variables) => i18n.t(key, variables);
   if (!globalThis.Drawflow) throw new Error("Drawflow vendor bundle did not load");

@@ -535,6 +535,27 @@ test("trusted permission decisions use the sealed installed-app snapshot and com
   });
   try {
     const packageTreeReadsBeforeDecision = storage.packageTreeReads;
+    const permissionUseAuditsBeforePoll = env.kernel.audit.filter(event =>
+      event.type === "permission.use" &&
+      event.appId === managerSession.appId &&
+      event.detail?.operation === "router.process"
+    ).length;
+    // Reproduce the dialog's repeated background refreshes through the actual
+    // Kernel-owned Router/RTOS Worker before an Allow decision.
+    for (let index = 0; index < 64; index += 1) {
+      const queue = await env.core.kernel.router.process(
+        managerSession, "system.permissions", { action: "pending" }
+      );
+      assert.equal(queue[0]?.requestId, pending.requestId);
+    }
+    const permissionUseAuditsAfterPoll = env.kernel.audit.filter(event =>
+      event.type === "permission.use" &&
+      event.appId === managerSession.appId &&
+      event.detail?.operation === "router.process"
+    ).length;
+    assert.equal(permissionUseAuditsAfterPoll, permissionUseAuditsBeforePoll,
+      "read-only polling must not append one permission-use audit event per refresh");
+
     const result = await env.core.kernel.router.process(managerSession, "system.permissions", {
       action: "decide",
       requestId: pending.requestId,

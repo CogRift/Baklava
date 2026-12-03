@@ -1,4 +1,4 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.8.6";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.8.7";
 import { mountGraphEditor } from "./priv-app/com.system.dynarouter.ui/entry.js";
 import { mountPermissions } from "./priv-app/com.system.permissions/entry.js";
 import { mountSettings } from "./priv-app/com.system.settings/entry.js";
@@ -16,6 +16,7 @@ import { createApplicationApi } from "./modules/application-api.js?v=0.8.4";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.4";
 import { provisionPreinstalledApps } from "./modules/preinstalled-apps.js?v=0.8.4";
 import { SYSTEM_IMAGE_PACKAGES } from "./modules/system-image-packages.js?v=0.8.4";
+import { PRIV_APP_MANIFESTS } from "./modules/priv-app-manifests.js?v=0.9.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
 } from "./modules/application-sandbox.js?v=0.9.0";
@@ -62,7 +63,7 @@ for (const [appId, capabilities, start] of serviceDefinitions) {
     uid: "system",
     sandboxMode: "strict"
   });
-  for (const capability of capabilities) systemServices.grantBuiltin(session, capability);
+  for (const capability of capabilities) systemServices.grantCritical(session, capability);
   const dispose = await start({
     core, session,
     windows: appId === "com.system.window-manager" ? windows : undefined,
@@ -127,8 +128,9 @@ for (const app of applicationDefinitions) {
     uid: "system",
     sandboxMode: "strict"
   });
-  for (const capability of app.manifest.requested) {
-    systemServices.grantBuiltin(session, capability);
+  const trustedManifest = PRIV_APP_MANIFESTS.find(item => item.id === app.manifest.id);
+  for (const capability of trustedManifest?.bootstrapCapabilities || []) {
+    systemServices.grantCritical(session, capability);
   }
   appSessions.set(app.manifest.id, session);
   windows.registerApp(app.manifest, (root, context) =>
@@ -137,6 +139,72 @@ for (const app of applicationDefinitions) {
 }
 
 const permissionPromptSession = appSessions.get("com.system.permissions");
+
+// TEMPORARY DEBUG API — remove after the permission/RTOS watchdog issue is fixed.
+// Both operations use the ordinary Kernel Router permission service. The "allow"
+// helper can decide only an existing pending request; it cannot manufacture grants.
+async function debugDecidePermission(requestId, approved) {
+  if (typeof requestId !== "string" || !requestId) {
+    throw new TypeError("A pending permission requestId is required");
+  }
+  const pending = await core.kernel.router.process(
+    permissionPromptSession, "system.permissions", { action: "pending" }
+  );
+  const request = pending.find(item => item.requestId === requestId);
+  if (!request) throw new Error("Pending permission request not found: " + requestId);
+  const result = await core.kernel.router.process(
+    permissionPromptSession,
+    "system.permissions",
+    {
+      action: "decide",
+      requestId: request.requestId,
+      capability: request.capability,
+      approved: approved === true
+    }
+  );
+  const expected = approved === true ? "granted" : "denied";
+  if (result?.status !== expected) {
+    throw new Error("Kernel did not confirm the permission decision");
+  }
+  return { ...result, requestId: request.requestId, appId: request.appId };
+}
+
+const permissionDebugApi = Object.freeze({
+  async request(appId, capability, scope = {}) {
+    if (typeof appId !== "string" || !appId) {
+      throw new TypeError("Application ID is required");
+    }
+    if (typeof capability !== "string" || !capability) {
+      throw new TypeError("Permission capability is required");
+    }
+    const session = appSessions.get(appId);
+    if (!session) throw new Error("Application session not found: " + appId);
+    // This is the same unprivileged Policy API exposed to applications.
+    return core.policy.request(session, capability, scope);
+  },
+  pending() {
+    return core.kernel.router.process(
+      permissionPromptSession, "system.permissions", { action: "pending" }
+    );
+  },
+  allow(requestId) {
+    return debugDecidePermission(requestId, true);
+  },
+  deny(requestId) {
+    return debugDecidePermission(requestId, false);
+  }
+});
+if (new URLSearchParams(location.search).get("debugPermissions") === "1") {
+  window.BaklavaPermissionDebug = permissionDebugApi;
+  window.baklavaRequestPermission = (...args) => permissionDebugApi.request(...args);
+  window.baklavaAllowPermission = requestId => permissionDebugApi.allow(requestId);
+  window.baklavaDenyPermission = requestId => permissionDebugApi.deny(requestId);
+  console.warn(
+    "[Baklava TEMP DEBUG] Permission helpers enabled:",
+    "baklavaRequestPermission(appId, capability, scope),",
+    "BaklavaPermissionDebug.pending(), baklavaAllowPermission(requestId), baklavaDenyPermission(requestId)"
+  );
+}
 const disposePermissionPrompts = mountPermissionPrompts(
   document.querySelector("#system-permission-overlay"),
   { core, session: permissionPromptSession }
@@ -202,25 +270,28 @@ async function registerInstalledApp(record) {
     });
   });
 
-  const tile = document.createElement("button");
-  tile.className = "launcher-tile launcher-tile--installed";
-  tile.type = "button";
-  tile.dataset.installedApp = record.id;
-  tile.title = record.id;
-  const icon = document.createElement("span");
-  icon.className = "launcher-icon";
-  icon.textContent = record.id.includes("redteam") ? "⚔" :
-    record.id.includes("permission-center") ? "✓" :
-    record.id.includes("permission") ? "◇" :
-    record.id.includes("probe") ? "⌕" : "▣";
-  const label = document.createElement("span");
-  label.className = "launcher-label";
-  label.textContent = record.name;
-  tile.append(icon, label);
-  tile.addEventListener("click", () => {
-    windows.launch(record.id);
-  });
-  installedLauncher?.append(tile);
+  let tile = null;
+  if (record.desktop !== false) {
+    tile = document.createElement("button");
+    tile.className = "launcher-tile launcher-tile--installed";
+    tile.type = "button";
+    tile.dataset.installedApp = record.id;
+    tile.title = record.id;
+    const icon = document.createElement("span");
+    icon.className = "launcher-icon";
+    icon.textContent = record.id.includes("redteam") ? "⚔" :
+      record.id.includes("permission-center") ? "✓" :
+      record.id.includes("permission") ? "◇" :
+      record.id.includes("probe") ? "⌕" : "▣";
+    const label = document.createElement("span");
+    label.className = "launcher-label";
+    label.textContent = record.name;
+    tile.append(icon, label);
+    tile.addEventListener("click", () => {
+      windows.launch(record.id);
+    });
+    installedLauncher?.append(tile);
+  }
   installedAppInstances.set(record.id, { session, tile });
   } finally {
     registeringInstalledApps.delete(record.id);
@@ -229,7 +300,7 @@ async function registerInstalledApp(record) {
 
 function unregisterInstalledApp(record) {
   windows.unregisterApp(record.id);
-  installedAppInstances.get(record.id)?.tile.remove();
+  installedAppInstances.get(record.id)?.tile?.remove();
   installedAppInstances.delete(record.id);
   appSessions.delete(record.id);
 }

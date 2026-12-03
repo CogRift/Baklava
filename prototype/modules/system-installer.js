@@ -69,6 +69,11 @@ export class SystemInstaller {
     return this.#appManager.list();
   }
 
+  // Return complete package inventory independently from launcher visibility.
+  listPackages() {
+    return this.#appManager.listPackages();
+  }
+
   // Remove an installed package and all per-user scoped data through Kernel app-manager.
   uninstall(appId) {
     return this.#appManager.uninstall(appId);
@@ -90,11 +95,12 @@ export async function createDemoBap(systemServices, {
   name = "Speaker Demo",
   version = "1.0.0",
   requested = ["audio.out.speaker", "files.user.read", "files.user.write"],
+  desktop = true,
   dataMigration = undefined
 } = {}) {
   const entries = new Map([
     ["manifest.json", JSON.stringify({
-      id, name, version, requested, provides: [],
+      id, name, version, requested, provides: [], desktop,
       description: "A small signed demo application package",
       locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" },
       ...(dataMigration === undefined ? {} : { dataMigration })

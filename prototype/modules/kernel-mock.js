@@ -1,6 +1,9 @@
 import { KernelRouter } from "./dynarouter.js";
 import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js";
-import { APP_PERMISSION_IDS, findAppPermission } from "./permissions-catalog.js";
+import {
+  APP_PERMISSION_IDS, PRIV_APP_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS, findAppPermission
+} from "./permissions-catalog.js";
+import { PRIV_APP_MANIFESTS } from "./priv-app-manifests.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -58,6 +61,17 @@ function scopedOwner(path, root) {
 
 function principalKey(session) {
   return session.uid + ":" + session.appId;
+}
+
+function permissionAllowedForApp(app, capability) {
+  if (APP_PERMISSION_IDS.includes(capability)) return true;
+  return app?.namespace === "priv-app" && PRIV_APP_PERMISSION_IDS.includes(capability);
+}
+
+function permissionAllowedForSession(session, app, capability) {
+  if (APP_PERMISSION_IDS.includes(capability)) return true;
+  return Boolean(session?.isPrivApp === true && app?.namespace === "priv-app" &&
+    PRIV_APP_PERMISSION_IDS.includes(capability));
 }
 
 function normalizeGrantScope(capability, scope = {}) {
@@ -153,12 +167,15 @@ export class MockKernel {
   #auditJournalKeyPromise;
   #auditJournalReadyPromise;
   #auditJournalQueue = Promise.resolve();
+  #auditJournalPending = [];
+  #auditJournalDrainScheduled = false;
   #auditJournalError = null;
   #auditJournalSequence = 0;
   #auditJournalHeadSeal = "0".repeat(64);
   #auditJournalRecovered = false;
   #earlyAuditEvents = [];
   #sessions = new WeakSet();
+  #kernelSessions = new WeakSet();
   #revokedSessions = new WeakSet();
   #sessionsByApp = new Map();
   #files = new Map();
@@ -190,6 +207,7 @@ export class MockKernel {
     cryptoProvider = globalThis.crypto,
     durableStore = null,
     preinstalledAppIds = [],
+    privilegedAppManifests = PRIV_APP_MANIFESTS,
     publisherKeyResolver = null
   } = {}) {
     if (!cryptoProvider?.subtle) throw new Error("WebCrypto is required (use localhost or HTTPS)");
@@ -200,6 +218,46 @@ export class MockKernel {
       throw new KernelError("EINVAL", "Invalid trusted base-image application catalogue");
     }
     this.#preinstalledAppIds = new Set(preinstalledAppIds);
+    if (!Array.isArray(privilegedAppManifests)) {
+      throw new KernelError("EINVAL", "Trusted privileged-app manifest catalogue must be an array");
+    }
+    for (const manifest of privilegedAppManifests) {
+      if (!manifest || !SAFE_ID.test(manifest.id || "") ||
+          manifest.namespace !== "priv-app" || manifest.baseImage !== true ||
+          typeof manifest.name !== "string" || !manifest.name.trim() ||
+          typeof manifest.version !== "string" ||
+          !Array.isArray(manifest.requested) ||
+          manifest.requested.some(capability => !REQUESTABLE_PERMISSION_IDS.includes(capability)) ||
+          new Set(manifest.requested).size !== manifest.requested.length ||
+          !Array.isArray(manifest.bootstrapCapabilities || []) ||
+          (manifest.bootstrapCapabilities || []).some(capability =>
+            !manifest.requested.includes(capability) ||
+            !(PRIV_APP_PERMISSION_IDS.includes(capability) || capability === "ui.design") ||
+            findAppPermission(capability)?.dangerous === true) ||
+          new Set(manifest.bootstrapCapabilities || []).size !== (manifest.bootstrapCapabilities || []).length ||
+          (manifest.desktop !== undefined && typeof manifest.desktop !== "boolean") ||
+          this.#installedApps.has(manifest.id)) {
+        throw new KernelError("E_INTEGRITY", "Trusted privileged-app manifest is invalid or duplicated");
+      }
+      this.#installedApps.set(manifest.id, Object.freeze({
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        requested: [...manifest.requested],
+        bootstrapCapabilities: [...(manifest.bootstrapCapabilities || [])],
+        desktop: manifest.desktop === true,
+        provides: Object.freeze({ system_api: [] }),
+        locales: null,
+        entry: manifest.entry || "entry.js",
+        icon: null,
+        fileCount: 0,
+        totalUncompressedBytes: 0,
+        state: "installed",
+        namespace: "priv-app",
+        baseImage: true,
+        trustedRole: manifest.role || "ui"
+      }));
+    }
     const createHmacKey = keyName => durableStore?.getOrCreateCryptoKey
       ? durableStore.getOrCreateCryptoKey(keyName, this.#crypto)
       : this.#crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -326,77 +384,128 @@ export class MockKernel {
   }
 
   #queueAuditJournalRecord(event) {
-    this.#auditJournalQueue = this.#auditJournalQueue.then(async () => {
-      if (this.#auditJournalError) throw this.#auditJournalError;
+    if (!this.#durableStore) return;
+    this.#auditJournalPending.push(event);
+    this.#scheduleAuditJournalDrain();
+  }
+
+  #scheduleAuditJournalDrain() {
+    if (this.#auditJournalDrainScheduled || this.#auditJournalError ||
+        !this.#auditJournalPending.length) return;
+    this.#auditJournalDrainScheduled = true;
+
+    const drain = this.#auditJournalQueue.then(async () => {
       await this.#auditJournalReadyPromise;
-      if (!this.#durableStore) return;
-      await this.#withDurableLease("security/audit/lock", async lease => {
-        const rows = await this.#durableStore.list("security/audit/records/");
-        const head = await this.#durableStore.get("security/audit/head");
-        let sequence = 0;
-        let previousSeal = "0".repeat(64);
-        if (!head) {
-          if (rows.length) throw new KernelError("E_INTEGRITY", "Audit records exist without a durable head");
-        } else {
-          if (head.schema !== "audit-head-v1" || !Number.isSafeInteger(head.sequence) ||
-              head.sequence < 1 || typeof head.seal !== "string" ||
-              !/^(?:[a-f0-9]{2}){32}$/i.test(head.seal) || rows.length !== head.sequence) {
-            throw new KernelError("E_INTEGRITY", "Durable audit head is malformed or its record count changed");
+      // Events arriving while IndexedDB commits accumulate in the pending queue
+      // and are sealed into the next transaction together.
+      while (this.#auditJournalPending.length) {
+        if (this.#auditJournalError) throw this.#auditJournalError;
+        const batch = this.#auditJournalPending.splice(0, 128);
+        await this.#withDurableLease("security/audit/lock", async lease => {
+          const [rows, head] = await Promise.all([
+            this.#durableStore.list("security/audit/records/"),
+            this.#durableStore.get("security/audit/head")
+          ]);
+          let sequence = 0;
+          let previousSeal = "0".repeat(64);
+          if (!head) {
+            if (rows.length) throw new KernelError("E_INTEGRITY", "Audit records exist without a durable head");
+          } else {
+            if (head.schema !== "audit-head-v1" || !Number.isSafeInteger(head.sequence) ||
+                head.sequence < 1 || typeof head.seal !== "string" ||
+                !/^(?:[a-f0-9]{2}){32}$/i.test(head.seal) || rows.length !== head.sequence) {
+              throw new KernelError("E_INTEGRITY", "Durable audit head is malformed or its record count changed");
+            }
+            const last = await this.#durableStore.get(this.#auditJournalRecordKey(head.sequence));
+            if (!last || last.schema !== "audit-record-v1" || last.sequence !== head.sequence ||
+                last.seal !== head.seal || !/^(?:[a-f0-9]{2}){32}$/i.test(last.seal) ||
+                await this.#crypto.subtle.verify(
+                  "HMAC", await this.#auditJournalKeyPromise,
+                  decodeHex(last.seal), this.#auditJournalPayload(last)
+                ) !== true) {
+              throw new KernelError("E_INTEGRITY", "Durable audit tail does not match its head anchor");
+            }
+            sequence = head.sequence;
+            previousSeal = head.seal;
           }
-          const last = await this.#durableStore.get(this.#auditJournalRecordKey(head.sequence));
-          if (!last || last.schema !== "audit-record-v1" || last.sequence !== head.sequence ||
-              last.seal !== head.seal || !/^(?:[a-f0-9]{2}){32}$/i.test(last.seal) ||
-              await this.#crypto.subtle.verify(
-                "HMAC", await this.#auditJournalKeyPromise,
-                decodeHex(last.seal), this.#auditJournalPayload(last)
-              ) !== true) {
-            throw new KernelError("E_INTEGRITY", "Durable audit tail does not match its head anchor");
+
+          const operations = [];
+          const records = [];
+          for (const event of batch) {
+            sequence += 1;
+            const record = {
+              schema: "audit-record-v1",
+              sequence,
+              type: event.type,
+              appId: event.appId,
+              uid: event.uid,
+              detail: structuredClone(event.detail),
+              timestamp: event.timestamp,
+              previousSeal
+            };
+            const detailBytes = encoder.encode(JSON.stringify(record.detail)).byteLength;
+            if (detailBytes > 256 * 1024) {
+              throw new KernelError("E2BIG", "Security audit event detail exceeds 256 KiB");
+            }
+            record.seal = await this.#auditJournalSeal(record);
+            previousSeal = record.seal;
+            records.push(record);
+            operations.push({
+              type: "put",
+              key: this.#auditJournalRecordKey(sequence),
+              value: record
+            });
           }
-          sequence = head.sequence;
-          previousSeal = head.seal;
-        }
-        sequence += 1;
-        const record = {
-          schema: "audit-record-v1",
-          sequence,
-          type: event.type,
-          appId: event.appId,
-          uid: event.uid,
-          detail: structuredClone(event.detail),
-          timestamp: event.timestamp,
-          previousSeal
-        };
-        const detailBytes = encoder.encode(JSON.stringify(record.detail)).byteLength;
-        if (detailBytes > 256 * 1024) throw new KernelError("E2BIG", "Security audit event detail exceeds 256 KiB");
-        record.seal = await this.#auditJournalSeal(record);
-        const nextHead = {
-          schema: "audit-head-v1",
-          sequence,
-          seal: record.seal,
-          updatedAt: record.timestamp
-        };
-        // One cross-runtime fenced transaction appends the immutable event and updates the head.
-        await lease.renew();
-        await lease.commit([
-          { type: "put", key: this.#auditJournalRecordKey(sequence), value: record },
-          { type: "put", key: "security/audit/head", value: nextHead }
-        ]);
-        event.seq = sequence;
-        this.#auditJournalSequence = sequence;
-        this.#auditJournalHeadSeal = record.seal;
-        this.#nextSequence = sequence + 1;
-      });
-    }).catch(error => {
+          const finalRecord = records.at(-1);
+          operations.push({
+            type: "put",
+            key: "security/audit/head",
+            value: {
+              schema: "audit-head-v1",
+              sequence,
+              seal: finalRecord.seal,
+              updatedAt: finalRecord.timestamp
+            }
+          });
+
+          // One fenced transaction appends the full HMAC-linked batch and moves
+          // the head atomically; no partial batch is ever visible.
+          await lease.renew();
+          await lease.commit(operations);
+          for (let index = 0; index < records.length; index += 1) {
+            batch[index].seq = records[index].sequence;
+          }
+          this.#auditJournalSequence = sequence;
+          this.#auditJournalHeadSeal = finalRecord.seal;
+          this.#nextSequence = sequence + 1;
+        });
+      }
+    });
+
+    this.#auditJournalQueue = drain.catch(error => {
       this.#auditJournalError = error instanceof KernelError
         ? error
         : new KernelError(typeof error?.code === "string" ? error.code : "E_AUDIT_IO",
           String(error?.message || error));
+    }).then(() => {
+      this.#auditJournalDrainScheduled = false;
+      // Close the race where a new record was queued just after the drain loop
+      // observed an empty queue but before this completion handler ran.
+      if (this.#auditJournalPending.length && !this.#auditJournalError) {
+        this.#scheduleAuditJournalDrain();
+      }
     });
   }
 
   async flushAuditJournal() {
     await this.#auditJournalReadyPromise;
-    await this.#auditJournalQueue;
+    while (true) {
+      const queued = this.#auditJournalQueue;
+      await queued;
+      if (queued === this.#auditJournalQueue &&
+          !this.#auditJournalDrainScheduled &&
+          this.#auditJournalPending.length === 0) break;
+    }
     if (this.#auditJournalError) throw this.#auditJournalError;
     return this.auditJournalStatus;
   }
@@ -872,7 +981,7 @@ export class MockKernel {
       if (record?.appId !== appId) continue;
       if (!record || record.schema !== "permission-grant-v1" ||
           !SAFE_ID.test(record.uid) || record.appId !== appId ||
-          !APP_PERMISSION_IDS.includes(record.capability) ||
+          !permissionAllowedForApp(app, record.capability) ||
           row.key !== this.#grantStorageKey(record.uid, appId, record.capability) ||
           !Number.isFinite(record.grantedAt) ||
           !app.requested.includes(record.capability) ||
@@ -899,7 +1008,7 @@ export class MockKernel {
       try {
         if (!record || record.schema !== "permission-grant-v1" ||
             !SAFE_ID.test(record.uid) || !SAFE_ID.test(record.appId) ||
-            !APP_PERMISSION_IDS.includes(record.capability) ||
+            !permissionAllowedForApp(this.#installedApps.get(record.appId), record.capability) ||
             row.key !== this.#grantStorageKey(record.uid, record.appId, record.capability) ||
             !Number.isFinite(record.grantedAt) || await this.#verifyGrantSeal(record) !== true) {
           throw new KernelError("E_INTEGRITY", "Persisted permission grant failed identity or HMAC validation");
@@ -1033,6 +1142,7 @@ export class MockKernel {
           locales: validation.locales ? structuredClone(validation.locales) : null,
           entry: validation.entry,
           icon: validation.icon,
+          desktop: validation.desktop,
           fileCount: entries.size + 1,
           totalUncompressedBytes: totalBytes + meta.signatureBytesLength,
           state: "installed",
@@ -1119,6 +1229,7 @@ export class MockKernel {
       locales: validation.locales ? structuredClone(validation.locales) : null,
       entry: validation.entry,
       icon: validation.icon,
+      desktop: validation.desktop,
       fileCount: entries.size + 1,
       totalUncompressedBytes: totalBytes + meta.signatureBytesLength,
       state: "installed",
@@ -1237,7 +1348,9 @@ export class MockKernel {
   }
 
   async #refreshInstalledApp(appId) {
-    if (!this.#durableStore) return this.#installedApps.get(appId) || null;
+    const current = this.#installedApps.get(appId) || null;
+    if (current?.baseImage === true) return current;
+    if (!this.#durableStore) return current;
     const loaded = await this.#loadInstalledAppFromDurable(appId);
     const previous = this.#installedApps.get(appId) || null;
     for (const namespace of ["apps", "priv-app"]) {
@@ -1270,7 +1383,9 @@ export class MockKernel {
   // read/signature pass. The package was publisher-verified during boot/install;
   // the sealed descriptor detects cross-tab install, update, move or uninstall.
   async #refreshInstalledAppForPermissionDecision(appId) {
-    if (!this.#durableStore) return this.#installedApps.get(appId) || null;
+    const current = this.#installedApps.get(appId) || null;
+    if (current?.baseImage === true) return current;
+    if (!this.#durableStore) return current;
     const previous = this.#installedApps.get(appId) || null;
     const knownSeal = this.#appRegistrySeals.get(appId);
     if (!previous || typeof knownSeal !== "string") return this.#refreshInstalledApp(appId);
@@ -1316,18 +1431,60 @@ export class MockKernel {
     return this.#router;
   }
 
+  _createKernelSession(authority) {
+    if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel boot authority required");
+    const session = this.createSession({ appId: "kernel", uid: "system", sandboxMode: "strict" });
+    this.#kernelSessions.add(session);
+    this.#auditEvent("kernel.principal.initialize", session, { principal: "kernel" });
+    return session;
+  }
+
+  _grantKernelCapability(authority, session, capability) {
+    if (authority !== SYSTEM_AUTHORITY || !this.#kernelSessions.has(session)) {
+      throw new KernelError("EACCES", "Kernel principal authority required");
+    }
+    this.#assertSession(session);
+    const allowed = [
+      "system-api.dynarouter.read", "system-api.dynarouter.edit",
+      "system-api.kernel.modules.install", "system-api.kernel.modules.manage",
+      "system-api.extensions.install", "system-api.extensions.manage",
+      "system-api.publishers.manage", "system-api.migrations.manage",
+      "system-api.graph.execute", "system-api.objects.global.read",
+      "system-api.objects.global.write", "ui.design", "system.ui-design",
+      "system.localization"
+    ];
+    if (!allowed.includes(capability)) throw new KernelError("EACCES", "Not a kernel bootstrap capability");
+    this.#grants.set(principalKey(session) + ":" + capability + ":{}", {
+      scope: {}, capability, session, appId: "kernel", uid: "system",
+      grantedAt: Date.now(), source: "kernel-bootstrap"
+    });
+    this.#auditEvent("permission.kernel_bootstrap_grant", session, { capability });
+    return true;
+  }
+
   createSession(options = {}) {
     const { appId, uid, sandboxMode = "standard" } = options;
     if (!SAFE_ID.test(appId) || !SAFE_ID.test(uid)) throw new KernelError("EINVAL", "Invalid appId or uid");
     if (!["strict", "standard", "off"].includes(sandboxMode)) throw new KernelError("EINVAL", "Unknown isolation mode");
-    if (sandboxMode === "off" && !(options.isPrivApp === true && options.rootConfirmed === true)) {
-      throw new KernelError("EACCES", "isolation:off requires priv-app + root + confirmation");
+    const registeredApp = this.#installedApps.get(appId) || null;
+    const isPrivApp = registeredApp?.namespace === "priv-app";
+    if (options.isPrivApp === true && !isPrivApp) {
+      throw new KernelError("EACCES", "Priv-app identity must match a Kernel-registered /priv-app manifest");
+    }
+    if (sandboxMode === "off") {
+      const authorizer = options.authorizer;
+      if (options.rootConfirmed !== true || !authorizer ||
+          authorizer.appId !== appId || !authorizer.isPrivApp ||
+          this.#revokedSessions.has(authorizer) || !this.#sessions.has(authorizer) ||
+          !this.hasGrant(authorizer, "system-api.execution.unsandboxed")) {
+        throw new KernelError("EACCES", "Unsandboxed execution requires an active same-app priv-app session, its explicit unsandboxed grant and confirmation");
+      }
     }
     const session = Object.freeze({
       appId,
       uid,
       sandboxMode,
-      isPrivApp: options.isPrivApp === true,
+      isPrivApp,
       sessionId: this.#randomId(),
       sessionEpoch: 1
     });
@@ -1988,12 +2145,15 @@ export class MockKernel {
 
   requestGrant(session, capability, scope = {}) {
     this.#assertSession(session);
-    if (![
-      "audio.out.speaker", "fs.io.transform", "files.user.read", "files.user.write",
-      "ui.design", "network.egress", "network.configure",
-      "system-api.graph.execute", "system-api.dynarouter.edit",
-      "system-api.objects.global.read", "system-api.objects.global.write"
-    ].includes(capability) && !APP_PERMISSION_IDS.includes(capability)) {
+    const app = this.#installedApps.get(session.appId) || null;
+    const legacySystemCapability = [
+      "audio.out.speaker", "fs.io.transform", "network.configure",
+      "system-api.graph.execute", "system-api.objects.global.read",
+      "system-api.objects.global.write"
+    ].includes(capability);
+    if ((!legacySystemCapability && !REQUESTABLE_PERMISSION_IDS.includes(capability)) ||
+        (PRIV_APP_PERMISSION_IDS.includes(capability) &&
+          !permissionAllowedForSession(session, app, capability))) {
       this.#auditEvent("permission.reject", session, { capability, reason: "unknown_or_unsupported" });
       throw new KernelError("EACCES", "Unknown or unsupported capability");
     }
@@ -2011,6 +2171,20 @@ export class MockKernel {
     });
     this.#auditEvent("permission.request", session, { capability, scope: normalizedScope });
     return { status: "pending", requestId: id, capability };
+  }
+
+  permissionRequestStatus(session, requestId) {
+    this.#assertSession(session);
+    if (typeof requestId !== "string" || !requestId || requestId.length > 128) {
+      throw new KernelError("EINVAL", "Invalid permission request identifier");
+    }
+    const item = this.#pending.get(requestId);
+    if (!item) return "expired";
+    if (item.session !== session) {
+      throw new KernelError("EACCES", "Permission request belongs to another application session");
+    }
+    if (item.status === "granted" && !this.hasGrant(session, item.capability, item.scope)) return "revoked";
+    return item.status;
   }
 
   hasGrant(session, capability, requestedScope = {}) {
@@ -2183,7 +2357,9 @@ export class MockKernel {
         if (hasManagedApp && !app) {
           throw new KernelError("ENOENT", "Application was uninstalled before permission decision");
         }
-        if (approved && app && !app.requested.includes(item.capability)) {
+        if (approved && app && (!app.requested.includes(item.capability) ||
+            !permissionAllowedForSession(item.session, app, item.capability) &&
+              !APP_PERMISSION_IDS.includes(item.capability))) {
           item.status = "denied";
           this.#auditEvent("permission.reject", item.session, {
             capability: item.capability, reason: "capability_removed_by_update"
@@ -2469,6 +2645,27 @@ export class MockKernel {
     }
   }
 
+  _grantCriticalBuiltin(authority, session, capability) {
+    if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel bootstrap authority required");
+    this.#assertSession(session);
+    const app = this.#installedApps.get(session.appId);
+    if (session.uid !== "system" || !app || app.baseImage !== true || app.namespace !== "priv-app" ||
+        !["service", "permissions-manager"].includes(app.trustedRole) ||
+        !app.requested.includes(capability) ||
+        !Array.isArray(app.bootstrapCapabilities) || !app.bootstrapCapabilities.includes(capability)) {
+      this.#auditEvent("permission.bootstrap_reject", session, { capability, reason: "not_declared_critical" });
+      throw new KernelError("EACCES", "Capability is not declared as a critical bootstrap permission for this base-image priv-app");
+    }
+    this.#grants.set(principalKey(session) + ":" + capability + ":{}", {
+      scope: {}, capability, session, appId: session.appId, uid: session.uid,
+      grantedAt: Date.now(), source: "trusted-base-image"
+    });
+    this.#auditEvent("permission.bootstrap_grant", session, {
+      capability, source: "trusted-base-image", role: app.trustedRole
+    });
+    return true;
+  }
+
   _grantBuiltin(authority, session, capability) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel system authority required");
     this.#assertSession(session);
@@ -2597,6 +2794,7 @@ export class MockKernel {
         locales: packageLocales ? structuredClone(packageLocales) : null,
         entry: applicationEntry,
         icon: manifestValidation.icon,
+        desktop: manifestValidation.desktop,
         fileCount,
         totalUncompressedBytes,
         state: "installed",
@@ -2756,6 +2954,7 @@ export class MockKernel {
               dataMigration: migration ? structuredClone(migration) : null,
               entry: validation.entry,
               icon: validation.icon,
+              desktop: validation.desktop,
               fileCount,
               totalUncompressedBytes,
               state: "installed",
@@ -2831,6 +3030,9 @@ export class MockKernel {
 
   async _uninstallBap(authority, appId) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel app-manager authority required");
+    if (this.#installedApps.get(appId)?.baseImage === true) {
+      throw new KernelError("EACCES", "Base-image priv-apps cannot be removed through the BAP package manager");
+    }
     await this.ready;
     if (!SAFE_ID.test(appId)) throw new KernelError("EINVAL", "Invalid application id");
     return this.#withDurableLease("apps/locks/" + appId, async lease => this.#withGate(async () => {
@@ -2884,6 +3086,9 @@ export class MockKernel {
 
   async _moveInstalledBap(authority, appId, target, confirmed) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel app-manager authority required");
+    if (this.#installedApps.get(appId)?.baseImage === true) {
+      throw new KernelError("EACCES", "Base-image priv-app namespace is immutable");
+    }
     await this.ready;
     if (!SAFE_ID.test(appId) || !["apps", "priv-app"].includes(target)) {
       throw new KernelError("EINVAL", "Invalid application move target");
@@ -2974,14 +3179,16 @@ export class MockKernel {
     if (!SAFE_ID.test(appId) || !SAFE_ID.test(uid) || typeof enabled !== "boolean") {
       throw new KernelError("EINVAL", "Invalid application permission update");
     }
-    if (!APP_PERMISSION_IDS.includes(capability)) throw new KernelError("EACCES", "Permission cannot be managed for applications");
+    if (!REQUESTABLE_PERMISSION_IDS.includes(capability)) {
+      throw new KernelError("EACCES", "Permission cannot be managed for applications");
+    }
     const normalizedScope = enabled ? normalizeGrantScope(capability, scope) : {};
     return this.#withDurableLease("apps/locks/" + appId, async lease =>
       this.#withGate(async () => {
         const app = await this.#refreshInstalledAppForPermissionDecision(appId);
         if (!app) throw new KernelError("ENOENT", "Application is not installed");
-        if (!app.requested.includes(capability)) {
-          throw new KernelError("EACCES", "Application did not request this permission");
+        if (!app.requested.includes(capability) || !permissionAllowedForApp(app, capability)) {
+          throw new KernelError("EACCES", "Application did not request or is not eligible for this permission");
         }
         const prefix = uid + ":" + appId + ":" + capability + ":";
         const persistentKey = this.#grantStorageKey(uid, appId, capability);
@@ -3076,7 +3283,18 @@ export class MockKernel {
 
   _listInstalledBap(authority) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES");
-    return [...this.#installedApps.values()].map(record => ({ ...record, requested: [...record.requested] }));
+    // Provisioning and desktop sync use only actual .bap package records.
+    return [...this.#installedApps.values()]
+      .filter(record => record.baseImage !== true)
+      .map(record => ({ ...record, requested: [...record.requested] }));
+  }
+
+  _listInstalledPackages(authority) {
+    if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES");
+    // Package Manager sees every namespace, including immutable base-image priv-apps.
+    return [...this.#installedApps.values()]
+      .map(record => ({ ...record, requested: [...record.requested] }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async _isPreinstallSuppressed(authority, appId) {
@@ -3126,7 +3344,10 @@ export function createKernelHarness(options = {}) {
     decide: (requestId, approved) => kernel._decideFromTrustedUI(UI_AUTHORITY, requestId, Boolean(approved))
   });
   const systemServices = Object.freeze({
+    createKernelSession: () => kernel._createKernelSession(SYSTEM_AUTHORITY),
+    grantKernelCapability: (session, capability) => kernel._grantKernelCapability(SYSTEM_AUTHORITY, session, capability),
     grantBuiltin: (session, capability) => kernel._grantBuiltin(SYSTEM_AUTHORITY, session, capability),
+    grantCritical: (session, capability) => kernel._grantCriticalBuiltin(SYSTEM_AUTHORITY, session, capability),
     installPackage: (blob, signature) => kernel._installBap(SYSTEM_AUTHORITY, blob, signature),
     updatePackage: (appId, blob, signature) => kernel._updateBap(SYSTEM_AUTHORITY, appId, blob, signature),
     uninstallPackage: appId => kernel._uninstallBap(SYSTEM_AUTHORITY, appId),
@@ -3142,6 +3363,7 @@ export function createKernelHarness(options = {}) {
     readInstalledModule: (appId, path) => kernel._readInstalledBapModule(SYSTEM_AUTHORITY, appId, path),
     readInstalledAsset: (appId, path) => kernel._readInstalledBapAsset(SYSTEM_AUTHORITY, appId, path),
     listInstalledApps: () => kernel._listInstalledBap(SYSTEM_AUTHORITY),
+    listInstalledPackages: () => kernel._listInstalledPackages(SYSTEM_AUTHORITY),
     isPreinstallSuppressed: appId => kernel._isPreinstallSuppressed(SYSTEM_AUTHORITY, appId),
     signDemoPackage: entries => kernel._signBap(SYSTEM_AUTHORITY, entries),
     auditDenied: (session, operation, target, reason) => kernel._system(SYSTEM_AUTHORITY, "auditDenied", session, operation, target, reason),

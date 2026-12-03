@@ -125,9 +125,13 @@
 - Панель аудита (только root).
 
 ## §16. API разрешений для приложений
-- `await perms.request(cap, {path, io})` -> `granted` | `denied` | `once` | `dismissed`.
-- `perms.check()`, `perms.list()`, `perms.revoke()`, `perms.registerApi()`.
-- Все вызовы аудируются.
+- await perms.request(cap, {path, io}) создаёт запрос и возвращает granted или pending с requestId.
+- await perms.ensure(cap, scope, {timeoutMs, pollMs}) ожидает решение пользователя и возвращает granted, denied, expired или pending.
+- perms.check(), perms.list(), perms.revoke(), perms.registerApi().
+- Все вызовы аудируются. Обычный сетевой доступ требует network.egress с точным HTTPS origin и HTTP methods.
+- Kernel имеет отдельный внутренний principal, не являющийся приложением и не имеющий app manifest. Его boot capabilities выдаются только через Kernel bootstrap authority; приложение не может создать такой principal или вызвать этот API.
+- Применяется и к /priv-app: встроенное происхождение не является разрешением. Только узкий bootstrapCapabilities из доверенного base-image manifest выдаётся автоматически критическим компонентам; остальные capabilities проходят тот же пользовательский permission flow.
+- system-api.root.console и system-api.execution.unsandboxed — отдельные опасные priv-app-only capabilities; они никогда не входят в bootstrap allowlist.
 
 ## §17. Изоляция Ядра
 - Отдельный WASM-инстанс в Worker.
@@ -216,9 +220,10 @@
 
 ## §29. Формат приложений (.bap) и Установщик
 - **Формат:** ZIP с расширением `.bap` (`manifest.json`, `code/`, `assets/`, `signature.sig`).
+- **Манифест:** необязательное `desktop: boolean` управляет наличием ярлыка рабочего стола; отсутствие поля означает `true`. Ярлык независим от namespace (`/apps` или `/priv-app`) и наличия файла `icon`. Пакет без ярлыка остаётся видимым в Package Manager и может быть запущен системным механизмом.
 - **Безопасность:** Защита от Zip Slip (отсечение `..`) и Zip Bomb (лимит 50MB / 1000 файлов).
-- **Ядро (`kernel.app-manager`):** Низкоуровневая распаковка в `staging/` и атомарный `rename`.
-- **Установщик (`/priv-app/com.system.installer/`):** UI для показа прав и вызова API Ядра.
+- **Ядро (`kernel.app-manager`):** Низкоуровневая распаковка в `staging/` и атомарный `rename`. API .bap provisioning отделён от полного инвентаря Package Manager, включающего base-image priv-app.
+- **Установщик (`/priv-app/com.system.installer/`):** UI для показа прав и вызова API Ядра; всегда показывает обычные и привилегированные пакеты независимо от ярлыков. Неизменяемые base-image пакеты доступны для просмотра, но не для удаления/переноса.
 - **Без CDN:** `DecompressionStream('deflate-raw')`.
 
 ## §30. Микроядро и Системные Сервисы

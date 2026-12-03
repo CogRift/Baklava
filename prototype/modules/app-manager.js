@@ -60,6 +60,11 @@ export class AppManager {
     return this.#services.listInstalledApps();
   }
 
+  // List all installed packages, including system/base-image priv-app components.
+  listPackages() {
+    return this.#services.listInstalledPackages();
+  }
+
   // Remove an installed application and its UID-scoped data through Kernel app-manager.
   async uninstall(appId) {
     const app = this.get(appId);

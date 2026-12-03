@@ -9,6 +9,10 @@ const Button = (label, action, appId = "", variant = "tonal") =>
   node("Button", { label, action, appId, variant });
 
 export async function mountInstaller(root, { core, session }) {
+  for (const capability of ["system.app-manager", "ui.design", "system.localization"]) {
+    const permission = await core.policy.ensure(session, capability);
+    if (permission.status !== "granted") throw Object.assign(new Error("Permission denied: " + capability), { code: "EACCES" });
+  }
   const i18n = await resolveLocalizer(core, session, { ru, en });
   const t = key => i18n.t(key);
   const documentRef = root.ownerDocument;
@@ -30,14 +34,18 @@ export async function mountInstaller(root, { core, session }) {
     const cards = installed.length ? installed.map(app => {
       const namespace = app.namespace === "priv-app" ? "/priv-app" : "/apps";
       const moveLabel = app.namespace === "priv-app" ? t("moveToApps") : t("moveToPrivApp");
+      const packageType = app.baseImage === true ? t("systemPackage") : t("userPackage");
+      const desktopLabel = app.desktop === false ? t("noDesktopShortcut") : t("desktopShortcut");
+      const actions = app.baseImage === true ? [] : [
+        Button(moveLabel, "move", app.id),
+        Button(t("uninstall"), "uninstall", app.id, "text")
+      ];
       return Card(
         app.name,
         app.id + " · " + t("version") + " " + app.version,
-        namespace + "/" + app.id + " · " + t("packageLocation"),
-        [
-          Button(moveLabel, "move", app.id),
-          Button(t("uninstall"), "uninstall", app.id, "text")
-        ]
+        packageType + " · " + namespace + "/" + app.id + " · " +
+          t("packageLocation") + " · " + desktopLabel,
+        actions
       );
     }) : [Card(t("installed"), "", t("noPackages"))];
 

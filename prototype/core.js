@@ -10,14 +10,14 @@ const CONTRACTS = Object.freeze({
     "status", "visualGraphRead", "visualGraphCommit",
     "registerGraphHandler", "unregisterGraphHandler", "executeGraph"
   ],
-  policy: ["request", "check", "revoke"],
+  policy: ["request", "ensure", "check", "revoke"],
   network: ["request", "attachHandler", "detachHandler", "status"],
   scopedStore: ["writeTemp", "readTemp", "writeCache", "readCache"],
   fs: ["readFile", "writeFile", "unlink", "rename", "list", "stat", "lstat",
     "mkdir", "rmdir", "symlink", "readlink", "mkfifo", "fsync"],
   design: ["render", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"],
   i18n: ["getLocale", "setLocale", "subscribe"],
-  installer: ["preview", "install", "update", "list", "uninstall", "move"]
+  installer: ["preview", "install", "update", "list", "listPackages", "uninstall", "move"]
 });
 
 function assertModule(name, module, methods) {

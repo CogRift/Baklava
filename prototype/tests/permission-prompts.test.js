@@ -70,6 +70,21 @@ test("permission prompt queue is visible only to the trusted Permissions app", a
   } finally { dispose(); }
 });
 
+test("read-only permission queue polling does not append per-poll audit noise", async () => {
+  const { env, managerSession, dispose } = await setup();
+  try {
+    const before = env.kernel.audit.length;
+    for (let index = 0; index < 40; index += 1) {
+      const queue = await env.core.kernel.router.process(
+        managerSession, "system.permissions", { action: "pending" }
+      );
+      assert.deepEqual(queue, []);
+    }
+    assert.equal(env.kernel.audit.length, before,
+      "permission requests and decisions are audited at their Kernel mutation points; background polling is not");
+  } finally { dispose(); }
+});
+
 test("fake location selection grants only the selected fixture and returns it through Router", async () => {
   const { env, appSession, managerSession, dispose } = await setup();
   try {

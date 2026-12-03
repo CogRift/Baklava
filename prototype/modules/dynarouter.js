@@ -615,7 +615,12 @@ export class KernelRouter {
         visualGraphGeneration: graph.visualGraphPlan?.generation ?? 0,
         visualGraphPlan: graph.visualGraphPlan
       });
-      await this.#services.auditPermissionUse?.(session, pathId, "router.process");
+      // Permission prompt queue reads are background polling, not a permission
+      // use or a security state change. Request/grant/deny events are audited by
+      // Kernel itself; journaling every poll would flood IndexedDB and delay decisions.
+      if (!(pathId === "system.permissions" && frame?.action === "pending")) {
+        await this.#services.auditPermissionUse?.(session, pathId, "router.process");
+      }
       return result;
     } finally {
       graph.inFlight -= 1;

@@ -22,6 +22,10 @@ function formatTime(timestamp, locale) {
 }
 
 export async function mountPermissions(root, { core, session }) {
+  for (const capability of ["system.permissions", "ui.design", "system.localization"]) {
+    const permission = await core.policy.ensure(session, capability);
+    if (permission.status !== "granted") throw Object.assign(new Error("Permission denied: " + capability), { code: "EACCES" });
+  }
   const i18n = await resolveLocalizer(core, session, { ru, en });
   const t = key => i18n.t(key);
   let snapshot = { apps: [], grants: [], activity: [] };
