@@ -1,0 +1,21 @@
+{
+  "id": "com.system.design",
+  "name": "Design Service",
+  "version": "0.1.0",
+  "execution_model": "main",
+  "trusted_role": "system-service",
+  "requested": [
+    "ui.design",
+    "system.ui-design"
+  ],
+  "entry": "service.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "serviceEntry": "service.js"
+}

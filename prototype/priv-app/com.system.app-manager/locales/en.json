@@ -1,0 +1,4 @@
+{
+  "name": "Application manager service",
+  "description": "Package installation, listing and removal."
+}

@@ -1,0 +1,162 @@
+import { encodeRtosEnvelope, decodeRtosEnvelope } from "./rtos-wire-format.js";
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+let post;
+let attachListener;
+if (typeof self !== "undefined") {
+  post = (message, transfer = []) => self.postMessage(message, transfer);
+  attachListener = handler => self.addEventListener("message", event => handler(event.data));
+} else {
+  const { parentPort } = await import("node:worker_threads");
+  post = (message, transfer = []) => parentPort.postMessage(message, transfer);
+  attachListener = handler => parentPort.on("message", handler);
+}
+
+let moduleInstance = null;
+let routeMetadata = null;
+let closed = false;
+const pending = new Map();
+
+function sendError(id, error) {
+  post({
+    type: "RESULT",
+    callId: id,
+    ok: false,
+    error: {
+      code: typeof error?.code === "string" ? error.code : "EWORKER",
+      message: String(error?.message || error || "Router Worker failed").slice(0, 2000)
+    }
+  });
+}
+
+async function boot(message) {
+  try {
+    const bytes = message.wasm instanceof Uint8Array
+      ? message.wasm
+      : new Uint8Array(message.wasm);
+    const module = await WebAssembly.compile(bytes);
+    const imports = WebAssembly.Module.imports(module);
+    const custom = WebAssembly.Module.customSections(module, "baklava.route");
+    if (imports.length !== 1 || imports[0].module !== "kernel" ||
+        imports[0].name !== "ipc" || imports[0].kind !== "function" || custom.length !== 1) {
+      throw Object.assign(new Error("WASM RTOS ABI is not allowlisted"), { code: "EABI" });
+    }
+
+    routeMetadata = JSON.parse(decoder.decode(custom[0]));
+    if (routeMetadata.routePath !== message.routePath ||
+        routeMetadata.generation !== message.generation ||
+        routeMetadata.capability !== message.capability) {
+      throw Object.assign(new Error("WASM route metadata does not match the boot envelope"), { code: "EINTEGRITY" });
+    }
+
+    let instance;
+    const importsObject = {
+      kernel: {
+        ipc(pointer, length) {
+          if (!instance) throw new Error("WASM instance is not initialized");
+          if (!Number.isInteger(pointer) || !Number.isInteger(length) ||
+              pointer < 0 || length < 1 || length > routeMetadata.maxPayloadBytes ||
+              pointer + length > instance.exports.memory.buffer.byteLength) {
+            throw Object.assign(new Error("WASM IPC memory range is invalid"), { code: "EINVAL" });
+          }
+          const envelope = decodeRtosEnvelope(decoder.decode(
+            new Uint8Array(instance.exports.memory.buffer, pointer, length)
+          ));
+          if (envelope.routePath !== routeMetadata.routePath ||
+              envelope.generation !== routeMetadata.generation ||
+              envelope.capability !== routeMetadata.capability ||
+              !Number.isSafeInteger(envelope.callId)) {
+            throw Object.assign(new Error("WASM IPC envelope does not match route metadata"), { code: "EACCES" });
+          }
+          post({ type: "KERNEL_IPC", ...envelope });
+          return 0;
+        }
+      }
+    };
+    instance = await WebAssembly.instantiate(module, importsObject);
+    moduleInstance = instance;
+    post({
+      type: "READY",
+      routePath: routeMetadata.routePath,
+      generation: routeMetadata.generation,
+      abi: 1
+    });
+  } catch (error) {
+    post({
+      type: "BOOT_FAILED",
+      error: {
+        code: error?.code || "EWORKER",
+        message: String(error?.message || error).slice(0, 2000)
+      }
+    });
+  }
+}
+
+async function dispatch(message) {
+  const callId = message.callId;
+  try {
+    if (!moduleInstance || closed) throw Object.assign(new Error("Router thread is not ready"), { code: "ESTALE" });
+    if (!Number.isSafeInteger(callId) || callId < 1 || pending.has(callId)) {
+      throw Object.assign(new Error("Invalid or duplicate Router call id"), { code: "EINVAL" });
+    }
+    const envelope = {
+      callId,
+      routePath: routeMetadata.routePath,
+      generation: routeMetadata.generation,
+      capability: routeMetadata.capability,
+      payload: message.payload
+    };
+    const encoded = encoder.encode(encodeRtosEnvelope(envelope, routeMetadata.maxPayloadBytes));
+    if (encoded.byteLength > routeMetadata.maxPayloadBytes ||
+        DATA_OFFSET + encoded.byteLength > moduleInstance.exports.memory.buffer.byteLength) {
+      throw Object.assign(new Error("Router thread payload exceeds its WASM memory budget"), { code: "E2BIG" });
+    }
+    new Uint8Array(moduleInstance.exports.memory.buffer, DATA_OFFSET, encoded.byteLength).set(encoded);
+
+    const result = await new Promise((resolve, reject) => {
+      pending.set(callId, { resolve, reject });
+      try {
+        moduleInstance.exports.run(DATA_OFFSET, encoded.byteLength);
+      } catch (error) {
+        pending.delete(callId);
+        reject(error);
+      }
+    });
+    post({ type: "RESULT", callId, ok: true, value: result });
+  } catch (error) {
+    sendError(callId, error);
+  }
+}
+
+const DATA_OFFSET = 1024;
+
+function receive(message) {
+  if (!message || typeof message !== "object") return;
+  if (message.type === "BOOT") {
+    if (moduleInstance || routeMetadata) {
+      post({ type: "BOOT_FAILED", error: { code: "EALREADY", message: "Router thread is already booted" } });
+      return;
+    }
+    void boot(message);
+  } else if (message.type === "DISPATCH") {
+    void dispatch(message);
+  } else if (message.type === "IPC_RESULT") {
+    const call = pending.get(message.callId);
+    if (!call) return;
+    pending.delete(message.callId);
+    if (message.ok) call.resolve(message.value);
+    else call.reject(Object.assign(new Error(message.error?.message || "Kernel IPC failed"), {
+      code: message.error?.code || "EIO"
+    }));
+  } else if (message.type === "CLOSE") {
+    closed = true;
+    for (const call of pending.values()) {
+      call.reject(Object.assign(new Error("Router thread stopped"), { code: "ESTALE" }));
+    }
+    pending.clear();
+    post({ type: "CLOSED", routePath: routeMetadata?.routePath });
+  }
+}
+
+attachListener(receive);

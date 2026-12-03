@@ -1,0 +1,272 @@
+
+@keyframes qsOpen {
+    0% {
+        transform: perspective(800px) rotateY(-15deg) translateX(40px) translateY(-40px) scale(.6);
+        opacity: 0
+    }
+
+    to {
+        transform: perspective(800px) rotateY(0deg) translateX(0) translateY(0) scale(1);
+        opacity: 1
+    }
+}
+
+@keyframes qsClose {
+    0% {
+        transform: perspective(800px) rotateY(0deg) translateX(0) translateY(0) scale(1);
+        opacity: 1
+    }
+
+    to {
+        transform: perspective(800px) rotateY(-15deg) translateX(40px) translateY(-40px) scale(.6);
+        opacity: 0
+    }
+}
+
+@keyframes notifOpen {
+    0% {
+        transform: perspective(800px) rotateY(15deg) translateX(-40px) translateY(-40px) scale(.6);
+        opacity: 0
+    }
+
+    to {
+        transform: perspective(800px) rotateY(0deg) translateX(0) translateY(0) scale(1);
+        opacity: 1
+    }
+}
+
+@keyframes notifClose {
+    0% {
+        transform: perspective(800px) rotateY(0deg) translateX(0) translateY(0) scale(1);
+        opacity: 1
+    }
+
+    to {
+        transform: perspective(800px) rotateY(15deg) translateX(-40px) translateY(-40px) scale(.6);
+        opacity: 0
+    }
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none
+}
+
+:root {
+    --md-sys-color-primary: #6750A4;
+    --md-sys-color-on-primary: #FFFFFF;
+    --md-sys-color-primary-container: #EADDFF;
+    --md-sys-color-on-primary-container: #21005D;
+    --md-sys-color-secondary: #625B71;
+    --md-sys-color-on-secondary: #FFFFFF;
+    --md-sys-color-secondary-container: #E8DEF8;
+    --md-sys-color-on-secondary-container: #1D192B;
+    --md-sys-color-tertiary: #7D5260;
+    --md-sys-color-on-tertiary: #FFFFFF;
+    --md-sys-color-tertiary-container: #FFD8E4;
+    --md-sys-color-on-tertiary-container: #31111D;
+    --md-sys-color-error: #BA1A1A;
+    --md-sys-color-error-container: #FFDAD6;
+    --md-sys-color-on-error: #FFFFFF;
+    --md-sys-color-on-error-container: #410002;
+    --md-sys-color-background: #FEF7FF;
+    --md-sys-color-on-background: #1D1B20;
+    --md-sys-color-surface: #FEF7FF;
+    --md-sys-color-on-surface: #1D1B20;
+    --md-sys-color-surface-container-low: #F7F2FA;
+    --md-sys-color-surface-container: #F3EDF7;
+    --md-sys-color-surface-container-high: #ECE6F0;
+    --md-sys-color-surface-container-highest: #E6E0E9;
+    --md-sys-color-surface-variant: #E7E0EC;
+    --md-sys-color-on-surface-variant: #49454F;
+    --md-sys-color-outline: #79747E;
+    --md-sys-color-inverse-surface: #322F35;
+    --md-sys-color-inverse-on-surface: #F5EFF7;
+    --md-sys-color-inverse-primary: #D0BCFF;
+    --md-sys-color-shadow: #000000;
+    --md-sys-color-surface-tint: #6750A4;
+    --md-sys-color-outline-variant: #CAC4D0;
+    --md-sys-color-scrim: #000000;
+    --elevation-1: 0px 1px 2px rgba(0,0,0,0.3), 0px 1px 3px 1px rgba(0,0,0,0.15);
+    --elevation-2: 0px 1px 2px rgba(0,0,0,0.3), 0px 2px 6px 2px rgba(0,0,0,0.15);
+    --elevation-3: 0px 4px 8px 3px rgba(0,0,0,0.15), 0px 1px 3px rgba(0,0,0,0.3);
+    --spring-fn: cubic-bezier(0.2, 0.9, 0.4, 1)
+}
+
+#app,body {
+    overflow: hidden
+}
+
+body {
+    font-family: "Roboto",sans-serif;
+    background: var(--md-sys-color-background);
+    color: var(--md-sys-color-on-background);
+    transition: background-color 200ms,color 200ms;
+    touch-action: pan-x pan-y
+}
+
+body.dark-theme {
+    --md-sys-color-primary: #D0BCFF;
+    --md-sys-color-on-primary: #381E72;
+    --md-sys-color-primary-container: #4F378B;
+    --md-sys-color-on-primary-container: #EADDFF;
+    --md-sys-color-secondary: #CCC2DC;
+    --md-sys-color-on-secondary: #332D41;
+    --md-sys-color-secondary-container: #4A4458;
+    --md-sys-color-on-secondary-container: #E8DEF8;
+    --md-sys-color-tertiary: #EFB8C8;
+    --md-sys-color-on-tertiary: #492532;
+    --md-sys-color-tertiary-container: #633B48;
+    --md-sys-color-on-tertiary-container: #FFD8E4;
+    --md-sys-color-error: #F2B8B5;
+    --md-sys-color-error-container: #8C1D18;
+    --md-sys-color-on-error: #601410;
+    --md-sys-color-on-error-container: #F9DEDC;
+    --md-sys-color-background: #1D1B20;
+    --md-sys-color-on-background: #E6E0E9;
+    --md-sys-color-surface: #1D1B20;
+    --md-sys-color-on-surface: #E6E0E9;
+    --md-sys-color-surface-container-low: #211F26;
+    --md-sys-color-surface-container: #2B2930;
+    --md-sys-color-surface-container-high: #36343B;
+    --md-sys-color-surface-container-highest: #413F47;
+    --md-sys-color-surface-variant: #49454F;
+    --md-sys-color-on-surface-variant: #CAC4D0;
+    --md-sys-color-outline: #938F99
+}
+
+.clickable,button {
+    cursor: pointer;
+    border: 0;
+    background: 0 0;
+    font-family: inherit;
+    touch-action: manipulation
+}
+
+#app {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+    display: flex;
+    flex-direction: column
+}
+
+#status-bar {
+    height: 48px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: 0 0;
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+    z-index: 30;
+    color: var(--md-sys-color-on-surface);
+    transition: background-color .2s,backdrop-filter .2s,border-bottom .2s
+}
+
+.app-window.fullscreen~#status-bar {
+    background: var(--md-sys-color-surface);
+    backdrop-filter: none;
+    border-bottom: none
+}
+
+.status-left,.status-right {
+    display: flex;
+    align-items: center;
+    gap: 16px
+}
+
+.status-chip {
+    align-items: center;
+    border-radius: 40px;
+    gap: 6px;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    border: 0;
+    height: 36px
+}
+
+.status-chip,.status-chip .material-icons {
+    color: var(--md-sys-color-on-secondary-container)
+}
+
+.status-chip {
+    display: flex;
+    background: var(--md-sys-color-secondary-container);
+    padding: 4px 12px;
+    transition: background .2s,opacity .2s,max-width .2s
+}
+
+.status-chip .material-icons {
+    font-size: 18px
+}
+
+.status-chip span {
+    font-size: 14px;
+    font-weight: 500
+}
+
+/* Local-first Material Symbols fallback. */
+.material-icons {
+    font-family: "Material Symbols Outlined", "Material Icons", sans-serif !important;
+    font-feature-settings: "liga" 1;
+    font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+    font-weight: 400;
+    font-style: normal;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    white-space: nowrap;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* Fullscreen drag handle is transferred into the status bar without changing its appearance. */
+#status-bar {
+  position: relative;
+  isolation: isolate;
+  z-index: 65;
+  overflow: visible;
+}
+#status-bar .window-drag-line.fullscreen-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 80px;
+  height: 4px;
+  z-index: 1000 !important;
+  opacity: 1;
+  display: block;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
+  background: var(--md-sys-color-outline-variant);
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  transition: transform 220ms cubic-bezier(.2,.8,.2,1), opacity 160ms ease;
+}
+#status-bar .window-drag-line.fullscreen-handle::before {
+  inset: -12px -18px;
+  cursor: ns-resize;
+  z-index: 1;
+}
+#status-bar .status-left,
+#status-bar .status-right {
+  position: relative;
+  z-index: 1;
+}
+#status-bar .window-drag-line.fullscreen-handle.handle-pressed {
+  transition: none !important;
+}
+#status-bar.fullscreen-active {
+  background: var(--md-sys-color-surface);
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}

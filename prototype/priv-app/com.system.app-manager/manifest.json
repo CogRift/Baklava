@@ -1,0 +1,28 @@
+{
+  "id": "com.system.app-manager",
+  "name": "Application Manager Service",
+  "version": "0.2.0",
+  "execution_model": "main",
+  "trusted_role": "system-service",
+  "requested": [
+    "system.app-manager"
+  ],
+  "provides": {
+    "system_api": [
+      "app-manager.install",
+      "app-manager.uninstall",
+      "app-manager.list",
+      "app-manager.move"
+    ]
+  },
+  "entry": "service.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "serviceEntry": "service.js"
+}

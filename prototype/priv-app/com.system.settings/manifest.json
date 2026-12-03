@@ -1,0 +1,29 @@
+{
+  "id": "com.system.settings",
+  "name": "System Settings",
+  "version": "0.1.0",
+  "execution_model": "main",
+  "trusted_role": "system-settings-ui",
+  "requested": [
+    "system.window-manager",
+    "system.ui-design",
+    "ui.design",
+    "system.localization"
+  ],
+  "provides": {
+    "system_api": [
+      "system.theme.read",
+      "system.theme.configure",
+      "window.behavior.configure"
+    ]
+  },
+  "entry": "entry.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

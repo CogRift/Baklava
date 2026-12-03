@@ -1,0 +1,19 @@
+{
+  "id": "com.baklava.permission-lab",
+  "name": "Permission Lab",
+  "version": "1.0.0",
+  "execution_model": "main",
+  "requested": [
+    "audio.out.speaker",
+    "fs.io.transform"
+  ],
+  "entry": "code/main.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

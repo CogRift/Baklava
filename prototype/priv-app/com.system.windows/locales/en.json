@@ -1,0 +1,11 @@
+{
+  "title": "Windows",
+  "subtitle": "Open applications and focus order",
+  "empty": "No open windows",
+  "focus": "Bring to front",
+  "close": "Close",
+  "failed": "Application failed",
+  "active": "Active",
+  "inactive": "Inactive",
+  "refresh": "Refresh"
+}

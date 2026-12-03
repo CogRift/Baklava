@@ -1,0 +1,33 @@
+# Local operating-system metadata
+.directory
+.DS_Store
+Thumbs.db
+
+# Python runtime
+__pycache__/
+*.py[cod]
+.venv/
+
+# Node / browser tooling
+node_modules/
+**/node_modules/
+.playwright/
+.browser-profile/
+test-results/
+coverage/
+
+# Local certificates and private keys
+prototype/certs/
+*.key
+*.p12
+*.pfx
+
+# Local runtime state and logs
+*.log
+*.pid
+.env
+.env.*
+!.env.example
+
+# Historical snapshots are retained locally; Git becomes the source history
+/backup/

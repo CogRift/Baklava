@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Baklava</title>
+  <link rel="stylesheet" href="./vendor/drawflow.min.css">
+  <link rel="stylesheet" href="./styles.css?v=0.8.5">
+</head>
+<body>
+  <div class="system-shell">
+    <header class="system-status-bar">
+      <button class="brand" data-home>Baklava</button>
+      <span class="system-session">Системная сессия</span>
+      <time data-clock>--:--</time>
+    </header>
+    <main class="desktop-stage">
+      <section class="desktop-launcher" aria-label="Системные приложения">
+        <button class="launcher-tile" data-launch="com.system.dynarouter.ui"><span class="launcher-icon">⌘</span><span>Графы</span></button>
+        <button class="launcher-tile" data-launch="com.system.windows"><span class="launcher-icon">▣</span><span>Окна</span></button>
+        <button class="launcher-tile" data-launch="com.system.permissions"><span class="launcher-icon">◇</span><span>Разрешения</span></button>
+        <button class="launcher-tile" data-launch="com.system.settings"><span class="launcher-icon">⚙</span><span>Параметры</span></button>
+        <button class="launcher-tile" data-launch="com.system.installer"><span class="launcher-icon">＋</span><span>Установщик</span></button>
+        <div id="installed-app-launcher"></div>
+      </section>
+      <section id="window-layer" class="window-layer" aria-label="Оконный слой"></section>
+    </main>
+    <footer class="system-taskbar"><button class="taskbar-home" data-home>Рабочий стол</button><div id="taskbar-windows"></div></footer>
+  </div>
+  <template id="app-window-template">
+    <article class="app-window" data-window>
+      <header class="window-titlebar" data-window-drag>
+        <strong data-window-title>Приложение</strong><span data-window-subtitle></span>
+        <div class="window-controls">
+          <button data-window-action="minimize" aria-label="Свернуть">−</button>
+          <button data-window-action="maximize" aria-label="Развернуть">□</button>
+          <button data-window-action="close" aria-label="Закрыть">×</button>
+        </div>
+      </header>
+      <div class="window-content" data-window-content></div>
+      <div class="window-resize-handle" data-window-resize></div>
+    </article>
+  </template>
+  <div id="system-permission-overlay" hidden aria-live="polite"></div>
+  <div id="runtime-notice" class="runtime-notice" role="alert" hidden>
+    <section class="runtime-notice-card">
+      <span class="runtime-notice-mark">!</span>
+      <h1>Нужен локальный запуск</h1>
+      <p>Браузер открыл index.html как файл. В таком режиме ES-модули системы блокируются политикой origin, поэтому приложения не могут запуститься.</p>
+      <p>Запусти локальный сервер из папки prototype:</p>
+      <code>./run.sh</code>
+      <p class="runtime-notice-detail">Сервер откроет эту систему по локальному адресу. Интернет и CDN не требуются.</p>
+    </section>
+  </div>
+  <script src="./vendor/nacl-fast.min.js"></script>
+  <script src="./vendor/drawflow.min.js"></script>
+  <script>
+    (() => {
+      const notice = document.getElementById("runtime-notice");
+      if (location.protocol === "file:") {
+        notice.hidden = false;
+        document.querySelector(".system-shell").hidden = true;
+        return;
+      }
+      const loader = document.createElement("script");
+      loader.type = "module";
+      loader.src = "./desktop.js?v=0.8.6";
+      loader.onerror = () => {
+        notice.hidden = false;
+        notice.querySelector("h1").textContent = "Не удалось загрузить системный runtime";
+        notice.querySelector("p").textContent = "Проверь, что локальный сервер запущен из папки prototype и что desktop.js доступен.";
+      };
+      document.body.append(loader);
+      window.addEventListener("error", event => {
+        if (!event.message) return;
+        notice.hidden = false;
+        notice.querySelector("h1").textContent = "Ошибка системного runtime";
+        notice.querySelector("p").textContent = event.message;
+      });
+      window.addEventListener("unhandledrejection", event => {
+        notice.hidden = false;
+        notice.querySelector("h1").textContent = "Ошибка приложения";
+        notice.querySelector("p").textContent = event.reason?.message || String(event.reason);
+      });
+    })();
+  </script>
+</body>
+</html>

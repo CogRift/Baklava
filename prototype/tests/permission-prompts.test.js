@@ -1,0 +1,207 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createDemoBap } from "../modules/system-installer.js";
+import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
+import { permissionScopeDescription, mountPermissionPrompts } from "../modules/permission-prompts.js";
+
+
+test("system permission prompt shows exact origin and methods for scoped grants", () => {
+  assert.equal(
+    permissionScopeDescription("network.egress", {
+      origin: "https://api.example.test",
+      methods: ["GET", "POST"]
+    }, "ru"),
+    "Адрес: https://api.example.test · Методы: GET, POST"
+  );
+  assert.equal(
+    permissionScopeDescription("files.user.write", {
+      path: "app-data", mode: "write"
+    }, "ru"),
+    "Область: собственное хранилище приложения · запись"
+  );
+  assert.equal(
+    permissionScopeDescription("audio.out.speaker", {
+      path: "audio.out.speaker"
+    }, "en"),
+    "Audio route: audio.out.speaker"
+  );
+});
+
+async function setup(requested = ["device.location"]) {
+  const env = createPrototypeEnvironment();
+  const file = await createDemoBap(env.systemServices, {
+    id: "mock.permission.demo",
+    name: "Mock Permission Demo",
+    requested
+  });
+  const app = await env.core.installer.install(file, true);
+  const appSession = env.kernel.createSession({
+    appId: app.id, uid: "local", sandboxMode: "standard"
+  });
+  const managerSession = env.kernel.createSession({
+    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(managerSession, "system.permissions");
+  env.systemServices.grantBuiltin(managerSession, "device.location");
+  env.systemServices.grantBuiltin(managerSession, "device.camera");
+  const dispose = await startPermissionsService({
+    core: env.core, session: managerSession, systemServices: env.systemServices
+  });
+  return { env, app, appSession, managerSession, dispose };
+}
+
+test("permission prompt queue is visible only to the trusted Permissions app", async () => {
+  const { env, appSession, managerSession, dispose } = await setup();
+  try {
+    const request = env.core.policy.request(appSession, "device.location");
+    assert.equal(request.status, "pending");
+    const queue = await env.core.kernel.router.process(managerSession, "system.permissions", { action: "pending" });
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].requestId, request.requestId);
+    assert.equal(queue[0].appId, "mock.permission.demo");
+    const attacker = env.kernel.createSession({
+      appId: "permission.attacker", uid: "local", sandboxMode: "standard"
+    });
+    await assert.rejects(
+      env.core.kernel.router.process(attacker, "system.permissions", { action: "pending" }),
+      error => error.code === "EACCES"
+    );
+  } finally { dispose(); }
+});
+
+test("fake location selection grants only the selected fixture and returns it through Router", async () => {
+  const { env, appSession, managerSession, dispose } = await setup();
+  try {
+    const request = env.core.policy.request(appSession, "device.location");
+    const decision = await env.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide",
+      requestId: request.requestId,
+      capability: "device.location",
+      approved: true,
+      mock: true,
+      mockId: "location.city-center"
+    });
+    assert.equal(decision.status, "granted");
+    assert.equal(env.core.policy.check(appSession, "device.location", {
+      mode: "mock", mockId: "location.city-center"
+    }), true);
+    assert.equal(env.core.policy.check(appSession, "device.location", {
+      mode: "mock", mockId: "location.coast"
+    }), false);
+    const data = await env.core.kernel.router.process(appSession, "device.location", {
+      mockId: "location.city-center"
+    });
+    assert.equal(data.source, "mock");
+    assert.equal(data.latitude, 59.437);
+    assert.equal(data.longitude, 24.7536);
+    await assert.rejects(
+      env.core.kernel.router.process(appSession, "device.location", {
+        mockId: "location.coast"
+      }),
+      error => error.code === "EACCES"
+    );
+  } finally { dispose(); }
+});
+
+test("fake camera fixtures are explicit and unknown fixture IDs are rejected", async () => {
+  const { env, appSession, managerSession, dispose } = await setup(["device.camera"]);
+  try {
+    const request = env.core.policy.request(appSession, "device.camera");
+    await assert.rejects(
+      env.core.kernel.router.process(managerSession, "system.permissions", {
+        action: "decide",
+        requestId: request.requestId,
+        capability: "device.camera",
+        approved: true,
+        mock: true,
+        mockId: "camera.unknown"
+      }),
+      error => error.code === "EINVAL"
+    );
+    const decision = await env.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide",
+      requestId: request.requestId,
+      capability: "device.camera",
+      approved: true,
+      mock: true,
+      mockId: "camera.color-bars"
+    });
+    assert.equal(decision.status, "granted");
+    const data = await env.core.kernel.router.process(appSession, "device.camera", {
+      mockId: "camera.color-bars"
+    });
+    assert.equal(data.kind, "video-frame");
+    assert.equal(data.pattern, "smpte-color-bars");
+  } finally { dispose(); }
+});
+
+
+test("MD3 permission prompt buttons directly commit Allow and Deny decisions", async () => {
+  for (const approved of [true, false]) {
+    let pending = true;
+    let decision = null;
+    const request = {
+      requestId: approved ? "request-allow" : "request-deny",
+      appId: "mock.permission.demo",
+      appName: "Mock Permission Demo",
+      capability: "device.location",
+      scope: {}
+    };
+    const router = {
+      async process(_session, path, payload) {
+        assert.equal(path, "system.permissions");
+        if (payload.action === "pending") return pending ? [request] : [];
+        if (payload.action === "decide") {
+          decision = payload.approved;
+          pending = false;
+          return { status: approved ? "granted" : "denied", capability: request.capability };
+        }
+        throw new Error("Unexpected permission prompt action: " + payload.action);
+      }
+    };
+    class TestButton {
+      constructor(action) { this.dataset = { action }; this.disabled = false; this.listener = null; }
+      addEventListener(type, listener) { if (type === "click") this.listener = listener; }
+      click() { this.listener?.(); }
+    }
+    const root = {
+      ownerDocument: { documentElement: { lang: "ru" } },
+      dataset: {}, hidden: true, buttons: [], listeners: new Map(),
+      addEventListener(type, listener) { this.listeners.set(type, listener); },
+      removeEventListener(type) { this.listeners.delete(type); },
+      replaceChildren() { this.buttons = []; },
+      querySelectorAll(selector) {
+        assert.equal(selector, "button[data-component='Button'][data-action]");
+        return this.buttons;
+      },
+      querySelector() { return null; }
+    };
+    const core = {
+      kernel: { router },
+      design: {
+        async render(tree, target) {
+          const visit = node => {
+            if (node?.component === "Button" && node.props?.action) {
+              target.buttons.push(new TestButton(node.props.action));
+            }
+            for (const child of node?.children || []) visit(child);
+          };
+          visit(tree);
+        }
+      }
+    };
+    const dispose = mountPermissionPrompts(root, { core, session: {}, pollInterval: 60000 });
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const action = approved ? "permission-allow" : "permission-deny";
+      const button = root.buttons.find(item => item.dataset.action === action);
+      assert.ok(button, action + " button should be rendered");
+      button.click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(decision, approved);
+      assert.equal(pending, false);
+      assert.equal(root.hidden, true);
+    } finally { dispose(); }
+  }
+});

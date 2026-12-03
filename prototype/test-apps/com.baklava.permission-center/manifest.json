@@ -1,0 +1,22 @@
+{
+  "id": "com.baklava.permission-center",
+  "name": "Центр разрешений",
+  "version": "1.0.0",
+  "execution_model": "main",
+  "requested": [
+    "device.location",
+    "device.camera",
+    "audio.out.speaker",
+    "files.user.read",
+    "files.user.write",
+    "fs.io.transform",
+    "ui.design",
+    "network.egress"
+  ],
+  "entry": "code/main.js",
+  "locales": {
+    "default": "ru",
+    "available": ["ru", "en"],
+    "path": "locales/{locale}.json"
+  }
+}

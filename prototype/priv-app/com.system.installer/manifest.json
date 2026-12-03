@@ -1,0 +1,29 @@
+{
+  "id": "com.system.installer",
+  "name": "Application Installer",
+  "version": "0.2.0",
+  "execution_model": "main",
+  "trusted_role": "system-installer",
+  "requested": [
+    "system.app-manager",
+    "ui.design",
+    "system.localization"
+  ],
+  "provides": {
+    "system_api": [
+      "app-manager.install",
+      "app-manager.uninstall",
+      "app-manager.list",
+      "app-manager.move"
+    ]
+  },
+  "entry": "entry.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

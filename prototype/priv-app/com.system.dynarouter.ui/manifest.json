@@ -1,0 +1,28 @@
+{
+  "id": "com.system.dynarouter.ui",
+  "name": "Graph Editor",
+  "version": "0.2.0",
+  "execution_model": "main",
+  "trusted_role": "system-router-ui",
+  "requested": [
+    "system-api.dynarouter.read",
+    "system-api.dynarouter.edit",
+    "ui.design",
+    "system.localization"
+  ],
+  "provides": {
+    "system_api": [
+      "router.visualGraph.read",
+      "router.visualGraph.commit"
+    ]
+  },
+  "entry": "entry.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

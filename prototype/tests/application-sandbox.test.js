@@ -1,0 +1,230 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { MessageChannel } from "node:worker_threads";
+import {
+  createApplicationApiShape,
+  createApplicationRpcBroker,
+  prepareSandboxModules
+} from "../modules/application-sandbox.js";
+import { APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments } from "../modules/application-rpc-schema.js";
+
+function rpc(port, request) {
+  return new Promise(resolve => {
+    const listener = event => {
+      if (event.data?.type !== "RPC_RESPONSE" || event.data.id !== request.id) return;
+      port.removeEventListener("message", listener);
+      resolve(event.data);
+    };
+    port.addEventListener("message", listener);
+    port.start();
+    port.postMessage(request);
+  });
+}
+
+test("sandbox API shape exposes only approved modules and nested Kernel facades", () => {
+  const shape = createApplicationApiShape({
+    version: "0.5.0",
+    router: { list() {}, process() {}, hiddenValue: 1 },
+    kernel: { router: { list() {}, process() {} }, objects: { get() {}, set() {} } },
+    installer: { install() {} }
+  });
+  assert.deepEqual(shape.router, ["list", "process"]);
+  assert.deepEqual(shape["kernel.router"], ["list", "process"]);
+  assert.deepEqual(shape["kernel.objects"], ["get", "set"]);
+  assert.equal(shape.installer, undefined);
+});
+
+test("sandbox RPC binds the real session instead of trusting an app-supplied identity", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const session = Object.freeze({ appId: "com.test.app", uid: "u1" });
+  let received;
+  const core = {
+    policy: { request: async (...args) => { received = args; return { status: "pending" }; } }
+  };
+  const close = createApplicationRpcBroker({
+    api: core, session, apiShape: { policy: ["request"] }, port: port1
+  });
+  const result = await rpc(port2, {
+    type: "RPC_REQUEST", id: 1, module: "policy", method: "request",
+    args: ["audio.out.speaker", { path: "audio.out.speaker" }]
+  });
+  assert.equal(result.ok, true);
+  assert.equal(received[0], session);
+  assert.equal(received[1], "audio.out.speaker");
+  close(); port2.close();
+});
+
+test("sandbox RPC rejects methods outside the application API allowlist", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const close = createApplicationRpcBroker({
+    api: { installer: { install() { throw new Error("must not run"); } } },
+    session: {}, apiShape: { router: ["list"] }, port: port1
+  });
+  const result = await rpc(port2, {
+    type: "RPC_REQUEST", id: 2, module: "installer", method: "install", args: []
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "EACCES");
+  close(); port2.close();
+});
+
+test("sandbox RPC enforces message-size and per-second call limits", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const close = createApplicationRpcBroker({
+    api: { router: { list: () => [], process: () => ({ accepted: true }) } },
+    session: {}, apiShape: { router: ["list", "process"] }, port: port1,
+    maxCallsPerSecond: 1, maxMessageBytes: 4, now: () => 10
+  });
+  const tooLarge = await rpc(port2, {
+    type: "RPC_REQUEST", id: 3, module: "router", method: "process",
+    args: ["audio.out.speaker", { payload: "large" }]
+  });
+  assert.equal(tooLarge.error.code, "EFBIG");
+  const first = await rpc(port2, {
+    type: "RPC_REQUEST", id: 4, module: "router", method: "list", args: []
+  });
+  assert.equal(first.ok, true);
+  const second = await rpc(port2, {
+    type: "RPC_REQUEST", id: 5, module: "router", method: "list", args: []
+  });
+  assert.equal(second.error.code, "EBUSY");
+  close(); port2.close();
+});
+
+test("sandbox rewrites relative module imports into package-scoped import-map aliases", () => {
+  const modules = prepareSandboxModules({
+    "code/main.js": 'import { answer } from "./lib/math.js"; export function mount() { return answer; }',
+    "code/lib/math.js": 'export const answer = 42;'
+  }, "code/main.js");
+  assert.match(modules["code/main.js"], /from "@baklava\/app\/code\/lib\/math\.js"/);
+  assert.match(modules["code/lib/math.js"], /answer = 42/);
+});
+
+test("sandbox resolves parent-relative imports only within the package code root", () => {
+  const modules = prepareSandboxModules({
+    "code/views/main.js": 'export { value } from "../shared.js";',
+    "code/shared.js": "export const value = true;"
+  }, "code/views/main.js");
+  assert.match(modules["code/views/main.js"], /@baklava\/app\/code\/shared\.js/);
+  assert.throws(() => prepareSandboxModules({
+    "code/main.js": 'import { secret } from "../../outside.js";'
+  }, "code/main.js"), error => error.code === "EACCES");
+});
+
+test("sandbox rejects bare, missing, and malformed module imports", () => {
+  assert.throws(() => prepareSandboxModules({
+    "code/main.js": 'import React from "react";'
+  }, "code/main.js"), error => error.code === "EUNSUPPORTED");
+  assert.throws(() => prepareSandboxModules({
+    "code/main.js": 'import { helper } from "./missing.js";'
+  }, "code/main.js"), error => error.code === "ENOENT");
+  assert.throws(() => prepareSandboxModules({
+    "code/main.js": "export function mount() {}"
+  }, "../manifest.json"), error => error.code === "EINVAL");
+});
+
+test("RPC schemas reject malformed arguments before the Kernel API is called", async () => {
+  const { port1, port2 } = new MessageChannel();
+  let called = false;
+  const close = createApplicationRpcBroker({
+    api: { policy: { request: async () => { called = true; return { status: "pending" }; } } },
+    session: { appId: "com.test.schema", uid: "u1" },
+    apiShape: { policy: ["request"] }, port: port1
+  });
+  const result = await rpc(port2, {
+    type: "RPC_REQUEST", id: 20, module: "policy", method: "request",
+    args: ["network.egress", { origin: "https://example.com", methods: ["GET"], unexpected: true }]
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "EINVAL");
+  assert.equal(called, false);
+  close(); port2.close();
+});
+
+test("RPC schemas validate network options, VDOM descriptors and object store calls", () => {
+  assert.equal(validateApplicationRpcArguments("network", "request", [
+    "https://example.com/data", { method: "GET", maxBytes: 4096, headers: { accept: "application/json" } }
+  ]), true);
+  assert.throws(() => validateApplicationRpcArguments("network", "request", [
+    "https://example.com/data", { method: "TRACE", redirect: "follow" }
+  ]), error => error.code === "EINVAL");
+  assert.equal(validateApplicationRpcArguments("vdom", "publish", [
+    "status-card", { tag: "section", text: "Ready", attrs: { role: "status", "data-state": "ok" } }
+  ]), true);
+  assert.throws(() => validateApplicationRpcArguments("vdom", "publish", [
+    "status-card", { tag: "script", text: "alert(1)" }
+  ]), error => error.code === "EINVAL");
+  assert.equal(validateApplicationRpcArguments("kernel.objects", "set", [
+    "local", "theme", { mode: "dark" }, "window-1"
+  ]), true);
+});
+
+test("RPC schema gate rejects any API shape with an undocumented method", () => {
+  const { port1, port2 } = new MessageChannel();
+  assert.throws(() => createApplicationRpcBroker({
+    api: { router: { arbitrary() {} } },
+    session: {}, apiShape: { router: ["arbitrary"] }, port: port1
+  }), /without an RPC schema/);
+  port1.close(); port2.close();
+});
+
+test("RPC schema rejects cyclic payloads through the broker before JSON serialization", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const close = createApplicationRpcBroker({
+    api: { router: { process() { throw new Error("must not execute"); } } },
+    session: {}, apiShape: { router: ["process"] }, port: port1
+  });
+  const cyclic = {};
+  cyclic.self = cyclic;
+  const result = await rpc(port2, {
+    type: "RPC_REQUEST", id: 21, module: "router", method: "process",
+    args: ["audio.out.speaker", cyclic]
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "EINVAL");
+  close(); port2.close();
+});
+
+test("RPC schema rejects sparse arrays and prototype-mutating object keys", () => {
+  const sparse = new Array(2);
+  assert.throws(() => validateApplicationRpcArguments("router", "process", ["audio.out.speaker", { sparse }]),
+    error => error.code === "EINVAL");
+  const poisoned = JSON.parse('{"__proto__":{"polluted":true}}');
+  assert.throws(() => validateApplicationRpcArguments("router", "process", ["audio.out.speaker", poisoned]),
+    error => error.code === "EINVAL");
+  assert.equal({}.polluted, undefined);
+});
+
+test("RPC schema bounds nested data depth and rejects cyclic objects", () => {
+  let deep = {};
+  let current = deep;
+  for (let index = 0; index < 30; index += 1) {
+    current.child = {};
+    current = current.child;
+  }
+  assert.throws(() => validateApplicationRpcArguments("router", "process", ["audio.out.speaker", deep]),
+    error => error.code === "EINVAL");
+  const cyclic = {};
+  cyclic.self = cyclic;
+  assert.throws(() => validateApplicationRpcArguments("router", "process", ["audio.out.speaker", cyclic]),
+    error => error.code === "EINVAL");
+});
+
+
+
+test("application RPC exposes only app-relative durable filesystem operations", () => {
+  for (const [method, args] of [
+    ["readFile", ["profiles/settings.json"]],
+    ["writeFile", ["profiles/settings.json", "dark-theme"]],
+    ["rename", ["profiles/settings.json", "profiles/current.json"]],
+    ["mkdir", ["profiles", { recursive: true }]],
+    ["symlink", ["profiles/settings.json", "settings-link"]],
+    ["mkfifo", ["ipc/worker"]]
+  ]) {
+    assert.equal(validateApplicationRpcArguments("fs", method, args), true);
+  }
+  for (const bad of ["/users/alice/scoped/app/data/key", "../outside", "a/../../b", "a%2fb", "a\\\\b"]) {
+    assert.throws(() => validateApplicationRpcArguments("fs", "readFile", [bad]), error => error.code === "EINVAL");
+  }
+  assert.equal(APPLICATION_RPC_SESSION_METHODS.has("fs.writeFile"), true);
+});

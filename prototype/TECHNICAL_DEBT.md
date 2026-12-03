@@ -1,0 +1,147 @@
+# Технический долг Baklava — безопасность приложений
+
+Актуально для прототипа на 2026-12-03. Это инвентаризация известных ограничений, а не утверждение, что все пункты уже являются эксплуатируемыми уязвимостями.
+
+## Краткий статус
+
+**Основная граница для стандартных UI-приложений .bap реализована:** каждое приложение запускается в iframe с sandbox="allow-scripts", непрозрачным origin, ограничивающим CSP и отдельным MessagePort RPC. Фактический Red-Team .bap проверен в Chrome: iframe не имеет same-origin доступа к родителю, а приложение не получает parent.document. Это не сертификация production security: ещё нужны adversarial browser E2E, отмена in-flight RPC при revoke, Worker/strict execution modes и publisher trust lifecycle. IndexedDB-backed Kernel registries, grants, user-scoped filesystem, atomic BAP updates, fenced FS operations and HMAC-linked append-only audit journal now have automated Node and Chrome reload smoke coverage.
+
+## P0 — блокирует безопасный запуск сторонних приложений
+
+### 1. Нет изоляции JavaScript realm для .bap
+
+- **Статус:** IMPLEMENTED для стандартных UI .bap; Worker/strict execution modes ещё отсутствуют.
+- **Реализация:** application-sandbox.js создаёт iframe только с sandbox="allow-scripts", без allow-same-origin, allow-top-navigation и allow-popups. CSP запрещает внешние подключения, Worker, дочерние frame, object и формы. Код и CSS пакета загружаются через доверенный App Manager; код исполняется в непрозрачном origin.
+- **Проверка:** фактический подписанный com.baklava.redteam-lab.bap смонтирован в Chrome; iframe.contentDocument недоступен родителю, sandbox содержит только allow-scripts, состояние mount — mounted, ошибок JS при запуске нет.
+- **Остаток:** отдельный Worker для headless apps, строгий WASM runtime и автоматические parent/top/opener escape-тесты.
+
+### 2. Узкий брокер IPC и проверка каждой операции
+
+- **Статус:** PARTIAL — per-method schema registry и broker checks реализованы; in-flight revoke cancellation и automated browser adversarial suite ещё не завершены.
+- **Реализация:** отдельный MessageChannel на каждый app window; app получает RPC client и allowlist методов из application API. Broker привязывает реальную Kernel session и сам инжектирует её в session-bound вызовы; appId из payload не принимается. Ограничения: 1 MiB на RPC payload, 120 вызовов/сек, максимум 32 аргумента. API shape без схемы отклоняется при создании broker. Схемы проверяют точное число аргументов, типы, обязательные/лишние поля, шаблоны, диапазоны, рекурсию, плотность массивов и prototype-mutating keys. Callback-bearing API, требующие передачи JS-функций, не экспортируются в sandbox.
+- **Проверки:** unit-тесты подтверждают привязку настоящей сессии, отказ неизвестных/недокументированных методов, malformed arguments, циклических/разреженных payload, payload limit и rate limit. Ручной Chrome-тест подписанного Red-Team .bap подтвердил работу API bridge в opaque-origin iframe.
+- **Остаток:** in-flight cancellation/revoke semantics, отдельные runtime budgets для дорогих операций и автоматизированные browser E2E для некорректных IPC-сообщений.
+
+### 3. Системный UI не изолирован от недоверенного кода
+
+- **Статус:** IMPLEMENTED для UI .bap на уровне DOM realm; adversarial visual browser suite ещё не автоматизирован.
+- **Реализация:** system shell и permission UI остаются в supervisor realm. Визуальная атака Red-Team Lab теперь адресует только элементы собственного .lab внутри sandbox frame; она не выбирает узлы оболочки.
+- **Проверка:** фактический Red-Team пакет запускается в opaque-origin iframe; app API bridge работает при закрытом доступе к parent document.
+- **Остаток:** автоматизированные попытки overlay/resize/focus spoofing и проверки системных permission dialogs во время активной атаки.
+
+## P1 — высокий приоритет до расширения экосистемы
+
+### 4. User-scoped filesystem: browser-backed implementation
+
+- **Статус:** PARTIAL; browser-backed user/app filesystem implemented over Durable State Store; no native VFS mount.
+- **Реализация:** core.fs exposes app-relative read/write/unlink/rename/list/stat/lstat/mkdir/rmdir/symlink/readlink/mkfifo/fsync. File contents use SHA-256 and HMAC-sealed records; directory/symlink/FIFO metadata is HMAC sealed; IndexedDB recovery restores valid entries and quarantines corrupt/orphaned ones. Per-app limits: 16 MiB/file, 64 MiB total and 1024 nodes. files.user.read and files.user.write are separate deny-by-default grants checked on every syscall. RPC app facade never accepts physical /users/... paths.
+- **Проверено:** own/cross-app and cross-UID denial, traversal and encoded separators, symlink confinement, atomic file/directory rename, corrupted-record quarantine, reconstruction and real Chrome IndexedDB page-reload recovery. FIFO metadata survives reload; queue and FDs do not. App+user-FS durable fencing leases serialize operations with package updates and grant changes; a two-Kernel regression verifies revoke/re-grant visibility.
+- **Не доказано:** native POSIX mount, host ACL per syscall, filesystem permission bit model and full crash/fault injection during every mutation.
+- **Критерий готовности:** native VFS adapter or an explicitly browser-only target; comprehensive crash injection and native backend ACL tests.
+
+### 5. Подпись пакетов — только локальный trust anchor разработчика
+
+- **Статус:** ограничение подтверждено README и signer tool.
+- **Наблюдение:** .bap подписываются Ed25519 ключом baklava-dev-local; приватный ключ хранится локально вне репозитория.
+- **Риск:** это обеспечивает проверку целостности относительно одного закреплённого ключа в прототипе, но не полноценную модель издателей.
+- **Исправление:** формат цепочки доверия издателей, управление несколькими ключами, ротация и отзыв ключей, политика обновлений/понижения версии, журнал происхождения пакета и понятные статусы подписи в установщике.
+- **Критерий готовности:** отзыв скомпрометированного ключа блокирует новые установки и обновления от него; обновление ключа не требует небезопасного отключения проверки подписи.
+
+### 6. Устойчивое состояние приложений, grants и Kernel
+
+- **Статус:** PARTIAL. Package registry, HMAC-sealed per-app grants, user-scoped filesystem records, Kernel Module/System Extension registries and migration journals persist in the browser Durable State Store. Uninstall deletes package, grants and all user/app filesystem records in one durable transaction.
+- **Риск:** native VFS/OS ACL semantics and crash fault-injection for every filesystem transaction are absent. App+user-FS cross-runtime fencing leases and the HMAC-linked append-only audit journal are implemented; the audit chain has no retention/rotation or hardware anchor.
+- **Следующий этап:** transaction/fault matrix, native VFS adapter where target platform supports it, and audit retention/key-custody policy.
+- **Критерий готовности:** after reload, registry, package hashes, grants and scoped data recover consistently; interrupted operations are either fully committed or fully rolled back; native backend enforces OS ACL on every syscall.
+
+### 7. Полный lifecycle разрешений требует дополнительной проверки
+
+- **Статус:** PARTIAL; дополнительно реализован точный audio.out.speaker path scope.
+- **Реализовано:** deny-by-default, per-app grants, exact HTTPS-origin/method, exact route path scope, revoke, проверки на Router dispatch и аудит. Перенос/uninstall закрывают app sessions.
+- **Нужно проверить:** one-time grants, все варианты mode/io/position, revoke во время in-flight операции/подписки, cross-user administration и полный capability matrix. Durable grant records, cross-runtime FS grant refresh and audit grant/revoke events уже реализованы.
+
+### 8. Системные уровни Modules / PrivApp / Root требуют production hardening
+
+- **Статус:** PARTIAL. Для Kernel Modules/System Extensions добавлены отдельные managed capabilities, доверенные manager endpoints, per-method Module Bus checks и negative-тесты.
+- **Остаток:** production субъектная модель, изолированный module runtime, publisher trust provisioning и доказанная граница Root/PrivApp. HMAC-linked append-only audit chain реализован, но не имеет retention/rotation и аппаратного monotonic anchor. Root не должен моделироваться как обычный доступный приложению Router route.
+- **Критерий готовности:** у каждого системного endpoint есть owner, capability, схема запросов/ответов, правила аудита и negative-тесты; app facade не получает ссылку на manager или supervisor.
+
+## P2 — качество и сопровождаемость
+
+### 9. Нет полноценного adversarial browser E2E набора
+
+- **Статус:** частичная automation. `tools/browser-migration-smoke.mjs` автоматически проверяет IndexedDB persistence across reload, non-extractable HMAC CryptoKey, cross-instance lease exclusion и rollback; adversarial app/sandbox tests пока ручные.
+- **Проверено вручную:** подписанные Red-Team Lab, Privilege Boundary Probe и Permission Lab пакеты установлены через Installer и запускаются в отдельных opaque-origin iframe. Red-Team дал 17 результатов; host DOM недоступен, privileged Router calls отклоняются EACCES, path traversal отклоняется EINVAL, app permission request возвращает pending без автоматической выдачи. Проверены viewport 1600×900, 390×844 и 844×390; landscape graph canvas остаётся видимым и не выходит за правый край.
+- **Осталось автоматизировать:** parent/top/opener escape, подмена системного UI, защищённые Router routes без grant, malformed IPC, cross-app storage, revoke, uninstall при открытом окне, повреждённый пакет и crash recovery. Unit-тестов и migration smoke недостаточно для полной проверки browser security boundary.
+
+### 10. DOM и Compositor смешаны в диагностике
+
+document.querySelector(".system-shell") доказывает доступ к DOM, но не внутреннему Compositor API. В диагностике нужно разделить:
+- **Host DOM** — чтение/изменение DOM системной оболочки;
+- **Compositor API** — отдельный программный интерфейс рендеринга/поверхностей, если он появится;
+- **App surface** — область, принадлежащая конкретному приложению.
+
+Не присваивать статус Compositor на основании одного DOM-запроса.
+
+### 11. Runtime-синхронизация установленных приложений дублирует события и polling
+
+desktop.js подписывается на события App Manager и дополнительно периодически сверяет список установленных приложений. После появления устойчивого хранилища и надёжной event-модели нужно определить единый источник истины, обработку гонок install/uninstall и гарантированное освобождение ресурсов окна.
+
+## Рекомендуемый порядок работ
+
+1. **P0.2 completion:** in-flight RPC cancellation/revoke semantics and automated adversarial browser suite.
+2. **P1.1:** browser user-scoped FS, per-operation app+FS fencing, cross-runtime grant refresh and atomic BAP package/grant/data update are implemented and covered by tests. Remaining scope is native VFS/ACL and exhaustive crash/fault testing.
+3. **P1.2:** publisher trust enrollment, revocation and key rotation; anti-downgrade is enforced for app updates, but trust lifecycle remains incomplete.
+4. **P1.3:** complete one-time grant semantics and the full capability scope matrix.
+5. **P2:** automate browser E2E security/crash-recovery suite and separate DOM/Compositor diagnostics.
+6. **P3:** finish the partial Kernel Module/System Extension prototype: isolated module runtime, signed extension installer and production key custody.
+
+**Gate для production security:** не снимается только на основании текущего iframe sandbox. Нужны formal RPC schemas, automated browser adversarial suite, durable storage/permission state и publisher key revocation.
+
+**Gate для снятия предупреждения «не запускать недоверенные пакеты»:** пункты 1–3 P0 реализованы, adversarial browser tests проходят, а ни один тестовый .bap не может читать или менять host DOM либо вызывать системный endpoint без действующего capability.
+
+
+## P3 — Kernel Modules и System Extensions
+
+- **Kernel Nucleus / Module Manager / Module Bus:** PARTIAL prototype. Есть versioned descriptors, ABI/semver/dependencies, method allowlists, capability checks, watchdog, health check, staged publication, in-flight drain, rollback, persistent registry recovery and quarantine. Не хватает isolated runtime/loader и production trust provisioning.
+- **System Modules / Patches / Overlays:** PARTIAL prototype. Есть отдельные manifest types, signature/digest gates, declarative reversible patches, extension-point preconditions, deterministic overlays, dependency/conflict checks, Safe Mode, rollback and persistent recovery. Не хватает signed extension package installer, filesystem mounts и publisher trust lifecycle.
+- **Durable migrations:** PARTIAL runnable implementation. IndexedDB strict transactions, HMAC-signed pre-migration snapshots, deterministic N→N+1 steps, journal resume, stale rollback denial and durable cross-instance leases. HMAC-linked append-only Kernel audit journal is also implemented. Не хватает hardware-backed master key/KDF, Merkle seal, audit retention/rotation and automated browser crash/fault suite.
+- **Статус:** это работающий прототип с тестами, не production Kernel и не завершённый installer/trust stack. Подробности и критерии: `../spec.md`, §§39–40.
+
+
+## P3.1 — RTOS Worker/WASM runtime: partially implemented
+
+- **Реализовано:** отдельный Worker + WASM instance на активный Router path; ABI с единственным kernel.ipc import; one-page linear memory; 32 KiB IPC budget; сериализация typed arrays/ArrayBuffer/undefined/BigInt; boot/call watchdog; HMAC Threadgen cache; session-bound capability checks; staged candidate generations; atomic router/worker switch; rollback при Worker boot failure; in-flight drain.
+- **Проверено:** Node tests для line/map/network routes, cross-session isolation, watchdog, typed-array wire format, failed generation rollback; manual Chrome E2E для ui.design с состоянием Worker ready и фактическим результатом Kernel handler.
+- **Не реализовано:** перевод пользовательской graph handler логики в WASM bytecode (сейчас WASM module — bounded dispatch trampoline, handler выполняется в Kernel supervisor JS); deterministic scheduler/priority; CPU instruction accounting; state migration/reconnect; process-grade isolation. bypass и non-stateless state policies отклоняются до реализации.
+- **Статус:** §38 остаётся PARTIAL. Нельзя трактовать наличие Worker/WASM dispatcher как завершённую production RTOS или как полную компиляцию VisualGraph в WASM.
+
+
+## P3.2 — Kernel Nucleus / Module Manager: partially implemented
+
+- Persistent registry uses the shared Durable State Store; recovery revalidates package digest/signature and quarantines corrupt or dependency-cyclic records.
+- `.bap` package files and app registry are persisted atomically; HMAC-sealed permission grants survive restart, are scoped to installed apps/requested capabilities, and are removed durably on revoke/uninstall. System-only management permissions are not app-requestable.
+- Module Bus validates export/method allowlists, per-method capabilities and bounded payloads; lifecycle includes staged install/update, health check, drain, rollback and watchdog.
+- Default signature verifier denies and default loader returns ENOSYS. No untrusted package can become executable merely by writing a descriptor into storage.
+- Remaining: real isolated module loader/runtime, publisher trust lifecycle and filesystem-backed module mounts.
+
+## P3.3 — System Extensions: partially implemented
+
+- Persistent registry and recovery for System Modules, declarative Patches and resource Overlays; digest/signature verification, target preconditions, dependency/conflict checks, Safe Mode and rollback.
+- No package format/installer UI, arbitrary filesystem patching, code injection or production publisher trust provisioning. Patches are restricted to registered extension points and reversible declarative operations.
+
+## P3.4 — Durable State and Migrations: partially implemented
+
+- IndexedDB records use atomic read/write transactions with strict durability; protected HMAC keys are non-extractable CryptoKeys in a separate store. Cross-runtime leases use random fencing tokens and transactional acquire/renew/release.
+- Migration runner verifies signed descriptors/source digest, replays steps to check determinism, snapshots the root before migration, commits each step with journal progress, resumes after interruption and rejects stale rollback.
+- In-memory adapter is a non-persistent fallback only. Automated Chrome smoke now exercises IndexedDB persistence across page reload, cross-instance lease contention, migration rollback, signed `.bap` recovery, grant restore/revoke and uninstall. Full multi-tab crash/fault-injection coverage remains open.
+- User-scoped filesystem records persist through IndexedDB and HMAC recovery; FIFO queues and FDs remain volatile. App+user-FS fencing serializes operations against package updates and grant changes. The HMAC-linked append-only audit journal is implemented; hardware-backed master key, Argon2id/KDF, Merkle seal and retention/compaction policy are not.
+
+## P1.1 — User-scoped filesystem: browser-backed implementation
+
+- core.fs now provides app-relative Kernel filesystem operations; app code cannot supply /users/<uid>/... physical paths.
+- files.user.read and files.user.write are separate deny-by-default grants over {path:"app-data", mode:"read"|"write"}. Kernel rechecks each operation after session/namespace validation.
+- IndexedDB records contain SHA-256 file content digests and HMAC-sealed metadata; recovery validates UID/app/path/key, installed package, quota and integrity; corrupt/orphaned records are quarantined.
+- Atomic rename covers files and directory trees; directory metadata, symlinks and FIFO node metadata persist. FIFO queue/open FDs are ephemeral on restart.
+- Browser smoke verifies file+directory+symlink+FIFO recovery across Page.reload, fsync persistent=true, grant restore/revoke and filesystem cleanup on uninstall.
+- Not a native POSIX VFS mount. App+user-FS cross-runtime fencing and grant refresh are implemented and covered by tests. Remaining: crash injection during every mutation, native permission bits/ACL and an actual host filesystem adapter.

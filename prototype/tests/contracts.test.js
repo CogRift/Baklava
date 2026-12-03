@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createCore } from "../core.js";
+
+function noop() {}
+function moduleSet() {
+  return {
+    layout: { compute: () => "layout-a" },
+    animation: { open: noop, close: noop },
+    vdom: { publish: noop, read: noop },
+    cache: { put: noop, get: noop, gc: noop, status: noop, digest: noop },
+    apps: { install: noop, get: noop, list: noop, uninstall: noop },
+    router: {
+      list: () => [], attach: noop, detach: noop, process: noop,
+      attachMapBranch: noop, replaceMapBranch: noop, processMap: noop,
+      replaceStateless: noop, attachPipelineNode: noop, detachPipelineNode: noop,
+      status: () => ({ generation: 1 }), visualGraphRead: noop, visualGraphCommit: noop,
+      registerGraphHandler: noop, unregisterGraphHandler: noop, executeGraph: noop
+    },
+    policy: { request: noop, check: () => false, revoke: noop },
+    network: { request: noop, attachHandler: noop, detachHandler: noop, status: noop },
+    scopedStore: { writeTemp: noop, readTemp: noop, writeCache: noop, readCache: noop },
+    fs: { readFile: noop, writeFile: noop, unlink: noop, rename: noop, list: noop, stat: noop, lstat: noop,
+      mkdir: noop, rmdir: noop, symlink: noop, readlink: noop, mkfifo: noop, fsync: noop },
+    design: { render: noop, setThemeHandler: noop, setEffect: noop, setMD3Enabled: noop, setSeed: noop, status: noop },
+    i18n: { getLocale: noop, setLocale: noop, subscribe: noop },
+    installer: { preview: noop, install: noop, update: noop, list: noop, uninstall: noop, move: noop }
+  };
+}
+
+test("maintainability §26.4: replace animation and router modules without changing core", async () => {
+  const modules = moduleSet();
+  const core = createCore({ kernel: { createSession: noop }, modules });
+
+  modules.animation = {
+    open: async () => "replacement-animation",
+    close: async () => "replacement-animation-close"
+  };
+  modules.router = {
+    list: () => [],
+    attach: async () => "replacement-router-attach",
+    detach: async () => true,
+    process: async () => "replacement-router-process",
+    attachMapBranch: noop,
+    replaceMapBranch: noop,
+    processMap: noop,
+    replaceStateless: () => ({ generation: 2, swapped: true }),
+    attachPipelineNode: noop,
+    detachPipelineNode: noop,
+    processPipeline: noop,
+    status: () => ({ generation: 2, drops: 0 }),
+    visualGraphRead: noop,
+    visualGraphCommit: noop,
+    registerGraphHandler: noop,
+    unregisterGraphHandler: noop,
+    executeGraph: noop
+  };
+
+  assert.equal(await core.animation.open(), "replacement-animation");
+  assert.equal(await core.router.attach(), "replacement-router-attach");
+  assert.equal(core.router.status().generation, 2);
+  assert.equal(core.kernel.router, core.router);
+  assert.equal(core.kernel.router.status().generation, 2);
+});

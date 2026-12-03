@@ -1,0 +1,11 @@
+{
+  "name": "baklava-web-os",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.cjs",
+    "check": "node tools/check.cjs",
+    "dev": "python3 -m http.server 8080"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "title": "System settings",
+  "subtitle": "Configure the Baklava environment",
+  "design": "Appearance",
+  "theme": "Toggle theme",
+  "language": "Interface language",
+  "russian": "Русский",
+  "english": "English",
+  "windows": "Window system",
+  "openWindows": "Open windows: {count}",
+  "themeChanged": "Theme changed",
+  "languageChanged": "Language changed",
+  "saveError": "Could not change language: {error}"
+}

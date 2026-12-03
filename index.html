@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Baklava</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2718%27 fill=%27%236750A4%27/%3E%3Cpath d=%27M18 45V19h8v10l10-10h11L32 32l16 13H36L26 35v10z%27 fill=%27white%27/%3E%3C/svg%3E">
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
+  <link rel="stylesheet" href="./src/styles/foundation.css">
+  <link rel="stylesheet" href="./src/styles/desktop.css">
+  <link rel="stylesheet" href="./src/styles/panels.css">
+  <link rel="stylesheet" href="./src/styles/system-ui.css">
+  <link rel="stylesheet" href="./src/styles/tiles.css">
+  <link rel="stylesheet" href="./src/styles/popups.css">
+  <link rel="stylesheet" href="./src/styles/interactions.css">
+  <link rel="stylesheet" href="./src/styles/components.css">
+  <link rel="stylesheet" href="./src/styles/settings.css">
+  <link rel="stylesheet" href="./src/styles/responsive.css">
+  <link rel="stylesheet" href="./src/styles/capture.css">
+  <link rel="stylesheet" href="./src/styles/accent.css">
+</head>
+<body>
+<div id="app">
+
+
+  <div id="boot-screen">
+  <div class="boot-content">
+    <div class="boot-animated-icon">
+      <span class="material-icons">play_arrow</span>
+    </div>
+    <div class="boot-progress-wrapper">
+      <div class="boot-progress">
+        <div class="boot-progress-bar" id="boot-progress-bar"></div>
+      </div>
+      <div class="boot-status" id="boot-status" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<div id="status-bar">
+  <div class="status-left">
+    <div id="unified-pill" class="status-chip" style="gap:8px;" role="button" tabindex="0" aria-label="Открыть уведомления">
+      <span class="material-icons" aria-hidden="true">schedule</span>
+      <span id="live-time">--:--</span>
+      <span id="notif-indicator" style="display:none; background:var(--md-sys-color-error); color:var(--md-sys-color-on-error); border-radius:50%; width:20px; height:20px; font-size:12px; align-items:center; justify-content:center; margin-left:4px;">0</span>
+    </div>
+  </div>
+  <div class="status-right">
+    <div id="status-pill" class="status-chip" role="button" tabindex="0" aria-label="Открыть быстрые настройки" title="Быстрые настройки">
+      <span class="material-icons" aria-hidden="true">tune</span>
+      <div id="battery-indicator" style="display:none; align-items:center; gap:6px;" aria-label="Уровень заряда батареи">
+        <div id="battery-bar"><div id="battery-level" style="width:0%"></div></div>
+        <span id="battery-percent"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+  <div id="desktop" class="workspace-host" aria-label="Рабочее пространство"><div class="workspace-loading"><span class="material-icons">grid_view</span><span>Подготовка рабочего стола…</span></div></div>
+
+
+  <div id="taskbar">
+    <button class="taskbar-btn" id="app-drawer-btn"><span class="material-icons">apps</span> Все приложения</button>
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <div id="minimized-windows" style="display: flex; align-items: center; gap: 8px;"></div>
+      <div id="window-counter" class="taskbar-btn">
+        <span class="material-icons">layers</span>
+        <span id="window-count-text">0</span>
+      </div>
+      <button class="taskbar-btn" id="back-button"><span class="material-icons">arrow_back</span> Назад</button>
+    </div>
+  </div>
+
+
+  <div id="windows-layer"></div>
+
+<div id="shade-overlay"></div>
+<div id="shade-container">
+  <section id="qs-panel" class="shade-panel" aria-label="Быстрые настройки">
+    <div class="circle-transition"></div>
+    <header class="shade-header">
+      <h3>Быстрые настройки</h3>
+      <button id="close-qs" type="button" aria-label="Закрыть быстрые настройки">
+        <span class="material-icons">close</span>
+      </button>
+    </header>
+    <div class="shade-content">
+      <div class="tiles-grid" id="tiles-container"></div>
+      <button id="edit-tiles-btn" class="taskbar-btn" type="button">
+        <span class="material-icons">edit</span>
+        Редактировать
+      </button>
+      <div class="qs-brightness-inline">
+        <label for="brightness-slider">Интерфейс</label>
+        <output id="brightness-value">80%</output>
+        <input type="range" id="brightness-slider" min="0" max="100" value="80" aria-label="Яркость интерфейса">
+      </div>
+      <button id="qs-settings-btn" class="taskbar-btn qs-settings-link" type="button">
+        Открыть настройки
+      </button>
+    </div>
+    <div class="qs-editor-container">
+      <header class="qs-editor-header">
+        <button id="back-from-editor" class="taskbar-btn" type="button" aria-label="Назад к быстрым настройкам">
+          <span class="material-icons">arrow_back</span>
+        </button>
+        <h3>Редактирование</h3>
+      </header>
+      <section class="qs-editor-section">
+        <h4>Активные — перетащите для сортировки или нажмите, чтобы убрать</h4>
+        <div id="active-tiles-editor" class="editor-tiles"></div>
+      </section>
+      <section class="qs-editor-section">
+        <h4>Доступные — перетащите в активные</h4>
+        <div id="available-tiles-editor" class="editor-tiles"></div>
+      </section>
+    </div>
+  </section>
+  <section id="notif-panel" class="shade-panel" aria-label="Уведомления">
+    <header class="shade-header">
+      <h3>Уведомления</h3>
+      <button id="close-notif" type="button" aria-label="Закрыть уведомления">
+        <span class="material-icons">close</span>
+      </button>
+    </header>
+    <div class="shade-content" id="notifications-area"></div>
+  </section>
+</div>
+
+
+  <div id="app-drawer-overlay"></div>
+  <div id="app-drawer"><h3>Приложения</h3><div class="drawer-apps" id="drawer-apps-container"></div><div style="margin-top:20px;"><input type="file" id="install-app-file" accept=".js" style="display:none;"><button id="install-app-btn" class="taskbar-btn"><span class="material-icons">upload</span> Установить приложение</button></div><button id="close-drawer" class="taskbar-btn" style="margin-top:16px;">Закрыть</button></div>
+
+
+
+  <div id="brightness-overlay" style="position:fixed; inset:0; background:black; opacity:0; pointer-events:none; z-index:200;"></div>
+  <div id="context-menu"></div>
+  <div id="uninstall-dropzone"><span class="material-icons">delete</span> Удалить приложение</div>
+<div id="open-with-overlay">
+  <div id="open-with-dialog">
+    <h3 id="open-with-title">Открыть с помощью</h3>
+    <div class="open-with-grid" id="open-with-grid"></div>
+    <div class="open-with-buttons">
+      <button class="btn-once" id="open-with-once">Только сейчас</button>
+      <button class="btn-always" id="open-with-always">Всегда</button>
+    </div>
+  </div>
+</div>
+
+
+</div>
+
+  <script type="module" src="./src/scripts/main.js"></script>
+</body>
+</html>

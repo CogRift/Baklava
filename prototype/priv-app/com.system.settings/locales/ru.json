@@ -1,0 +1,14 @@
+{
+  "title": "Параметры системы",
+  "subtitle": "Настройки среды Baklava",
+  "design": "Внешний вид",
+  "theme": "Переключить тему",
+  "language": "Язык интерфейса",
+  "russian": "Русский",
+  "english": "English",
+  "windows": "Оконная система",
+  "openWindows": "Открыто окон: {count}",
+  "themeChanged": "Тема изменена",
+  "languageChanged": "Язык изменён",
+  "saveError": "Не удалось изменить язык: {error}"
+}

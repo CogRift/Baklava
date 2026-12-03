@@ -1,0 +1,584 @@
+import { encodeRtosEnvelope } from "./rtos-wire-format.js";
+import { KernelError } from "./contracts.js";
+import { compileRouterThread } from "./wasm-router-compiler.js";
+
+const routePattern = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
+const clone = value => value === undefined ? undefined : structuredClone(value);
+const toError = error => ({
+  code: typeof error?.code === "string" ? error.code : "EIO",
+  message: String(error?.message || error || "Router thread failed").slice(0, 2000)
+});
+
+function attachWorkerListeners(worker, onMessage, onError, onExit) {
+  if (typeof worker.addEventListener === "function") {
+    worker.addEventListener("message", event => onMessage(event.data));
+    worker.addEventListener("error", event => onError(event.error || new Error(event.message || "Worker error")));
+    return;
+  }
+  if (typeof worker.on === "function") {
+    worker.on("message", onMessage);
+    worker.on("error", onError);
+    worker.on("exit", code => onExit?.(code));
+    return;
+  }
+  worker.onmessage = event => onMessage(event.data);
+  worker.onerror = event => onError(event.error || new Error(event.message || "Worker error"));
+}
+
+function makeKernelError(code, message) {
+  return new KernelError(code, message);
+}
+
+/**
+ * Supervises one WASM Worker per active Router path.
+ *
+ * The Worker has one capability-bound kernel.ipc import and one bounded WASM
+ * memory page. Actual Kernel operations remain in the supervisor dispatcher,
+ * where the original session is checked again by KernelRouter.
+ */
+export class RtosRouterRuntime {
+  #threadgen;
+  #dispatcher;
+  #workerFactory;
+  #WorkerCtor;
+  #threads = new Map();
+  #starting = new Map();
+  #staged = new Set();
+  #retired = new Set();
+  #nextThread = 1;
+  #nextCall = 1;
+  #watchdogMs;
+  #callTimeoutMs;
+  #maxPayloadBytes;
+  #setTimeout;
+  #clearTimeout;
+  #onFailure;
+  #onThreadStart;
+  #onThreadStop;
+
+  constructor({
+    threadgen,
+    dispatcher,
+    WorkerCtor = globalThis.Worker,
+    workerFactory = null,
+    watchdogMs = 3000,
+    callTimeoutMs = 5000,
+    maxPayloadBytes = 32 * 1024,
+    setTimeoutFn = globalThis.setTimeout,
+    clearTimeoutFn = globalThis.clearTimeout,
+    onFailure = () => {},
+    onThreadStart = () => {},
+    onThreadStop = () => {}
+  } = {}) {
+    if (!threadgen || typeof threadgen.loadOrRebuild !== "function") {
+      throw new TypeError("RtosRouterRuntime requires the HMAC-backed ThreadgenCache");
+    }
+    if (typeof dispatcher !== "function") throw new TypeError("Router IPC dispatcher is required");
+    if (typeof workerFactory !== "function" && typeof WorkerCtor !== "function") {
+      throw new KernelError("ENOSYS", "Web Worker is not available in this runtime");
+    }
+    if (!Number.isInteger(watchdogMs) || watchdogMs < 10 || watchdogMs > 60000) {
+      throw new RangeError("Invalid Router thread boot watchdog");
+    }
+    if (!Number.isInteger(callTimeoutMs) || callTimeoutMs < 10 || callTimeoutMs > 120000) {
+      throw new RangeError("Invalid Router thread call watchdog");
+    }
+    if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 || maxPayloadBytes > 32 * 1024) {
+      throw new RangeError("Router thread payload budget must be within 1..32768 bytes");
+    }
+    this.#threadgen = threadgen;
+    this.#dispatcher = dispatcher;
+    this.#workerFactory = workerFactory;
+    this.#WorkerCtor = WorkerCtor;
+    this.#watchdogMs = watchdogMs;
+    this.#callTimeoutMs = callTimeoutMs;
+    this.#maxPayloadBytes = maxPayloadBytes;
+    this.#setTimeout = setTimeoutFn === globalThis.setTimeout
+      ? setTimeoutFn.bind(globalThis)
+      : setTimeoutFn;
+    this.#clearTimeout = clearTimeoutFn === globalThis.clearTimeout
+      ? clearTimeoutFn.bind(globalThis)
+      : clearTimeoutFn;
+    this.#onFailure = onFailure;
+    this.#onThreadStart = onThreadStart;
+    this.#onThreadStop = onThreadStop;
+  }
+
+  startPath(session, options = {}) {
+    return this.#scheduleStart(session, options, true).then(thread => this.#snapshot(thread));
+  }
+
+  #scheduleStart(session, options, activate) {
+    const routePath = options.routePath;
+    const generation = Number(options.generation);
+    const key = String(routePath) + "@" + generation + (activate ? ":active" : ":staged");
+    const pending = this.#starting.get(key);
+    if (pending) return pending;
+    const promise = this.#startPath(session, options, activate).finally(() => {
+      if (this.#starting.get(key) === promise) this.#starting.delete(key);
+    });
+    this.#starting.set(key, promise);
+    return promise;
+  }
+
+  async #startPath(session, {
+    routePath,
+    capability = routePath,
+    generation,
+    compilerVersion = "baklava-router-wasm-0.1.0",
+    inputType = "Any",
+    outputType = "Any",
+    executionChannel = "ExecutionSignal",
+    schedulingClass = "normal",
+    failurePolicy = "fail-closed",
+    statePolicy = "stateless"
+  } = {}, activate = true) {
+    if (!session || typeof session.appId !== "string" || typeof session.uid !== "string") {
+      throw new KernelError("EINVAL", "Router thread requires a bound Kernel session");
+    }
+    if (typeof routePath !== "string" || !routePattern.test(routePath) ||
+        typeof capability !== "string" || !routePattern.test(capability)) {
+      throw new KernelError("EINVAL", "Invalid Router path or capability");
+    }
+    if (!Number.isSafeInteger(generation) || generation < 1) {
+      throw new KernelError("EINVAL", "Router generation must be a positive integer");
+    }
+
+    const current = this.#threads.get(routePath);
+    if (current && current.generation > generation) {
+      throw new KernelError("ESTALE", "Cannot publish an older Router generation");
+    }
+    if (current && current.generation === generation && current.state === "ready") {
+      if (current.session !== session || current.capability !== capability) {
+        throw new KernelError("EEXIST", "Router path is already owned by another session");
+      }
+      return current;
+    }
+
+    const descriptor = Object.freeze({
+      routePath, capability, generation, memoryPages: 1,
+      maxPayloadBytes: this.#maxPayloadBytes, compilerVersion,
+      inputType, outputType, executionChannel, schedulingClass, failurePolicy, statePolicy
+    });
+    const cached = await this.#threadgen.loadOrRebuild({
+      appId: session.appId,
+      slot: "router-" + routePath,
+      manifest: descriptor,
+      sources: { abi: 1, route: descriptor },
+      compile: async () => ({
+        wasm: [...compileRouterThread(descriptor)],
+        descriptor
+      })
+    });
+    if (!cached.artifact?.wasm || !Array.isArray(cached.artifact.wasm)) {
+      throw new KernelError("E_INTEGRITY", "Threadgen returned an invalid WASM artifact");
+    }
+
+    let worker;
+    try {
+      worker = this.#workerFactory
+        ? this.#workerFactory(descriptor)
+        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js", import.meta.url), {
+          type: "module",
+          name: "baklava-rtos-" + routePath
+        });
+    } catch (error) {
+      try { this.#onFailure(toError(error), this.#snapshot({
+        id: "rtos-pending-" + routePath,
+        routePath, capability, generation, state: "failed", inFlight: 0,
+        retired: false, descriptor
+      })); } catch {}
+      throw error;
+    }
+    if (!worker || typeof worker.postMessage !== "function") {
+      throw new KernelError("ENOSYS", "Router Worker factory did not return a Worker");
+    }
+
+    const thread = {
+      id: "rtos-" + this.#nextThread++,
+      routePath,
+      capability,
+      generation,
+      session,
+      descriptor,
+      worker,
+      cache: cached.cache,
+      state: "booting",
+      inFlight: 0,
+      pending: new Map(),
+      ipc: new Map(),
+      retired: false,
+      bootTimer: null,
+      lastError: null,
+      startNotified: false,
+      stopNotified: false
+    };
+    try {
+      attachWorkerListeners(
+        worker,
+        message => this.#onWorkerMessage(thread, message),
+        error => this.#failThread(thread, error),
+        code => {
+          if (thread.state === "ready" && !thread.retired) {
+            this.#failThread(thread, new KernelError("EIO", "Router Worker exited unexpectedly: " + code));
+          }
+        }
+      );
+      await new Promise((resolve, reject) => {
+        thread.resolveBoot = resolve;
+        thread.rejectBoot = reject;
+        thread.bootTimer = this.#setTimeout(() => {
+          this.#failThread(thread, new KernelError("ETIMEDOUT", "Router WASM thread boot watchdog expired"));
+        }, this.#watchdogMs);
+        const wasm = Uint8Array.from(cached.artifact.wasm);
+        if (globalThis.__BAKLAVA_RTOS_DEBUG) {
+          console.debug("[Baklava RTOS] boot post", routePath, generation, wasm.byteLength);
+        }
+        worker.postMessage({
+          type: "BOOT",
+          wasm,
+          routePath,
+          capability,
+          generation
+        }, [wasm.buffer]);
+      });
+    } catch (error) {
+      const failureAlreadyReported = thread.state === "failed";
+      this.#terminateThread(thread, error);
+      if (!failureAlreadyReported) {
+        try { this.#onFailure(toError(error), this.#snapshot(thread)); } catch {}
+      }
+      throw error;
+    } finally {
+      if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
+      thread.bootTimer = null;
+    }
+
+    if (activate) this.#activateThread(thread);
+    else this.#staged.add(thread);
+    return thread;
+  }
+
+  #activateThread(thread) {
+    if (thread.state !== "ready") throw new KernelError("EWORKER", "Cannot activate a non-ready Router thread");
+    const previous = this.#threads.get(thread.routePath);
+    this.#staged.delete(thread);
+    this.#threads.set(thread.routePath, thread);
+    if (previous && previous !== thread) {
+      previous.retired = true;
+      this.#retired.add(previous);
+      this.#drainRetired(previous);
+    }
+  }
+
+  #retireActiveThread(thread) {
+    if (this.#threads.get(thread.routePath) !== thread) return false;
+    this.#threads.delete(thread.routePath);
+    thread.retired = true;
+    thread.state = "draining";
+    this.#retired.add(thread);
+    this.#drainRetired(thread);
+    return true;
+  }
+
+  async prepareGeneration(generation, { activePaths = null } = {}) {
+    if (!Number.isSafeInteger(generation) || generation < 1) {
+      throw new KernelError("EINVAL", "Router generation must be a positive integer");
+    }
+    const active = [...this.#threads.values()];
+    const allowedPaths = activePaths === null ? null : new Set(activePaths);
+    const retained = allowedPaths === null ? active : active.filter(thread => allowedPaths.has(thread.routePath));
+    const removed = allowedPaths === null ? [] : active.filter(thread => !allowedPaths.has(thread.routePath));
+    const stagedResults = await Promise.allSettled(retained.map(thread =>
+      this.#scheduleStart(thread.session, { ...thread.descriptor, generation }, false)
+    ));
+    const staged = stagedResults.filter(result => result.status === "fulfilled").map(result => result.value);
+    const failure = stagedResults.find(result => result.status === "rejected");
+    if (failure) {
+      for (const thread of staged) this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
+      throw failure.reason;
+    }
+    let settled = false;
+    return Object.freeze({
+      generation,
+      count: staged.length,
+      removed: removed.length,
+      commit: () => {
+        if (settled) throw new KernelError("EALREADY", "Router generation transaction is already settled");
+        if (staged.some(thread => thread.state !== "ready")) {
+          throw new KernelError("EWORKER", "A staged Router Worker stopped before generation commit");
+        }
+        for (const thread of staged) this.#activateThread(thread);
+        for (const thread of removed) this.#retireActiveThread(thread);
+        settled = true;
+        return Object.freeze({ generation, active: staged.length, removed: removed.length });
+      },
+      rollback: () => {
+        if (settled) return false;
+        settled = true;
+        for (const thread of staged) {
+          this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
+        }
+        return true;
+      }
+    });
+  }
+
+  async dispatch(session, routePath, payload) {
+    const thread = this.#threads.get(routePath);
+    if (!thread || thread.state !== "ready") {
+      throw new KernelError("ENOTCONN", "Router path has no active WASM RTOS thread");
+    }
+    if (!session || typeof session.appId !== "string" || typeof session.uid !== "string") {
+      throw new KernelError("EINVAL", "Router call requires a bound Kernel session");
+    }
+    if (thread.retired) throw new KernelError("ESTALE", "Router thread generation is retired");
+
+    try { encodeRtosEnvelope(payload, this.#maxPayloadBytes); }
+    catch (error) {
+      throw new KernelError(error instanceof RangeError ? "E2BIG" : "EINVAL",
+        error?.message || "Router payload cannot cross the RTOS IPC boundary");
+    }
+
+    const callId = this.#nextCall++;
+    thread.inFlight += 1;
+    return await new Promise((resolve, reject) => {
+      const timer = this.#setTimeout(() => {
+        const error = new KernelError("ETIMEDOUT", "Router RTOS thread call watchdog expired");
+        this.#failThread(thread, error);
+      }, this.#callTimeoutMs);
+      thread.pending.set(callId, { resolve, reject, timer, session });
+      try {
+        thread.worker.postMessage({ type: "DISPATCH", callId, payload: clone(payload) });
+      } catch (error) {
+        this.#clearTimeout(timer);
+        thread.pending.delete(callId);
+        thread.inFlight = Math.max(0, thread.inFlight - 1);
+        reject(error);
+        this.#drainRetired(thread);
+      }
+    });
+  }
+
+  async advanceGeneration(generation) {
+    const transaction = await this.prepareGeneration(generation);
+    try {
+      transaction.commit();
+      return Object.freeze({ generation, replaced: transaction.count, failed: [] });
+    } catch (error) {
+      transaction.rollback();
+      throw error;
+    }
+  }
+
+  stopPath(session, routePath) {
+    const thread = this.#threads.get(routePath);
+    if (!thread) return false;
+    if (thread.session !== session) throw new KernelError("EACCES", "Router thread belongs to another session");
+    this.#threads.delete(routePath);
+    thread.retired = true;
+    this.#retired.add(thread);
+    this.#drainRetired(thread, true);
+    return true;
+  }
+
+  status(session = null) {
+    const threads = [...this.#threads.values()]
+      .filter(thread => !session || thread.session === session)
+      .map(thread => this.#snapshot(thread));
+    return Object.freeze({
+      active: threads.length,
+      staged: this.#staged.size,
+      retired: this.#retired.size,
+      threads
+    });
+  }
+
+  dispose() {
+    for (const thread of [...this.#threads.values(), ...this.#staged, ...this.#retired]) {
+      this.#terminateThread(thread, new KernelError("ESTALE", "Router RTOS runtime disposed"));
+    }
+    this.#threads.clear();
+    this.#staged.clear();
+    this.#retired.clear();
+  }
+
+  #snapshot(thread) {
+    return Object.freeze({
+      id: thread.id,
+      routePath: thread.routePath,
+      capability: thread.capability,
+      generation: thread.generation,
+      inputType: thread.descriptor.inputType,
+      outputType: thread.descriptor.outputType,
+      executionChannel: thread.descriptor.executionChannel,
+      schedulingClass: thread.descriptor.schedulingClass,
+      failurePolicy: thread.descriptor.failurePolicy,
+      statePolicy: thread.descriptor.statePolicy,
+      state: thread.state,
+      inFlight: thread.inFlight,
+      retired: thread.retired,
+      cache: thread.cache,
+      lastError: thread.lastError
+    });
+  }
+
+  #onWorkerMessage(thread, message) {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "READY") {
+      if (globalThis.__BAKLAVA_RTOS_DEBUG) {
+        console.debug("[Baklava RTOS] ready", thread.routePath, thread.generation);
+      }
+      if (message.routePath !== thread.routePath || message.generation !== thread.generation || message.abi !== 1) {
+        this.#failThread(thread, new KernelError("EABI", "Router Worker READY metadata mismatch"));
+        return;
+      }
+      if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
+      thread.bootTimer = null;
+      try {
+        this.#onThreadStart(this.#snapshot(thread), thread.session);
+        thread.startNotified = true;
+      } catch (error) {
+        this.#failThread(thread, error);
+        return;
+      }
+      thread.state = "ready";
+      thread.resolveBoot?.(this.#snapshot(thread));
+      thread.resolveBoot = null;
+      thread.rejectBoot = null;
+      return;
+    }
+    if (message.type === "BOOT_FAILED") {
+      if (globalThis.__BAKLAVA_RTOS_DEBUG) {
+        console.error("[Baklava RTOS] boot failed", thread.routePath, thread.generation, message.error);
+      }
+      this.#failThread(thread, new KernelError(
+        message.error?.code || "EWORKER",
+        message.error?.message || "Router WASM thread failed to boot"
+      ));
+      return;
+    }
+    if (message.type === "KERNEL_IPC") {
+      void this.#dispatchKernelIpc(thread, message);
+      return;
+    }
+    if (message.type === "RESULT") {
+      const pending = thread.pending.get(message.callId);
+      if (!pending) return;
+      thread.pending.delete(message.callId);
+      this.#clearTimeout(pending.timer);
+      thread.inFlight = Math.max(0, thread.inFlight - 1);
+      if (message.ok) pending.resolve(clone(message.value));
+      else pending.reject(new KernelError(message.error?.code || "EIO", message.error?.message || "Router thread failed"));
+      this.#drainRetired(thread);
+    }
+  }
+
+  async #dispatchKernelIpc(thread, message) {
+    const callId = message.callId;
+    const pending = thread.pending.get(callId);
+    if (!pending || thread.state !== "ready" ||
+        message.routePath !== thread.routePath ||
+        message.generation !== thread.generation ||
+        message.capability !== thread.capability) {
+      this.#replyKernelIpc(thread, callId, false, undefined,
+        new KernelError("EACCES", "Router IPC envelope does not match the active thread"));
+      return;
+    }
+    if (thread.ipc.has(callId)) {
+      this.#replyKernelIpc(thread, callId, false, undefined,
+        new KernelError("EEXIST", "Duplicate Router IPC call id"));
+      return;
+    }
+
+    const controller = new AbortController();
+    thread.ipc.set(callId, controller);
+    try {
+      const result = await this.#dispatcher(pending.session, thread.routePath, clone(message.payload), {
+        generation: thread.generation,
+        capability: thread.capability,
+        signal: controller.signal,
+        threadId: thread.id
+      });
+      if (result !== undefined) encodeRtosEnvelope(result, this.#maxPayloadBytes);
+      this.#replyKernelIpc(thread, callId, true, result);
+    } catch (error) {
+      this.#replyKernelIpc(thread, callId, false, undefined, error);
+    } finally {
+      thread.ipc.delete(callId);
+    }
+  }
+
+  #replyKernelIpc(thread, callId, ok, value, error = null) {
+    try {
+      thread.worker.postMessage({
+        type: "IPC_RESULT",
+        callId,
+        ok,
+        value: ok ? clone(value) : undefined,
+        error: ok ? undefined : toError(error)
+      });
+    } catch (postError) {
+      this.#failThread(thread, postError);
+    }
+  }
+
+  #failThread(thread, error) {
+    if (thread.state === "failed" || thread.state === "stopped") return;
+    thread.state = "failed";
+    thread.lastError = toError(error);
+    thread.rejectBoot?.(error);
+    thread.resolveBoot = null;
+    thread.rejectBoot = null;
+    if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
+    thread.bootTimer = null;
+    for (const controller of thread.ipc.values()) controller.abort(error);
+    thread.ipc.clear();
+    for (const pending of thread.pending.values()) {
+      this.#clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    thread.pending.clear();
+    thread.inFlight = 0;
+    this.#notifyThreadStop(thread);
+    if (this.#threads.get(thread.routePath) === thread) this.#threads.delete(thread.routePath);
+    this.#staged.delete(thread);
+    this.#retired.delete(thread);
+    try { thread.worker.terminate(); } catch {}
+    try { this.#onFailure(thread.lastError, this.#snapshot(thread)); } catch {}
+  }
+
+  #terminateThread(thread, error) {
+    if (thread.state === "stopped") return;
+    thread.state = "stopped";
+    thread.rejectBoot?.(error);
+    if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
+    for (const controller of thread.ipc.values()) controller.abort(error);
+    for (const pending of thread.pending.values()) {
+      this.#clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    thread.ipc.clear();
+    thread.pending.clear();
+    thread.inFlight = 0;
+    thread.worker.terminate?.();
+    this.#notifyThreadStop(thread);
+    this.#staged.delete(thread);
+    this.#retired.delete(thread);
+  }
+
+  #notifyThreadStop(thread) {
+    if (!thread.startNotified || thread.stopNotified) return;
+    thread.stopNotified = true;
+    try { this.#onThreadStop(this.#snapshot(thread), thread.session); }
+    catch (error) {
+      try { this.#onFailure(toError(error), this.#snapshot(thread)); } catch {}
+    }
+  }
+
+  #drainRetired(thread, force = false) {
+    if (!thread.retired || (!force && thread.inFlight > 0)) return;
+    this.#terminateThread(thread, new KernelError("ESTALE", "Router generation drained"));
+  }
+}
+

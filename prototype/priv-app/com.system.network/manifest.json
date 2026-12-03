@@ -1,0 +1,20 @@
+{
+  "id": "com.system.network",
+  "name": "Network Service",
+  "version": "0.1.0",
+  "execution_model": "main",
+  "trusted_role": "system-service",
+  "requested": [
+    "system.network"
+  ],
+  "entry": "service.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "serviceEntry": "service.js"
+}

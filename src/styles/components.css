@@ -1,0 +1,110 @@
+:root {
+  --ui-space-1:4px; --ui-space-2:8px; --ui-space-3:12px; --ui-space-4:16px;
+  --ui-space-5:20px; --ui-space-6:24px;
+  --ui-radius-sm:10px; --ui-radius-md:16px; --ui-radius-lg:22px; --ui-radius-xl:28px;
+  --ui-control-height:40px;
+  --ui-motion-fast:140ms; --ui-motion-standard:220ms;
+  --ui-ease:cubic-bezier(.2,.8,.2,1);
+  --text-scale:1; --ui-scale:1;
+}
+button,input,select,textarea { font:inherit; }
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible {
+  outline:2px solid var(--md-sys-color-primary); outline-offset:3px;
+}
+.button {
+  min-height:var(--ui-control-height); display:inline-flex; align-items:center; justify-content:center;
+  gap:8px; border-radius:999px; padding:0 18px; font-weight:600; white-space:nowrap;
+  transition:background var(--ui-motion-fast) var(--ui-ease),color var(--ui-motion-fast) var(--ui-ease),transform var(--ui-motion-fast) var(--ui-ease);
+}
+.button:active { transform:scale(.97); }
+.button-primary { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary); }
+.button-primary:hover { filter:brightness(1.06); }
+.button-secondary { background:var(--md-sys-color-surface-container-high); color:var(--md-sys-color-on-surface); border:1px solid var(--md-sys-color-outline-variant); }
+.button-secondary:hover { background:var(--md-sys-color-surface-container-highest); }
+.button-danger { background:color-mix(in srgb,var(--md-sys-color-error) 12%,transparent); color:var(--md-sys-color-error); border:1px solid color-mix(in srgb,var(--md-sys-color-error) 35%,transparent); }
+.app-loading,.app-error,.settings-page-loading,.settings-load-error {
+  min-height:180px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:12px; padding:28px; text-align:center; color:var(--md-sys-color-on-surface-variant);
+}
+.app-loading .material-icons,.app-error .material-icons,.settings-page-loading .material-icons,.settings-load-error .material-icons { font-size:32px; }
+.app-error h2,.settings-load-error h2 { color:var(--md-sys-color-on-surface); font-size:20px; }
+.app-error p,.settings-load-error p { max-width:520px; line-height:1.5; }
+
+.home-app { position:relative; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; isolation:isolate; }
+.home-app-content { position:relative; width:100%; height:100%; overflow:auto; padding:clamp(16px,2.4vw,36px); }
+.desktop-icons {
+  position:relative; z-index:2; display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(88px,104px));
+  grid-auto-rows:minmax(104px,auto); align-content:start; justify-content:start;
+  gap:12px; width:min(100%,880px); padding:4px;
+}
+.home-app .desktop-icon {
+  position:relative; inset:auto; width:100%; min-height:96px;
+  display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
+  gap:8px; border-radius:var(--ui-radius-lg); padding:10px 6px;
+  background:transparent; color:var(--md-sys-color-on-surface); cursor:pointer;
+  transition:background var(--ui-motion-fast) var(--ui-ease),transform var(--ui-motion-fast) var(--ui-ease);
+}
+.home-app .desktop-icon:hover { background:color-mix(in srgb,var(--md-sys-color-surface-container-high) 64%,transparent); }
+.home-app .desktop-icon:active { transform:scale(.96); }
+.home-app .desktop-icon > .material-icons {
+  width:56px; height:56px; display:grid; place-items:center; padding:0; border-radius:19px;
+  background:var(--md-sys-color-primary-container); color:var(--md-sys-color-on-primary-container);
+  box-shadow:var(--elevation-1); font-size:28px;
+}
+.desktop-icon-label {
+  width:100%; text-align:center; font-size:calc(12px * var(--text-scale));
+  line-height:1.3; overflow-wrap:anywhere; text-shadow:0 1px 6px color-mix(in srgb,var(--md-sys-color-background) 70%,transparent);
+}
+.home-clock-widget {
+  position:absolute; top:clamp(16px,2vw,32px); right:clamp(16px,2vw,32px);
+  width:clamp(190px,22vw,270px); min-width:170px; min-height:132px;
+  margin:0; padding:18px; display:flex; flex-direction:column; justify-content:center; gap:7px;
+  border:1px solid color-mix(in srgb,var(--md-sys-color-outline-variant) 72%,transparent);
+  border-radius:var(--ui-radius-xl); background:color-mix(in srgb,var(--md-sys-color-surface-container) 76%,transparent);
+  backdrop-filter:blur(18px); color:var(--md-sys-color-on-surface); box-shadow:var(--elevation-2);
+}
+.home-widget-label { display:flex; align-items:center; gap:7px; color:var(--md-sys-color-on-surface-variant); font-size:13px; }
+.home-widget-label .material-icons { font-size:17px; }
+.home-widget-time { font-size:clamp(32px,4vw,48px); line-height:1.05; letter-spacing:-.04em; font-weight:500; font-variant-numeric:tabular-nums; }
+.home-widget-date { color:var(--md-sys-color-on-surface-variant); font-size:13px; }
+.workspace-host { position:relative; flex:1 1 auto; min-height:0; overflow:hidden; }
+.workspace-loading { height:100%; display:flex; align-items:center; justify-content:center; gap:12px; color:var(--md-sys-color-on-surface-variant); }
+.workspace-loading .material-icons { font-size:28px; }
+.high-contrast { --md-sys-color-outline:var(--md-sys-color-on-surface); --md-sys-color-outline-variant:var(--md-sys-color-on-surface-variant); }
+.reduced-motion *, .reduced-motion *::before, .reduced-motion *::after {
+  animation-duration:.01ms !important; animation-iteration-count:1 !important;
+  transition-duration:.01ms !important; scroll-behavior:auto !important;
+}
+html { font-size:calc(16px * var(--text-scale)); }
+
+/* The old monolith used #widget for a fixed desktop panel. The app-owned widget
+   now has its own responsive geometry and does not inherit those coordinates. */
+#desktop .home-clock-widget {
+  position:absolute;
+  top:clamp(16px,2vw,32px);
+  right:clamp(16px,2vw,32px);
+  left:auto;
+  width:clamp(190px,22vw,270px);
+  min-width:170px;
+  min-height:132px;
+  max-width:calc(100% - 32px);
+  padding:18px;
+  border:1px solid var(--md-sys-color-outline-variant);
+  border-radius:var(--ui-radius-xl);
+  background:color-mix(in srgb,var(--md-sys-color-surface-container) 82%,transparent);
+  box-shadow:var(--elevation-2);
+  transition:none;
+}
+#desktop .home-clock-widget .widget-resize-handle {
+  width:22px;
+  height:22px;
+  border:1px solid var(--md-sys-color-outline-variant);
+  background:var(--md-sys-color-surface-container-highest);
+  opacity:.45;
+  transition:opacity var(--ui-motion-fast);
+}
+#desktop .home-clock-widget:hover .widget-resize-handle,
+#desktop .home-clock-widget:focus-within .widget-resize-handle { opacity:.9; }
+#desktop .home-clock-widget.dragging,
+#desktop .home-clock-widget.resizing { transition:none !important; }

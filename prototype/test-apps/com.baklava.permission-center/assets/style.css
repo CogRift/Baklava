@@ -1,0 +1,58 @@
+:root {
+  color-scheme: dark;
+  --pc-bg: var(--md-sys-color-surface, #131316);
+  --pc-card: var(--md-sys-color-surface-container, #202127);
+  --pc-card-high: var(--md-sys-color-surface-container-high, #292a31);
+  --pc-text: var(--md-sys-color-on-surface, #e5e1e9);
+  --pc-muted: var(--md-sys-color-on-surface-variant, #c5c1ca);
+  --pc-primary: var(--md-sys-color-primary, #d0bcff);
+  --pc-outline: var(--md-sys-color-outline, #8f8998);
+}
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--pc-bg);
+  color: var(--pc-text);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+.pc-root { display: block; min-height: 100%; padding: 14px; box-sizing: border-box; }
+.pc-column { display: grid; gap: 12px; }
+.pc-topbar { font-size: 20px; font-weight: 650; letter-spacing: .01em; padding: 2px 2px 8px; }
+.pc-text { color: var(--pc-muted); margin: 2px 0 8px; }
+.pc-card {
+  background: var(--pc-card);
+  border: 1px solid color-mix(in srgb, var(--pc-outline) 25%, transparent);
+  border-radius: 18px;
+  padding: 14px;
+  min-width: 0;
+}
+.pc-card h3 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
+.pc-card code { display: block; color: var(--pc-muted); font-size: 11px; overflow-wrap: anywhere; }
+.pc-card-description { margin: 8px 0 12px; color: var(--pc-muted); }
+.pc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pc-row > .pc-text { margin: 0 auto 0 0; font-size: 12px; font-weight: 700; letter-spacing: .035em; }
+.pc-button {
+  border: 0;
+  border-radius: 999px;
+  min-height: 38px;
+  padding: 0 16px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pc-button:disabled { opacity: .45; cursor: default; }
+.pc-button--filled { background: var(--pc-primary); color: #271d38; }
+.pc-button--text { background: var(--pc-card-high); color: var(--pc-text); }
+.pc-field { display: grid; gap: 5px; flex: 1 1 180px; min-width: 0; color: var(--pc-muted); font-size: 12px; }
+.pc-field input, .pc-field select {
+  width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px;
+  border: 1px solid var(--pc-outline); border-radius: 10px;
+  background: var(--pc-bg); color: var(--pc-text); padding: 0 10px; font: inherit;
+}
+.pc-divider { width: 100%; border: 0; border-top: 1px solid var(--pc-outline); opacity: .45; margin: 4px 0; }
+@media (min-width: 760px) {
+  .pc-root { padding: 20px; }
+  .pc-column { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .pc-topbar, .pc-column > .pc-text, .pc-divider { grid-column: 1 / -1; }
+  .pc-card { height: 100%; box-sizing: border-box; }
+}

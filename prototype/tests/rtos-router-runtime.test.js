@@ -1,0 +1,466 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Worker } from "node:worker_threads";
+import { EventEmitter } from "node:events";
+import { compileRouterThread, inspectRouterThreadModule } from "../modules/wasm-router-compiler.js";
+import { RtosRouterRuntime } from "../modules/rtos-router-runtime.js";
+import { createPrototypeEnvironment } from "../bootstrap.js";
+
+const route = {
+  routePath: "ui.design",
+  capability: "ui.design",
+  generation: 1
+};
+
+test("RTOS compiler emits a valid WASM module with one Kernel IPC import and bounded memory", async () => {
+  const wasm = compileRouterThread(route);
+  const inspected = await inspectRouterThreadModule(wasm);
+  assert.deepEqual(inspected.imports, [
+    { module: "kernel", name: "ipc", kind: "function" }
+  ]);
+  assert.deepEqual(inspected.exports.map(item => [item.name, item.kind]), [
+    ["memory", "memory"], ["run", "function"]
+  ]);
+  assert.equal(inspected.metadata.routePath, "ui.design");
+  assert.equal(inspected.metadata.generation, 1);
+  assert.equal(inspected.metadata.executionChannel, "ExecutionSignal");
+  assert.equal(inspected.metadata.failurePolicy, "fail-closed");
+  assert.equal(inspected.metadata.schedulingClass, "normal");
+  assert.equal(inspected.module instanceof WebAssembly.Module, true);
+});
+
+test("WASM run enters the capability-gated Kernel IPC import", async () => {
+  const wasm = compileRouterThread(route);
+  const { module } = await inspectRouterThreadModule(wasm);
+  let instance;
+  let received = null;
+  instance = await WebAssembly.instantiate(module, {
+    kernel: {
+      ipc(pointer, length) {
+        received = JSON.parse(new TextDecoder().decode(
+          new Uint8Array(instance.exports.memory.buffer, pointer, length)
+        ));
+        return 0;
+      }
+    }
+  });
+  const envelope = {
+    callId: 7, routePath: "ui.design", capability: "ui.design",
+    generation: 1, payload: { component: "Card" }
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(envelope));
+  new Uint8Array(instance.exports.memory.buffer, 128, bytes.length).set(bytes);
+  assert.equal(instance.exports.run(128, bytes.length), 0);
+  assert.deepEqual(received, envelope);
+});
+
+test("RTOS compiler rejects malformed routes, capabilities, generations and memory budgets", () => {
+  assert.throws(() => compileRouterThread({ ...route, routePath: "../escape" }), /routePath/);
+  assert.throws(() => compileRouterThread({ ...route, capability: "bad capability" }), /capability/);
+  assert.throws(() => compileRouterThread({ ...route, generation: 0 }), /generation/);
+  assert.throws(() => compileRouterThread({ ...route, memoryPages: 2 }), /one 64 KiB/);
+  assert.throws(() => compileRouterThread({ ...route, maxPayloadBytes: 64 * 1024 }), /32768/);
+  assert.throws(() => compileRouterThread({ ...route, failurePolicy: "bypass" }), /not implemented/);
+  assert.throws(() => compileRouterThread({ ...route, statePolicy: "state-transfer" }), /not implemented/);
+});
+
+function makeRuntime(t, { dispatcher, callTimeoutMs = 1000 } = {}) {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    WorkerCtor: Worker,
+    dispatcher: dispatcher || (async (_session, path, payload, context) => ({
+      path, generation: context.generation, payload
+    })),
+    watchdogMs: 2000,
+    callTimeoutMs
+  });
+  t.after(() => {
+    runtime.dispose();
+    env.kernel.disposeSessions?.();
+  });
+  return { env, runtime };
+}
+
+test("RTOS runtime boots a dedicated WASM Worker and routes payload through Kernel IPC", async t => {
+  const { env, runtime } = makeRuntime(t);
+  const session = env.kernel.createSession({ appId: "com.test.rtos", uid: "u1" });
+  const started = await runtime.startPath(session, route);
+  assert.equal(started.state, "ready");
+  assert.equal(started.cache, "built-on-miss");
+
+  const result = await runtime.dispatch(session, "ui.design", { component: "Card", value: 42 });
+  assert.deepEqual(result, {
+    path: "ui.design",
+    generation: 1,
+    payload: { component: "Card", value: 42 }
+  });
+  assert.equal(runtime.status(session).threads[0].inFlight, 0);
+});
+
+test("RTOS worker keeps the Kernel owner separate from the caller session and rejects stale generations", async t => {
+  let dispatchedSession = null;
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    WorkerCtor: Worker,
+    dispatcher: async (session, path, payload, context) => {
+      dispatchedSession = session;
+      return { path, generation: context.generation, payload, caller: session.appId };
+    }
+  });
+  t.after(() => runtime.dispose());
+  const owner = env.kernel.createSession({ appId: "com.test.rtos-owner", uid: "system" });
+  const caller = env.kernel.createSession({ appId: "com.test.rtos-caller", uid: "u1" });
+  await runtime.startPath(owner, route);
+  const result = await runtime.dispatch(caller, "ui.design", { value: 7 });
+  assert.equal(dispatchedSession, caller);
+  assert.equal(result.caller, caller.appId);
+  await runtime.startPath(owner, { ...route, generation: 2 });
+  await assert.rejects(runtime.startPath(owner, route), error => error.code === "ESTALE");
+});
+
+test("RTOS generation replacement keeps the old Worker draining while new calls use the new Worker", async t => {
+  let releaseOld;
+  let oldStartedResolve;
+  const oldStarted = new Promise(resolve => { oldStartedResolve = resolve; });
+  const oldGate = new Promise(resolve => { releaseOld = resolve; });
+  const { env, runtime } = makeRuntime(t, {
+    dispatcher: async (_session, path, payload, context) => {
+      if (context.generation === 1) {
+        oldStartedResolve();
+        await oldGate;
+      }
+      return { path, generation: context.generation, payload };
+    }
+  });
+  const session = env.kernel.createSession({ appId: "com.test.rtos-drain", uid: "u1" });
+  await runtime.startPath(session, route);
+  const oldCall = runtime.dispatch(session, "ui.design", { name: "old" });
+  await oldStarted;
+  const replaced = await runtime.startPath(session, { ...route, generation: 2 });
+  assert.equal(replaced.generation, 2);
+  assert.equal(runtime.status(session).retired, 1);
+
+  const newResult = await runtime.dispatch(session, "ui.design", { name: "new" });
+  assert.equal(newResult.generation, 2);
+  releaseOld();
+  const oldResult = await oldCall;
+  assert.equal(oldResult.generation, 1);
+  assert.equal(runtime.status(session).retired, 0);
+  assert.deepEqual(runtime.status(session).threads.map(thread => thread.generation), [2]);
+});
+
+test("RTOS watchdog terminates a Worker whose Kernel IPC does not finish", async t => {
+  let aborted = false;
+  const { env, runtime } = makeRuntime(t, {
+    callTimeoutMs: 60,
+    dispatcher: async (_session, _path, _payload, { signal }) => {
+      await new Promise(resolve => {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+          resolve();
+        }, { once: true });
+      });
+      throw Object.assign(new Error("aborted"), { code: "ECANCELED" });
+    }
+  });
+  const session = env.kernel.createSession({ appId: "com.test.rtos-watchdog", uid: "u1" });
+  await runtime.startPath(session, route);
+  await assert.rejects(runtime.dispatch(session, "ui.design", {}), error => error.code === "ETIMEDOUT");
+  assert.equal(aborted, true);
+  assert.equal(runtime.status(session).active, 0);
+});
+
+test("RTOS generation cache is signed and a rebuilt artifact reports its cache state", async t => {
+  const { env, runtime } = makeRuntime(t);
+  const session = env.kernel.createSession({ appId: "com.test.rtos-cache", uid: "u1" });
+  const first = await runtime.startPath(session, route);
+  const second = await runtime.startPath(session, { ...route, generation: 2 });
+  assert.equal(first.cache, "built-on-miss");
+  assert.equal(second.cache, "rebuilt-after-integrity-failure");
+  const third = await runtime.startPath(session, { ...route, generation: 2 });
+  assert.equal(third.cache, "rebuilt-after-integrity-failure");
+});
+
+test("Kernel-owned Router starts a granted RTOS path and dispatches through the pinned Router generation", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.system.design", uid: "system", sandboxMode: "strict" });
+  env.systemServices.grantBuiltin(session, "ui.design");
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  let calls = 0;
+  await env.router.attach(session, "ui.design", {
+    stateless: true,
+    process: async (payload, context) => ({ accepted: ++calls, generation: context.generation, payload })
+  });
+
+  const started = await env.router.startRtosPath(session, "ui.design");
+  assert.equal(started.state, "ready");
+  const result = await env.router.process(session, "ui.design", { component: "Card" });
+  assert.equal(result.generation, started.generation);
+  assert.deepEqual(result.payload, { component: "Card" });
+  assert.equal(result.accepted, 1);
+  assert.equal(env.router.status().rtos.threads[0].generation, started.generation);
+});
+
+test("Kernel-owned Router refuses RTOS startup without system authority or a path grant", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  const unprivileged = env.kernel.createSession({ appId: "com.test.rtos-unprivileged", uid: "u1" });
+  await assert.rejects(env.router.startRtosPath(unprivileged, "ui.design"), error => error.code === "EACCES");
+
+  const system = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
+  env.systemServices.grantBuiltin(system, "system-api.dynarouter.edit");
+  await assert.rejects(env.router.startRtosPath(system, "ui.design"), error => error.code === "EACCES");
+});
+
+test("Kernel Router generation replacement waits for the old RTOS Worker to drain", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
+  env.systemServices.grantBuiltin(session, "ui.design");
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  let releaseOld;
+  let enteredResolve;
+  const entered = new Promise(resolve => { enteredResolve = resolve; });
+  const oldGate = new Promise(resolve => { releaseOld = resolve; });
+  await env.router.attach(session, "ui.design", {
+    stateless: true,
+    process: async (payload, context) => {
+      if (payload.phase === "old") {
+        enteredResolve();
+        await oldGate;
+      }
+      return { generation: context.generation, phase: payload.phase };
+    }
+  });
+  const oldThread = await env.router.startRtosPath(session, "ui.design");
+  const oldCall = env.router.dispatchRtosPath(session, "ui.design", { phase: "old" });
+  await entered;
+
+  await env.router.replaceStateless(session, "ui.design", {
+    stateless: true,
+    process: async (payload, context) => ({ generation: context.generation, phase: payload.phase })
+  });
+
+  let next = null;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    next = env.router.status().rtos.threads.find(thread => thread.routePath === "ui.design");
+    if (next?.generation > oldThread.generation) break;
+  }
+  assert.ok(next && next.generation > oldThread.generation);
+  assert.ok(env.router.status().retiredGraphs >= 1);
+
+  const newResult = await env.router.dispatchRtosPath(session, "ui.design", { phase: "new" });
+  assert.equal(newResult.generation, next.generation);
+  releaseOld();
+  const oldResult = await oldCall;
+  assert.equal(oldResult.generation, oldThread.generation);
+
+  for (let attempt = 0; attempt < 30 && env.router.status().retiredGraphs > 0; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(env.router.status().retiredGraphs, 0);
+});
+
+test("Kernel-owned Router runs an RTOS map path through its pinned generation", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.test.rtos-map", uid: "u1" });
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  const grant = env.core.policy.request(session, "fs.io.transform");
+  await env.permissionsUI.decide(grant.requestId, true);
+  await env.router.attachMapBranch(session, "fs.io.transform", {
+    id: "splitter",
+    role: "splitter",
+    stateless: true,
+    split: async frame => ({ branches: { data: frame } })
+  });
+  await env.router.attachMapBranch(session, "fs.io.transform", {
+    id: "transform",
+    role: "mutator",
+    branch: "data",
+    stateless: true,
+    process: async frame => ({ ...frame, transformed: true })
+  });
+
+  await env.router.startRtosPath(session, "fs.io.transform");
+  const result = await env.router.processMap(session, "fs.io.transform", {
+    name: "payload.bin", bytes: new Uint8Array([1, 2, 3])
+  });
+  assert.equal(result.branches.data.transformed, true);
+  assert.deepEqual(result.branches.data.bytes, new Uint8Array([1, 2, 3]));
+});
+
+test("Kernel-owned Router dispatches an RTOS network path through the pinned Network pipeline", async t => {
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    rtosWorkerCtor: Worker,
+    networkTransport: async url => new Response("worker-network-ok", {
+      status: 200,
+      headers: { "content-type": "text/plain", "x-url": url }
+    })
+  });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.test.rtos-network", uid: "u1" });
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  const permission = env.core.policy.request(session, "network.egress", {
+    origin: "https://rtos.example",
+    methods: ["GET"]
+  });
+  await env.permissionsUI.decide(permission.requestId, true);
+  const result = await env.core.network.request(session, "https://rtos.example/data", {
+    method: "GET", cache: false
+  });
+  assert.equal(result.status, 200);
+  assert.equal(new TextDecoder().decode(result.body), "worker-network-ok");
+  assert.equal(result.url, "https://rtos.example/data");
+});
+
+test("Router graph and Worker generation roll back together when a staged Worker fails to boot", async t => {
+  let failGeneration = 3;
+  class MockWorker extends EventEmitter {
+    constructor(descriptor) {
+      super();
+      this.descriptor = descriptor;
+      this.terminated = false;
+    }
+    postMessage(message) {
+      if (message.type === "BOOT") {
+        queueMicrotask(() => {
+          if (this.descriptor.generation === failGeneration) {
+            this.emit("message", {
+              type: "BOOT_FAILED",
+              error: { code: "E_COMPILE", message: "simulated WASM boot failure" }
+            });
+          } else {
+            this.emit("message", {
+              type: "READY",
+              routePath: this.descriptor.routePath,
+              generation: this.descriptor.generation,
+              abi: 1
+            });
+          }
+        });
+      } else if (message.type === "DISPATCH") {
+        queueMicrotask(() => this.emit("message", {
+          type: "KERNEL_IPC",
+          callId: message.callId,
+          routePath: this.descriptor.routePath,
+          generation: this.descriptor.generation,
+          capability: this.descriptor.capability,
+          payload: message.payload
+        }));
+      } else if (message.type === "IPC_RESULT") {
+        queueMicrotask(() => this.emit("message", {
+          type: "RESULT",
+          callId: message.callId,
+          ok: message.ok,
+          value: message.value,
+          error: message.error
+        }));
+      }
+    }
+    terminate() {
+      this.terminated = true;
+      queueMicrotask(() => this.emit("exit", 0));
+    }
+  }
+
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    rtosWorkerFactory: descriptor => new MockWorker(descriptor)
+  });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
+  env.systemServices.grantBuiltin(session, "ui.design");
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  let oldCalls = 0;
+  let newCalls = 0;
+  await env.router.attach(session, "ui.design", {
+    stateless: true,
+    process: async payload => {
+      oldCalls += 1;
+      return { handler: "old", payload };
+    }
+  });
+  await env.router.startRtosPath(session, "ui.design");
+  const oldGeneration = env.router.status().generation;
+  assert.equal(oldGeneration, 2);
+  assert.equal(env.router.status().rtos.threads[0].generation, oldGeneration);
+
+  await assert.rejects(
+    env.router.replaceStateless(session, "ui.design", {
+      stateless: true,
+      process: async payload => {
+        newCalls += 1;
+        return { handler: "new", payload };
+      }
+    }),
+    error => error.code === "E_COMPILE"
+  );
+
+  assert.equal(env.router.status().generation, oldGeneration);
+  assert.deepEqual(env.router.status().rtos.threads.map(thread => thread.generation), [oldGeneration]);
+  const result = await env.router.process(session, "ui.design", { component: "Card" });
+  assert.deepEqual(result, { handler: "old", payload: { component: "Card" } });
+  assert.equal(oldCalls, 1);
+  assert.equal(newCalls, 0);
+  assert.equal(env.router.status().rtos.staged, 0);
+});
+
+test("RTOS runtime uses injected browser-style timer functions with explicit receiver binding", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const calls = { set: 0, clear: 0 };
+  const host = {
+    setTimeout(callback, delay) {
+      calls.set += 1;
+      return setTimeout(callback, delay);
+    },
+    clearTimeout(handle) {
+      calls.clear += 1;
+      return clearTimeout(handle);
+    }
+  };
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    WorkerCtor: Worker,
+    dispatcher: async (_session, _path, payload) => payload,
+    setTimeoutFn: host.setTimeout.bind(host),
+    clearTimeoutFn: host.clearTimeout.bind(host)
+  });
+  t.after(() => runtime.dispose());
+  const owner = env.kernel.createSession({ appId: "com.test.rtos.timer", uid: "system" });
+  const caller = env.kernel.createSession({ appId: "com.test.rtos.timer.client", uid: "u1" });
+  await runtime.startPath(owner, route);
+  assert.deepEqual(await runtime.dispatch(caller, "ui.design", { ok: true }), { ok: true });
+  assert.ok(calls.set > 0);
+  assert.ok(calls.clear > 0);
+});
+
+test("RTOS generation commit retires a Worker when its route disappears from the candidate graph", async t => {
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    rtosWorkerCtor: Worker
+  });
+  t.after(() => env.rtosRuntime.dispose());
+  const session = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
+  env.systemServices.grantBuiltin(session, "ui.design");
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  const attached = await env.router.attach(session, "ui.design", {
+    stateless: true,
+    process: async payload => ({ value: payload.value })
+  });
+  await env.router.startRtosPath(session, "ui.design");
+  assert.equal(env.router.rtosStatus(env.systemSession).active, 1);
+  assert.deepEqual(await env.router.process(session, "ui.design", { value: 9 }), { value: 9 });
+
+  await env.router.detach(session, "ui.design");
+  for (let attempt = 0; attempt < 30 && env.router.rtosStatus(env.systemSession).active; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(env.router.rtosStatus(env.systemSession).active, 0);
+  assert.equal(env.router.rtosStatus(env.systemSession).staged, 0);
+});

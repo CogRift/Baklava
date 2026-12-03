@@ -1,0 +1,131 @@
+# Baklava Prototype 0.8.0
+
+Independent Phase 6 application/runtime prototype. It does not import, initialize, adapt, or execute the legacy Baklava core.
+
+## Run
+
+From this directory:
+
+```sh
+./run.sh
+# or
+npm run dev
+```
+
+The development server listens on all network interfaces by default. Open it on this computer at the loopback URL printed at startup, or on another device connected to the same LAN at the **Baklava LAN** URL printed by the server (for example, `http://192.168.1.41:8765/`).
+
+The server starts two listeners: HTTP on TCP 8765 and HTTPS on TCP 8766. Override them with `BAKLAVA_HTTP_PORT` and `BAKLAVA_HTTPS_PORT`; set `BAKLAVA_HOST=127.0.0.1` to disable LAN access.
+
+This is a development server, not an internet-facing deployment. Do not forward its port on the router or expose it to untrusted networks. Devices must be on the same local network. If the machine firewall blocks incoming connections, allow TCP on the printed port for the private LAN profile.
+
+The runtime supports both HTTP and HTTPS. On HTTP it uses the local CryptoProvider fallback: SHA-256 and HMAC-SHA-256 are implemented in JavaScript, Ed25519 package signatures are verified by the locally vendored TweetNaCl implementation, and random values still come exclusively from the browser CSPRNG (`crypto.getRandomValues`). If a cryptographically secure random source is unavailable, boot fails closed. When native WebCrypto is unavailable, the Kernel deliberately selects the non-persistent in-memory state adapter rather than storing extractable fallback key material in IndexedDB; app registry/grants/migration state therefore do not survive a reload in that mode. HTTPS and localhost use native WebCrypto and IndexedDB durable state where available. HTTP does not encrypt network traffic and is intended only for trusted local development networks; use HTTPS on untrusted networks.
+
+## Tests
+
+```sh
+npm test
+npm run check
+npm run verify
+# Requires Baklava open in Chrome with DevTools on port 9226
+npm run verify:browser
+```
+
+Runtime has no npm dependencies or runtime CDN requests. Drawflow and TweetNaCl are vendored locally under vendor/; see vendor/README.md and the upstream license for provenance.
+
+## Architecture
+
+```
+index.html
+  ├── vendor/drawflow.min.js + graph-editor.js
+  └── bootstrap.js → Core facade
+        ├── policy → MockKernel capability table
+        ├── Dynarouter
+        │     ├── line routes
+        │     ├── map routes
+        │     └── network.egress pipeline
+        ├── NetworkService
+        │     ├── Permissions Gate
+        │     ├── ordered VPN/proxy/filter middleware
+        │     ├── trusted Kernel Network Driver
+        │     └── SHA-256 ChecksumCache with LRU quota
+        ├── FS / VDOM / app-manager
+        └── MD3 design pipeline
+```
+
+## Network API
+
+Applications call core.network.request(session, url, options). The API checks network.egress with an exact HTTPS origin and HTTP-method scope before any transport access. VPN/proxy middleware requires network.configure and is attached to Dynarouter's network.egress pipeline. A single graph generation is pinned across request middleware, transport and reverse response middleware.
+
+The trusted system NetworkService owns the transport implementation. Application modules must not call fetch, XMLHttpRequest, WebSocket or navigator.sendBeacon directly.
+
+## Cache
+
+Network GET 2xx payloads are content-addressed by SHA-256. Reads verify the checksum. The cache enforces a configurable byte quota (32 MiB by default in the prototype) and evicts least-recently-used entries. This mock cache remains in-memory; it is not yet a durable system cache.
+
+## Drawflow vendor
+
+See vendor/README.md for exact version, upstream and hashes. The library is loaded only from local files; no runtime CDN access.
+
+## Security scope
+
+This remains an executable contract demonstrator, not a production Kernel. Strict WASM/Worker app execution, full graph-to-WASM compilation, deterministic RTOS scheduling/state migration, hardware anti-rollback, publisher key enrollment/revocation/rotation, signed boot, hardware-backed master key, Merkle seal and durable network cache are not implemented. The Kernel has an HMAC-linked append-only audit journal, but no retention/rotation or hardware monotonic anchor. User-scoped filesystem data has an IndexedDB-backed browser implementation with HMAC-sealed records, app-relative API, independently scoped read/write capabilities, app+user-FS fencing, atomic rename, bounded symlinks/FIFO metadata, quarantine and uninstall cleanup; it is still not a mounted native POSIX filesystem. Signed BAP updates validate manifests, enforce anti-downgrade, and atomically publish package, grant revocation and optional user-data migration. Kernel Nucleus/Module Manager, System Extension Manager and Durable State/Migration Runner remain partial prototypes. See SPEC-COMPLIANCE.md and TECHNICAL_DEBT.md for exact boundaries.
+
+## BAP publisher signatures (prototype)
+
+The Kernel accepts Ed25519 publisher signatures from its pinned trust map. This checkout includes the local development publisher `baklava-dev-local`; its public key is pinned in `modules/kernel-mock.js`. The private key is stored outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (mode 0600). Never bundle that private key. Use `node tools/sign-bap.mjs <source-dir> <output.bap>` to build and sign a local package. HMAC signing remains available only for same-process MockKernel unit tests and the in-memory demo package.
+
+The pinned key is a local development trust anchor, not a production publisher PKI. Production must provision a trust store and define publisher enrollment, revocation and key rotation.
+
+## Desktop shell 0.3.0
+
+The desktop now mounts system applications through core.windows and the Window Manager. priv-app/com.system.dynarouter.ui contains the graph editor. modules/graph-model.js defines the source VisualGraph, repeated window-rendering container, typed key-value array output and array collection helpers. The Network view is a region filter of that same VisualGraph.
+
+## Запуск
+
+Не открывай index.html напрямую через file://: браузер блокирует ES-модули системы. Запускай `./run.sh` или `npm run dev` из этой папки. Сервер доступен на компьютере и другим устройствам той же локальной сети; точный LAN-адрес выводится при запуске.
+
+## RTOS Router paths (prototype 0.8.0)
+
+The Kernel Router can run a route through a dedicated Worker/WASM dispatcher. The compiled module imports only kernel.ipc, owns one 64 KiB linear-memory page and exposes run(ptr,len). A bounded, route/generation/capability-bound IPC envelope crosses into the Kernel supervisor, which dispatches the registered handler. Worker startup is watchdog-protected; graph/worker generations stage together and commit or roll back atomically; old generations drain in-flight calls.
+
+This is a runnable dispatcher runtime, not yet a compiler for arbitrary VisualGraph handlers. Actual handler functions still execute in the Kernel supervisor. Only fail-closed and stateless policies are supported; scheduling metadata is descriptive because browser Workers do not provide deterministic RTOS priority.
+
+
+## Durable Kernel State and migrations (0.8.0)
+
+The shared Durable State Store uses IndexedDB records with atomic `readwrite` transactions and `durability: strict`. Protected HMAC keys for Kernel master operations, app-registry seals, permission-grant seals and migration snapshots are non-extractable CryptoKeys stored in a separate object store. The lease API coordinates separate runtime instances with random fencing tokens, expiry, renewal and release. The in-memory adapter is explicitly non-persistent and is used only when IndexedDB is unavailable (tests/development).
+
+App Manager stores signed `.bap` files and HMAC-sealed registry descriptors atomically; boot revalidates publisher signatures and quarantines corrupt packages. Per-app permission grants are HMAC-sealed and survive restart/revoke. Kernel Migration Runner supports signed, source-hash-checked N→N+1 descriptors, deterministic replay, HMAC pre-migration snapshots, per-step journals, restart resume and explicit rollback. Each root is serialized locally and through a durable IndexedDB lease. The Chrome smoke test is available as `npm run verify:browser`; it requires the app to be open in Chrome with DevTools on port 9226.
+
+This does not provide a native mounted POSIX filesystem, hardware-backed master key, Argon2id/KDF, Merkle seal or audit retention/rotation. A HMAC-linked append-only audit journal is persisted by the Durable State Store. In an insecure HTTP context without native WebCrypto the runtime intentionally falls back to in-memory state, so persistence across reload is not available. Signed BAP updates use staged verification and one fenced multi-record commit for the package, obsolete-grant revocation and declared app-data migration.
+
+
+## User-scoped filesystem (0.8.0)
+
+The Kernel-owned core.fs facade uses app-relative paths such as profiles/settings.json. App code never supplies /users/<uid>/... physical paths. The Kernel constructs the UID/app namespace, applies path/encoded-separator/traversal checks and verifies the relevant capability at every syscall. files.user.read and files.user.write are separate grants scoped to {path: "app-data", mode: "read"|"write"}.
+
+Regular file contents and signed node metadata are persisted via the shared Durable State Store under per-user/per-app keys. Records are SHA-256 hashed and HMAC sealed; invalid entries are quarantined. rename commits the full source/destination record set atomically before publishing the new in-memory tree. The API includes files, explicit directories, symlinks restricted to the same app data root, FIFO nodes, stat/lstat, list, unlink/rmdir and fsync. Limits are 16 MiB per file, 64 MiB total per user/app and 1024 filesystem nodes.
+
+FIFO node metadata survives reload, while its queue and open descriptors are runtime-only and start empty after recovery. Each user-FS operation acquires the app lock before the per-user/app FS lock, refreshes the installed manifest and sealed grants, and commits through both fencing tokens. This serializes access against cross-runtime grant changes and package updates. In-memory fallback always reports persistent:false; fsync reports durability only when the configured adapter confirms IndexedDB persistence. This is a browser filesystem model, not an actual host POSIX mount or a substitute for kernel VFS/ACL enforcement on a native OS.
+
+## Permission request UI
+
+Pending app capability requests are shown by the system permission portal. Its
+semantic dialog is rendered through the `ui.design` Router route and the
+`com.system.md3` handler. Location and camera requests additionally offer a
+mock-data choice. Fixture IDs are persisted in the grant scope and are read only
+through the matching `device.location` or `device.camera` Router route; mock
+fixtures do not grant access to native browser hardware.
+
+## Preinstalled system test apps
+
+The desktop boot supervisor provisions the signed first-party package from
+`system-packages/com.baklava.redteam-lab.bap` into the Kernel app registry.
+Provisioning verifies the BAP publisher signature, installs it on first boot,
+and uses the atomic package update path for older installed versions. It never
+downgrades a newer version. The Red-Team Lab package remains in the ordinary
+application sandbox; the app-manager refuses its uninstall because it is a
+preinstalled system test utility.
+
+The Permissions application (`com.system.permissions`) is registered as a
+built-in system application and its service is started by the desktop supervisor.

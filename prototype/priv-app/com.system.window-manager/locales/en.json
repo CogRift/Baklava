@@ -1,0 +1,4 @@
+{
+  "name": "Window manager service",
+  "description": "Window focus, stacking and surface management."
+}

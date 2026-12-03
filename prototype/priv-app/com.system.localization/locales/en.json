@@ -1,0 +1,4 @@
+{
+  "name": "Localization service",
+  "description": "Active locale routing and persistence."
+}

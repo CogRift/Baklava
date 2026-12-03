@@ -1,0 +1,47 @@
+{
+  "title": "Application permissions",
+  "subtitle": "Application access and activity",
+  "scopeNote": "Permissions are managed per application. Root and internal system permissions cannot be granted here.",
+  "denyByDefault": "Unrequested permissions cannot be enabled. Changes take effect immediately.",
+  "applications": "Applications",
+  "chooseApp": "Choose an application to manage its permissions.",
+  "manage": "Permissions",
+  "emptyApps": "No installed applications yet.",
+  "allApps": "Back to applications",
+  "refresh": "Refresh",
+  "version": "version",
+  "requested": "requested",
+  "notRequested": "not requested",
+  "enabled": "allowed",
+  "disabled": "blocked",
+  "allowed": "Allowed",
+  "blocked": "Blocked",
+  "scope": "Scope",
+  "httpsOrigin": "HTTPS origin, for example https://example.com",
+  "permissionPath": "Allowed path / resource identifier",
+  "originRequired": "Enter an exact HTTPS origin to allow network access.",
+  "pathRequired": "Enter an exact path or resource identifier.",
+  "noActivity": "No activity yet.",
+  "activitySummary": "Uses: {uses} · latest: {action} · {time}",
+  "recentActivity": "Recent activity",
+  "eventCount": "Events: {count}",
+  "emptyActivity": "No events for this application yet.",
+  "error": "Error: {error}",
+  "eventTypes": {
+    "permission": {
+      "use": "used",
+      "request": "requested",
+      "grant": "granted",
+      "deny": "denied",
+      "revoke": "revoked",
+      "manager": {
+        "grant": "allowed manually",
+        "revoke": "blocked manually"
+      },
+      "builtin_grant": "system permission"
+    },
+    "authorization": {
+      "denied": "access denied"
+    }
+  }
+}

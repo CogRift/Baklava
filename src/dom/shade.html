@@ -1,0 +1,52 @@
+<div id="shade-overlay"></div>
+<div id="shade-container">
+  <section id="qs-panel" class="shade-panel" aria-label="Быстрые настройки">
+    <div class="circle-transition"></div>
+    <header class="shade-header">
+      <h3>Быстрые настройки</h3>
+      <button id="close-qs" type="button" aria-label="Закрыть быстрые настройки">
+        <span class="material-icons">close</span>
+      </button>
+    </header>
+    <div class="shade-content">
+      <div class="tiles-grid" id="tiles-container"></div>
+      <button id="edit-tiles-btn" class="taskbar-btn" type="button">
+        <span class="material-icons">edit</span>
+        Редактировать
+      </button>
+      <div class="qs-brightness-inline">
+        <label for="brightness-slider">Интерфейс</label>
+        <output id="brightness-value">80%</output>
+        <input type="range" id="brightness-slider" min="0" max="100" value="80" aria-label="Яркость интерфейса">
+      </div>
+      <button id="qs-settings-btn" class="taskbar-btn qs-settings-link" type="button">
+        Открыть настройки
+      </button>
+    </div>
+    <div class="qs-editor-container">
+      <header class="qs-editor-header">
+        <button id="back-from-editor" class="taskbar-btn" type="button" aria-label="Назад к быстрым настройкам">
+          <span class="material-icons">arrow_back</span>
+        </button>
+        <h3>Редактирование</h3>
+      </header>
+      <section class="qs-editor-section">
+        <h4>Активные — перетащите для сортировки или нажмите, чтобы убрать</h4>
+        <div id="active-tiles-editor" class="editor-tiles"></div>
+      </section>
+      <section class="qs-editor-section">
+        <h4>Доступные — перетащите в активные</h4>
+        <div id="available-tiles-editor" class="editor-tiles"></div>
+      </section>
+    </div>
+  </section>
+  <section id="notif-panel" class="shade-panel" aria-label="Уведомления">
+    <header class="shade-header">
+      <h3>Уведомления</h3>
+      <button id="close-notif" type="button" aria-label="Закрыть уведомления">
+        <span class="material-icons">close</span>
+      </button>
+    </header>
+    <div class="shade-content" id="notifications-area"></div>
+  </section>
+</div>

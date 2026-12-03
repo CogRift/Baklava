@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>VisualGraph edit test</title>
+<style>body{background:#111;color:#ddd;font:14px monospace;padding:24px}pre{white-space:pre-wrap;background:#222;padding:16px;border-radius:12px}iframe{width:1280px;height:720px;border:1px solid #555}</style>
+<h1>VisualGraph editing integration test</h1><pre id="result">Starting tests…</pre><iframe id="app" src="/"></iframe>
+<script type="module">
+const out=document.querySelector("#result"),frame=document.querySelector("#app");
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function waitFor(fn,label,timeout=12000){
+  const end=Date.now()+timeout;
+  while(Date.now()<end){try{const v=fn();if(v)return v;}catch{}await sleep(100);}
+  throw new Error("Timeout: "+label);
+}
+try{
+  const doc=await waitFor(()=>frame.contentDocument?.querySelector(".graph-app")?frame.contentDocument:null,"editor module");
+  await waitFor(()=>doc.querySelector("[data-graph-status]")?.textContent.includes("VisualGraph сохранён"),"initial graph save");
+  const status=()=>doc.querySelector("[data-graph-status]").textContent;
+  const count=()=>doc.querySelector("[data-graph-count]").textContent;
+  const before=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  const beforeNodes=before.graph.nodes.length;
+  const paths=new Set(before.graph.nodes.map(n=>n.routePath).filter(Boolean));
+  if(!["audio.out.speaker","fs.io.transform","ui.design","network.egress"].every(p=>paths.has(p)))throw new Error("Router path coverage incomplete: "+[...paths]);
+  if(doc.querySelector("[data-view]"))throw new Error("Unexpected separate graph/navigation item");
+  doc.querySelector('[data-add="system"]').click();
+  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>before.generation&&s.graph.nodes.length===beforeNodes+1?s:null;},"add node commit");
+  const afterAdd=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  const node=doc.querySelector(".drawflow-node");
+  node.click();
+  const label=await waitFor(()=>doc.querySelector(".graph-inspector-field input"),"inspector input");
+  label.value="Smoke edited node";label.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}));
+  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>afterAdd.generation&&s.graph.nodes.some(n=>n.label==="Smoke edited node")?s:null;},"rename commit");
+  const renamed=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  const remove=doc.querySelector(".graph-node-delete");
+  if(!remove)throw new Error("Delete control is missing");
+  const countBeforeRemove=renamed.graph.nodes.length;
+  remove.click();
+  await waitFor(()=>{const s=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));return s.generation>renamed.generation&&s.graph.nodes.length===countBeforeRemove-1?s:null;},"remove commit");
+  const final=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  const geometry=[...doc.querySelectorAll(".drawflow-node")].slice(0,3).map(n=>{const r=n.getBoundingClientRect();return Math.round(r.x)+","+Math.round(r.y)+","+Math.round(r.width)+"x"+Math.round(r.height)}).join(" | ");
+  out.textContent="ROUTE COVERAGE: PASS · "+[...paths].join(", ")+"\nNO SEPARATE NETWORK TAB: PASS\nADD NODE: PASS\nRENAME NODE: PASS\nDELETE NODE: PASS\nSAVED GENERATION: "+final.generation+"\nNODE COUNT: "+beforeNodes+" → "+final.graph.nodes.length+"\nLIVE NODES: "+doc.querySelectorAll(".drawflow-node").length+"\nGEOMETRY: "+geometry+"\nSTATUS: "+status();
+  frame.src="/";
+  await waitFor(()=>frame.contentDocument?.querySelector("[data-graph-status]")?.textContent.includes("VisualGraph загружен"),"reload graph");
+  const reload=JSON.parse(frame.contentWindow.localStorage.getItem("baklava:kernel:visual-graph:v1"));
+  if(reload.generation!==final.generation||!reload.graph.nodes.some(n=>n.label==="Smoke edited node"))throw new Error("Graph failed to persist after reload");
+  out.textContent+="\nRELOAD PERSISTENCE: PASS";
+}catch(error){out.textContent="FAIL: "+(error.stack||error);}
+</script>

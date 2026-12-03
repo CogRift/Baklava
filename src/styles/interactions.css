@@ -1,0 +1,49 @@
+.app-window, .window-header, .window-drag-line, .desktop-icon, #taskbar, .taskbar-btn,
+      .minimized-tab, .tile, .shade-panel, #app-drawer, .context-item {
+        touch-action: manipulation;
+      }
+      .app-window.dragging, .desktop-icon.dragging {
+        transition: none !important;
+      }
+
+/* Pointer-driven geometry updates must never interpolate. */
+.app-window.dragging,
+.app-window.resizing,
+.home-clock-widget.dragging,
+.home-clock-widget.resizing {
+  transition: none !important;
+  animation: none !important;
+  will-change: auto;
+  scroll-behavior: auto !important;
+}
+.app-window.dragging *,
+.app-window.resizing * {
+  transition: none !important;
+}
+.widget-resize-handle { touch-action: none; }
+.window-drag-line.handle-pressed { transition: none !important; }
+
+/* Degraded-mode app windows: open and close remain available without window-manager.js. */
+.app-window.recovery-window {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.app-window.recovery-window .window-header {
+  flex: 0 0 auto;
+  cursor: default;
+  touch-action: auto;
+}
+.app-window.recovery-window .window-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.app-window.recovery-window .close-btn {
+  display: grid;
+  place-items: center;
+}

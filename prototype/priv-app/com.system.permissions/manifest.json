@@ -1,0 +1,29 @@
+{
+  "id": "com.system.permissions",
+  "name": "Permissions",
+  "version": "0.2.0",
+  "execution_model": "main",
+  "trusted_role": "system-service",
+  "requested": [
+    "system.permissions",
+    "ui.design",
+    "system.localization"
+  ],
+  "provides": {
+    "system_api": [
+      "permissions.snapshot",
+      "permissions.set",
+      "permissions.audit"
+    ]
+  },
+  "entry": "entry.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "serviceEntry": "service.js"
+}

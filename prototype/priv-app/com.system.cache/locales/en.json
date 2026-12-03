@@ -1,0 +1,4 @@
+{
+  "name": "Cache service",
+  "description": "Content-addressed object storage."
+}

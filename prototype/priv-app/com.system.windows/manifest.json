@@ -1,0 +1,28 @@
+{
+  "id": "com.system.windows",
+  "name": "Window Manager UI",
+  "version": "0.1.0",
+  "execution_model": "main",
+  "trusted_role": "system-window-manager-ui",
+  "requested": [
+    "system.window-manager",
+    "ui.design",
+    "system.localization"
+  ],
+  "provides": {
+    "system_api": [
+      "window.list",
+      "window.focus",
+      "window.close"
+    ]
+  },
+  "entry": "entry.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

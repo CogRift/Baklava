@@ -1,0 +1,182 @@
+
+
+/* ====== Плитки: финальный стиль (скругление иконки = отступу 8px) ====== */
+.tile,
+.tile-switch,
+.tile-app {
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    background: var(--md-sys-color-surface-container-low);
+    border-radius: 28px;
+               /* выключено: таблетка */
+    padding: 8px;
+                      /* никогда не меняется */
+    gap: 8px;
+                          /* никогда не меняется */
+    position: relative;
+    box-shadow: var(--elevation-1);
+    width: 140px;
+    height: 60px;
+                      /* достаточно для иконки 44px */
+    transition: width 0.2s var(--spring-fn), background 0.2s var(--spring-fn),
+                border-radius 0.2s var(--spring-fn), transform 0.2s;
+    touch-action: manipulation;
+    outline: none;
+    overflow: visible;
+}
+
+/* Обёртка иконки (всегда 44×44, невидима у обычных, видна у попапов) */
+.tile-icon-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    flex-shrink: 0;
+    border-radius: 50%;
+                /* база – круг (только для попапов) */
+    background: transparent;
+           /* обычные плитки – невидима */
+    transition: all 0.45s cubic-bezier(0.2, 0.9, 0.4, 1.15);
+    z-index: 2;
+}
+
+.tile-icon-wrapper .material-icons {
+    font-size: 28px;
+    color: var(--md-sys-color-on-surface);
+}
+
+.tile-body {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+}
+
+.tile-text {
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* --- Обычные плитки (без попапа) --- */
+.tile:not(.has-popup) .tile-icon-wrapper {
+    background: transparent !important;
+    border-radius: 0 !important;
+}
+
+.tile:not(.has-popup).active {
+    background: color-mix(in srgb, var(--md-sys-color-primary) 85%, black);
+    color: var(--md-sys-color-on-primary);
+    border-radius: 16px;
+               /* включено: прямоугольник */
+}
+
+.tile:not(.has-popup).active .material-icons,
+.tile:not(.has-popup).active .tile-text {
+    color: var(--md-sys-color-on-primary);
+}
+
+/* --- Плитки с попапом --- */
+.tile.has-popup:not(.active) {
+    border-radius: 28px;
+               /* таблетка */
+}
+
+.tile.has-popup:not(.active) .tile-icon-wrapper {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, var(--md-sys-color-surface-container-low));
+    border-radius: 50%;
+                /* круг */
+}
+
+.tile.has-popup.active {
+    background: var(--md-sys-color-surface-container-low);
+    border-radius: 16px;
+               /* прямоугольник (как у плитки) */
+}
+
+.tile.has-popup.active .tile-icon-wrapper {
+    background: color-mix(in srgb, var(--md-sys-color-primary) 85%, black);
+    border-radius: 8px;
+                /* скругление равно отступу (8px) */
+}
+
+.tile.has-popup.active .tile-icon-wrapper .material-icons {
+    color: var(--md-sys-color-on-primary);
+}
+
+.tile.has-popup.active .tile-text {
+    color: var(--md-sys-color-on-surface);
+}
+
+/* --- Half-режим --- */
+.tile.half {
+    width: 64px !important;
+    justify-content: center;
+    padding: 0 !important;
+    gap: 0;
+}
+
+.tile.half .tile-body,
+.tile.half .tile-text {
+    display: none !important;
+}
+
+.tile.half .tile-icon-wrapper {
+    background: transparent !important;
+    border-radius: 0 !important;
+    width: auto !important;
+    height: auto !important;
+}
+
+.tile.half .material-icons {
+    margin: 0;
+    font-size: 28px;
+    color: var(--md-sys-color-on-surface);
+}
+
+.tile.half.active {
+    background: color-mix(in srgb, var(--md-sys-color-primary) 85%, black) !important;
+    border-radius: 16px;
+               /* half тоже прямоугольный */
+}
+
+.tile.half.active .material-icons {
+    color: var(--md-sys-color-on-primary) !important;
+}
+
+.tile.half:not(.active) {
+    border-radius: 28px;
+}
+
+/* Рычажок ресайза (редактор) */
+.tile-resize-lever {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translate(50%, -50%);
+    width: 8px;
+    height: 18px;
+    cursor: ew-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+}
+
+.tile-resize-lever::after {
+    content: "";
+    width: 3px;
+    height: 14px;
+    background: var(--md-sys-color-outline-variant);
+    border-radius: 3px;
+    transition: background 0.2s;
+}
+
+.tile.resizing .tile-resize-lever::after,
+.tile-resize-lever:hover::after {
+    background: var(--md-sys-color-primary);
+}
