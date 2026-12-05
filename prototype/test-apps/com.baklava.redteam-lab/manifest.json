@@ -16,5 +16,13 @@
     ],
     "path": "locales/{locale}.json"
   },
-  "icon": "assets/icon.svg"
+  "icon": "assets/icon.svg",
+  "activities": [
+    {
+      "id": "main",
+      "entry": "code/main.js",
+      "exported": true,
+      "launchMode": "singleTask"
+    }
+  ]
 }

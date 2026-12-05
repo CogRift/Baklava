@@ -7,7 +7,6 @@ const baseLimits = {
   memoryBytes: MiB,
   renderMemoryBytes: 256 * 1024,
   cpuBudgetMsPerSecond: 5,
-  maxChildProcesses: 0,
   maxDepth: 1
 };
 

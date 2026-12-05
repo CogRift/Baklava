@@ -9,7 +9,6 @@ const limits = overrides => ({
   memoryBytes: 1024 * 1024,
   renderMemoryBytes: 256 * 1024,
   cpuBudgetMsPerSecond: 10,
-  maxChildProcesses: 4,
   maxDepth: 4,
   ...overrides
 });
@@ -474,22 +473,20 @@ test("Kernel process API creates isolated child Workers, delivers signals and en
   assert.equal(secondWorker.terminated, true);
   assert.equal((await env.core.process.status(parent)).childProcessCount, 0);
 
-  const limitedParent = env.kernel.createSession({
+  const manyChildrenParent = env.kernel.createSession({
     appId: "test.process-limits", uid: "alice", sandboxMode: "strict",
-    resourceLimits: { maxChildProcesses: 1, maxDepth: 3 }
+    resourceLimits: { maxDepth: 3 }
   });
-  const onlyChild = await env.core.process.spawn(limitedParent, {
-    name: "only-child", entryUrl: "https://example.test/only-child.js",
-    args: { token: "preserved" }
-  });
-  await assert.rejects(
-    env.core.process.spawn(limitedParent, {
-      name: "over-limit", entryUrl: "https://example.test/over-limit.js"
-    }),
-    error => error.code === "EAGAIN"
-  );
-  await env.core.process.signal(limitedParent, onlyChild.processId, "SIGKILL");
-  await env.systemServices.processTerminate(limitedParent, "test_complete");
+  const manyChildren = [];
+  for (let index = 0; index < 96; index += 1) {
+    manyChildren.push(await env.core.process.spawn(manyChildrenParent, {
+      name: "worker-" + index,
+      entryUrl: "https://example.test/worker-" + index + ".js"
+    }));
+  }
+  assert.equal((await env.core.process.status(manyChildrenParent)).childProcessCount, 96,
+    "ordinary child processes have no per-parent count quota");
+  await env.systemServices.processTerminate(manyChildrenParent, "test_complete");
 
   const directChild = env.kernel.createSession({
     appId: parent.appId, uid: parent.uid, parentSession: parent

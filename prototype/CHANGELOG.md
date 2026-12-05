@@ -1,3 +1,27 @@
+## Unreleased — Backward-compatible system Activity mount exports
+
+### Fixed
+- Existing completed system images can continue using their signed BAPs without an implicit repository refresh: system main/screen Activities resolve the package-declared `system.uiExport` when an older archive does not yet contain the generated `mount` alias.
+- Newer system BAPs may expose either `mount` or the explicit UI export; both flow through the same Activity Manager, sandbox lifecycle and caller/session boundary.
+
+### Verification
+- Reproduced the desktop-provider boot failure against the existing durable package image. The failure was a missing compatibility export, not missing desktop-role metadata or a failed package signature.
+- The original failure was reproduced with the persistent installed desktop BAPs at version 1.0.1; their generated `code/main.js` exports `mountDesktopGrid` / `mountDesktopCompact` by name, without `mount`. The fallback preserves their launch compatibility while package refresh remains an explicit Installer operation.
+- After reloading the same durable browser profile: `bootState=complete`, selected desktop root `com.system.desktop.grid`, no chooser and no runtime exceptions. Clicking the Application Installer icon opened its Activity window and rendered all 16 installed package records.
+- Activity/default-desktop tests: 17/17 passed. Full `npm run check` passed and `npm test` passed 530/530. Activity browser smoke passed with nested mount/locale/disposal and zero runtime exceptions; IndexedDB migration/VFS smoke also passed with zero runtime exceptions.
+- On the same durable Chromium profile, boot completed with `com.system.desktop.grid` mounted and no chooser. Clicking the Application Installer icon opened its Activity window and rendered all 16 installed packages; no browser exceptions or crash screen.
+
+## Unreleased — Desktop icon launch through Activity Manager
+
+### Fixed
+- Ordinary installed-app icon clicks now use the trusted Desktop Host API to start the package's declared `main` Activity through `ActivityManager.startActivity`; they no longer bypass Activity Manager with a direct Window Manager launch.
+- The Desktop Host API binds the live system desktop Kernel session at provider mount time. Application input cannot choose or spoof the caller identity; Activity Manager verifies caller and target liveness, applies the target export policy, and preserves typed intent/origin data.
+- Activity launch now supplies a window restart factory while retaining the package's live root session. An implicit main activity continues to use `manifest.entry` and `singleTask` semantics.
+
+### Verification
+- Added regression coverage for appId-only main Activity dispatch, `singleTask` reuse contract, restart options and the trusted desktop launch path.
+- Activity Manager suite: 13/13 passed; Activity browser smoke passed with nested mount/locale/disposal and zero runtime exceptions. `npm run check` passed; the full suite is 527/530 with three unrelated fixture/expectation failures recorded in the current verification notes.
+
 ## Unreleased — Baklava Files system Design integration and boot operation console
 
 ### Added
@@ -799,3 +823,11 @@
 - Grayscale now validates the composited RenderObject and produces a DisplayFrame; the trusted host applies the registered CSS filter to the detached final surface before attaching it to the screen mount.
 - Added runtime checks for real data/execution paths, stage order, compositor input wiring, and port types; removed the former metadata-only effect test.
 - VisualGraph schema bumped to 13. Design Service BAP bumped to 0.2.0 and Graph Editor BAP to 0.2.7, forcing the next signed-package boot cycle to migrate both sides together.
+
+
+## 2026-12-05 — Process lifetime and activity launch
+
+- Removed the per-parent child-process count quota. Ordinary `process.spawn()` descendants remain recursively owned by their parent process tree; global PID-table and maximum nesting guards remain in force.
+- Added `core.process.startIndependent()` for app-owned process roots that survive closure of their launcher. One active independent process per app/user is free; additional concurrent or subsequent starts require the on-demand `process.detached.multiple` permission.
+- The Kernel reserves independent-start slots before waiting for a permission decision, preventing concurrent launches from bypassing the first-process allowance. Independent processes remain bound to the app package and are terminated on uninstall/update.
+- Added independent-process anti-fork-bomb guards: 8 active/pending per app/user, maximum independent launch lineage depth 8 (inherited through ordinary descendant workers), and 8 independent start attempts per rolling minute. These do not limit ordinary descendants or Activities.

@@ -87,7 +87,7 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
   const ui = new TextDecoder().decode(archive.entries.get(uiPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.process-monitor");
-  assert.equal(manifest.version, "0.2.1");
+  assert.equal(manifest.version, "0.2.2");
   assert.equal(manifest.system.workerEntry, workerEntryPath);
   assert.ok(workerEntry.includes("runResourceMonitorWorker as run"));
   assert.ok(worker.includes("createResourceMonitorWorkerModel"));
@@ -110,7 +110,7 @@ test("signed Graph Editor system BAP contains the CSS dependency and no Blob-rel
   const css = new TextDecoder().decode(archive.entries.get(cssPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.dynarouter.ui");
-  assert.equal(manifest.version, "0.2.8");
+  assert.equal(manifest.version, "0.2.9");
   assert.ok(archive.entries.has(cssPath), "stylesheet must be included in the signed package");
   assert.ok(entry.includes('import "../../modules/editor-field.css"'));
   assert.ok(archive.entries.has("code/modules/editor-field.js"));
@@ -282,7 +282,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.5");
+  assert.equal(manifest.version, "0.2.6");
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
   assert.ok(semantics.includes("export function AnchoredDialog"));
   assert.ok(semantics.includes("anchorId"));

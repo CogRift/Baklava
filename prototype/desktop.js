@@ -4,11 +4,11 @@ import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5"
 import {
   createApplicationApiShape, mountSandboxedApplication
 } from "./modules/application-sandbox.js?v=0.9.12";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.8";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.9";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
 import { createSystemAppProcessRegistry } from "./modules/system-app-processes.js?v=0.1.0";
-import { ActivityManager } from "./modules/activity-manager.js?v=0.1.2";
+import { ActivityManager } from "./modules/activity-manager.js?v=0.1.3";
 import { loadPackageLocalization } from "./modules/localization.js?v=0.1.1";
 import { checkBootDependencies, runBootTasks } from "./modules/boot-orchestrator.js?v=0.1.1";
 import { createInstalledPackageSourceCache } from "./modules/installed-package-cache.js?v=0.1.0";
@@ -378,59 +378,198 @@ const systemUiRecords = systemRecords.filter(item => typeof item.system.uiExport
 const systemUiById = new Map(systemUiRecords.map(record => [record.id, record]));
 const registeredSystemUiRecords = [];
 
-async function launchSystemApp(record) {
-  const dependencyResults = await Promise.allSettled((uiServiceDependencies[record.id] || []).map(ensureSystemService));
-  for (const result of dependencyResults) {
-    if (result.status === "rejected") {
-      window.BaklavaBoot?.warn?.([{ id: "ui-dependency:" + record.id, message: "Не удалось запустить одну из служб интерфейса «" + record.name + "»; интерфейс запускается в ограниченном режиме: " + String(result.reason?.message || result.reason) }]);
-    }
+const systemActivityRegistrations = new Map();
+
+function resolveDesktopLauncherSession(preferredSession = null) {
+  if (preferredSession?.processId) {
+    try {
+      systemServices.processStatus(preferredSession);
+      return preferredSession;
+    } catch {}
   }
-  const session = systemAppProcesses.get(record);
-  return windows.launch(record.id, {
-    ...windowProcessOptions(session),
-    onLastWindowClosed: () => systemAppProcesses.terminate(record.id, "last_window_closed"),
-    onRestart: () => launchSystemApp(record)
+  for (const appId of [
+    "com.system.defaults", "com.system.permissions",
+    "com.system.app-manager", "com.system.design"
+  ]) {
+    const session = serviceSessions.get(appId);
+    if (!session) continue;
+    try {
+      systemServices.processStatus(session);
+      return session;
+    } catch {}
+  }
+  throw Object.assign(
+    new Error("Системный диспетчер активностей пока не запущен"),
+    { code: "ENOTCONN" }
+  );
+}
+
+function makeSystemActivityCore(session) {
+  const activities = Object.freeze({
+    startActivity: intent => activityManager.startActivity(session, intent),
+    finishActivity: result => activityManager.finishActivity(session, result),
+    embedActivity: (intent, slotId, bounds) => activityManager.embedActivity(session, intent, slotId, bounds),
+    updateEmbeddedSurface: (surfaceId, bounds) => activityManager.updateEmbeddedSurface(session, surfaceId, bounds),
+    unembedActivity: surfaceId => activityManager.unembedActivity(session, surfaceId)
+  });
+  return new Proxy(core, {
+    get(target, key) {
+      if (key === "activities") return activities;
+      return Reflect.get(target, key, target);
+    }
+  });
+}
+
+async function registerSystemActivityPackage(record) {
+  const current = systemActivityRegistrations.get(record.id);
+  if (current && !current.then) {
+    try { systemServices.processStatus(current); return current; }
+    catch { systemActivityRegistrations.delete(record.id); }
+  }
+  if (current?.then) return current;
+
+  const pending = (async () => {
+    const dependencies = await Promise.allSettled(
+      (uiServiceDependencies[record.id] || []).map(ensureSystemService)
+    );
+    for (const result of dependencies) {
+      if (result.status === "rejected") {
+        window.BaklavaBoot?.warn?.([{
+          id: "ui-dependency:" + record.id,
+          message: "Не удалось запустить одну из служб интерфейса «" + record.name +
+            "»; активность запускается в ограниченном режиме: " +
+            String(result.reason?.message || result.reason)
+        }]);
+      }
+    }
+
+    const session = systemAppProcesses.get(record);
+    try {
+      activityManager.registerPackage({
+        record,
+        session,
+        loadActivity: entry => loadSystemPackage(record.id, entry),
+        mountActivity: async context => {
+          // Older completed system images expose the UI's declared uiExport
+          // directly; newer generated BAPs additionally alias it as `mount`.
+          // Keep both forms boot-compatible without silently replacing packages.
+          const mount = context.module?.mount || context.module?.[record.system.uiExport];
+          if (typeof mount !== "function") {
+            throw new Error("System main activity does not export mount() or " + record.system.uiExport + ": " + record.id);
+          }
+          const workerEntryUrl = typeof record.system.workerEntry === "string"
+            ? await context.getModuleUrl(record.system.workerEntry) : null;
+          await context.registerProcessRuntime?.({
+            signal: (signal, detail) => {
+              if (signal === "SIGTERM" || signal === "SIGKILL") {
+                return context.windowManager?.close(context.windowId);
+              }
+              const EventCtor = window.CustomEvent;
+              context.root.dispatchEvent(new EventCtor("baklava-process-signal", {
+                detail: { signal, ...detail }, cancelable: true, bubbles: true
+              }));
+            },
+            terminate: reason => context.windowManager?.close(context.windowId)
+          });
+          return mount(context.root, {
+            core: makeSystemActivityCore(context.session),
+            session: context.session,
+            windowId: context.windowId,
+            windowManager: context.windowManager,
+            systemServices,
+            workerEntryUrl,
+            getInventory: page => systemServices.processList(context.session, page),
+            registerProcessRuntime: context.registerProcessRuntime,
+            accountExecution: context.accountExecution,
+            activity: context.activity,
+            intent: context.args?.intent || { data: {} }
+          });
+        },
+        mountScreen: async context => {
+          // See mountActivity: previous signed desktop BAPs export uiExport by
+          // name and may not yet contain the compatibility `mount` alias.
+          const mount = context.module?.mount || context.module?.[record.system.uiExport];
+          if (typeof mount !== "function") {
+            throw new Error("Desktop screen activity does not export mount() or " + record.system.uiExport + ": " + record.id);
+          }
+          const workerEntryUrl = typeof record.system.workerEntry === "string"
+            ? await context.getModuleUrl(record.system.workerEntry) : null;
+          await context.registerProcessRuntime?.({
+            signal: (signal, detail) => {
+              if (signal === "SIGTERM" || signal === "SIGKILL") return context.close(signal);
+              const EventCtor = window.CustomEvent;
+              context.root.dispatchEvent(new EventCtor("baklava-process-signal", {
+                detail: { signal, ...detail }, cancelable: true, bubbles: true
+              }));
+            },
+            terminate: reason => context.close(reason || "kernel_terminated")
+          });
+          return mount(context.root, {
+            core: makeSystemActivityCore(context.session),
+            session: context.session,
+            windowId: context.windowId,
+            systemServices,
+            workerEntryUrl,
+            getInventory: page => systemServices.processList(context.session, page),
+            registerProcessRuntime: context.registerProcessRuntime,
+            accountExecution: context.accountExecution,
+            desktop: createDesktopApi(context.session),
+            activity: context.activity,
+            intent: context.args?.intent || { data: {} }
+          });
+        },
+        getLocalization: async preferredLocale => ({
+          locale: preferredLocale || systemLocale,
+          defaultLocale: systemLocale,
+          available: [], catalogs: {}
+        }),
+        windowProcessOptions,
+        onLastWindowClosed: async () => {
+          if (systemActivityRegistrations.get(record.id) === session) {
+            systemActivityRegistrations.delete(record.id);
+          }
+          activityManager.unregisterPackage(record.id);
+          systemAppProcesses.terminate(record.id, "last_activity_closed");
+        }
+      });
+      return session;
+    } catch (error) {
+      activityManager.unregisterPackage(record.id);
+      systemActivityRegistrations.delete(record.id);
+      try { systemAppProcesses.terminate(record.id, "activity_registration_failed"); } catch {}
+      throw error;
+    }
+  })();
+  systemActivityRegistrations.set(record.id, pending);
+  try {
+    const session = await pending;
+    systemActivityRegistrations.set(record.id, session);
+    return session;
+  } catch (error) {
+    if (systemActivityRegistrations.get(record.id) === pending) systemActivityRegistrations.delete(record.id);
+    throw error;
+  }
+}
+
+async function launchSystemApp(record, callerSession = null) {
+  await registerSystemActivityPackage(record);
+  return activityManager.startActivity(resolveDesktopLauncherSession(callerSession), {
+    appId: record.id,
+    activityId: "main"
   });
 }
 
 for (const record of systemUiRecords) {
-  try {
-    windows.registerApp({ id: record.id, name: record.name, version: record.version }, (root, context) =>
-    (async () => {
-      const loadedPackage = await loadSystemPackage(
-        record.id, "code/priv-app/" + record.id + "/entry.js"
-      );
-      try {
-        const workerEntryUrl = typeof record.system.workerEntry === "string"
-          ? await loadedPackage.getModuleUrl(record.system.workerEntry) : null;
-        const mount = loadedPackage.module[record.system.uiExport];
-        if (typeof mount !== "function") {
-          throw new Error("System UI export is missing: " + record.id + "#" + record.system.uiExport);
-        }
-        const dispose = await mount(root, {
-          ...context,
-          core,
-          session: context.session,
-          systemServices,
-          workerEntryUrl,
-          getInventory: page => systemServices.processList(context.session, page)
-        });
-        return async () => {
-          try { await dispose?.(); }
-          finally { await loadedPackage.release(); }
-        };
-      } catch (error) {
-        await loadedPackage.release();
-        throw error;
-      }
-    })()
-    );
-    registeredSystemUiRecords.push(record);
-  } catch (error) {
+  if (!Array.isArray(record.activities) ||
+      !record.activities.some(activity => activity.id === "main" && activity.entry === "code/main.js")) {
     systemUiById.delete(record.id);
-    console.error("System UI registration failed; continuing with remaining packages", record.id, error);
-    window.BaklavaBoot?.warn?.([{ id: "system-ui:" + record.id, message: "Не удалось зарегистрировать системный интерфейс «" + record.name + "»: " + String(error?.message || error) }]);
+    window.BaklavaBoot?.warn?.([{
+      id: "system-ui-activity:" + record.id,
+      message: "Системный интерфейс «" + record.name + "» не содержит main-активность и не будет доступен для запуска."
+    }]);
+    continue;
   }
+  registeredSystemUiRecords.push(record);
 }
 
 // Warm code-only package branches during idle time. No UI module is imported or
@@ -649,16 +788,6 @@ function releaseInstalledAppIfIdle(record) {
   if (!stillOpen) releaseInstalledApp(record, null, { keepSourceCache: true });
 }
 
-async function createInstalledWindowOptions(record) {
-  const session = await registerInstalledApp(record);
-  if (!session) throw new Error("Пакет обновился во время загрузки. Нажмите ещё раз.");
-  return {
-    ...windowProcessOptions(session),
-    onLastWindowClosed: () => releaseInstalledAppIfIdle(record),
-    onRestart: () => createInstalledWindowOptions(record)
-  };
-}
-
 const handleInstalledAppEvent = event => {
   if (!event?.app) return;
   if (event.type === "installed") {
@@ -710,6 +839,14 @@ try {
 }
 notifyDesktopAppsChanged();
 
+activityManager.setPackageResolver(async appId => {
+  const systemRecord = systemUiById.get(appId);
+  if (systemRecord) return registerSystemActivityPackage(systemRecord);
+  const record = installedAppRecords.find(item => item.id === appId);
+  if (record) return registerInstalledApp(record);
+  return null;
+});
+
 async function readDefaultAppsState() {
   const serviceSession = serviceSessions.get("com.system.defaults");
   if (serviceSession) {
@@ -732,45 +869,56 @@ async function persistDefaultApplication(role, appId) {
   return systemServices.writeDefaultApps("local", { ...current.selectedApps, [role]: appId });
 }
 
-const desktopApi = Object.freeze({
-  async listApps() {
-    const systemApps = registeredSystemUiRecords
-      .filter(record => record.desktop !== false && record.system?.desktopProvider !== true)
-      .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: true, icon: record.icon || null }));
-    const userApps = installedAppRecords
-      .filter(record => record.desktop !== false && record.systemPackage !== true && record.baseImage !== true)
-      .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: false, icon: record.icon || null }));
-    const seen = new Set();
-    return [...systemApps, ...userApps].filter(app => !seen.has(app.id) && seen.add(app.id));
-  },
-  async launch(appId) {
-    if (typeof appId !== "string") throw new TypeError("Application ID is required");
-    const systemRecord = systemUiById.get(appId);
-    if (systemRecord && systemRecord.desktop !== false && systemRecord.system?.desktopProvider !== true) return launchSystemApp(systemRecord);
-    const record = installedAppRecords.find(item => item.id === appId && item.desktop !== false);
-    if (!record) throw Object.assign(new Error("Приложение отсутствует или не имеет ярлыка рабочего стола"), { code: "ENOENT" });
-    try { return windows.launch(record.id, await createInstalledWindowOptions(record)); }
-    catch (error) { showLaunchError(record, error); throw error; }
-  },
-  async getLayout() { return systemServices.readDesktopState("local"); },
-  async saveLayout(iconPositions) { return systemServices.writeDesktopState("local", { iconPositions }); },
-  async readIcon(appId) {
-    const record = appRegistry.get(appId);
-    if (!record?.icon || typeof record.icon !== "string") return null;
-    return systemServices.readInstalledAsset(appId, record.icon);
-  },
-  getSystemIcon: appId => getSystemAppIcon(appId),
-  subscribeApps(listener) {
-    if (typeof listener !== "function") throw new TypeError("Desktop app listener must be a function");
-    desktopSubscribers.add(listener);
-    return () => desktopSubscribers.delete(listener);
-  },
-  reportError: error => showLaunchError(null, error),
-  t(key) {
-    const english = String(systemLocale || "ru").toLowerCase().startsWith("en");
-    return key === "open" ? (english ? "Open" : "Открыть") : String(key);
-  }
-});
+function createDesktopApi(callerSession) {
+  return Object.freeze({
+    async listApps() {
+      const systemApps = registeredSystemUiRecords
+        .filter(record => record.desktop !== false && record.system?.desktopProvider !== true)
+        .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: true, icon: record.icon || null }));
+      const userApps = installedAppRecords
+        .filter(record => record.desktop !== false && record.systemPackage !== true && record.baseImage !== true)
+        .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: false, icon: record.icon || null }));
+      const seen = new Set();
+      return [...systemApps, ...userApps].filter(app => !seen.has(app.id) && seen.add(app.id));
+    },
+    async launch(appId) {
+      if (typeof appId !== "string") throw new TypeError("Application ID is required");
+      const systemRecord = systemUiById.get(appId);
+      if (systemRecord && systemRecord.desktop !== false && systemRecord.system?.desktopProvider !== true) {
+        return launchSystemApp(systemRecord, callerSession);
+      }
+      const record = installedAppRecords.find(item => item.id === appId && item.desktop !== false);
+      if (!record) throw Object.assign(new Error("Приложение отсутствует или не имеет ярлыка рабочего стола"), { code: "ENOENT" });
+      try {
+        return await activityManager.startActivity(resolveDesktopLauncherSession(callerSession), {
+          appId: record.id,
+          activityId: "main"
+        });
+      } catch (error) {
+        showLaunchError(record, error);
+        throw error;
+      }
+    },
+    async getLayout() { return systemServices.readDesktopState("local"); },
+    async saveLayout(iconPositions) { return systemServices.writeDesktopState("local", { iconPositions }); },
+    async readIcon(appId) {
+      const record = appRegistry.get(appId);
+      if (!record?.icon || typeof record.icon !== "string") return null;
+      return systemServices.readInstalledAsset(appId, record.icon);
+    },
+    getSystemIcon: appId => getSystemAppIcon(appId),
+    subscribeApps(listener) {
+      if (typeof listener !== "function") throw new TypeError("Desktop app listener must be a function");
+      desktopSubscribers.add(listener);
+      return () => desktopSubscribers.delete(listener);
+    },
+    reportError: error => showLaunchError(null, error),
+    t(key) {
+      const english = String(systemLocale || "ru").toLowerCase().startsWith("en");
+      return key === "open" ? (english ? "Open" : "Открыть") : String(key);
+    }
+  });
+}
 
 let activeDesktop = null;
 let desktopSwitchSequence = 0;
@@ -782,7 +930,7 @@ async function activateDesktop(appId) {
   const systemRecord = systemUiById.get(appId);
   const userRecord = installedAppRecords.find(item => item.id === appId) || appRegistry.get(appId);
   const isSystemProvider = systemRecord?.system?.desktopProvider === true && typeof systemRecord.system.uiExport === "string";
-  const desktopActivity = userRecord?.activities?.find(activity =>
+  const desktopActivity = (systemRecord || userRecord)?.activities?.find(activity =>
     activity.screen === true && Array.isArray(activity.defaultRoles) && activity.defaultRoles.includes("desktop")
   );
   const isUserProvider = !systemRecord && userRecord &&
@@ -798,38 +946,32 @@ async function activateDesktop(appId) {
   mount.dataset.desktopApp = appId;
   mount.style.visibility = "hidden";
   desktopSurface?.append(mount);
-  let loadedPackage = null;
   let session = null;
   let dispose = null;
   let ordinaryRecord = null;
   try {
     if (isSystemProvider) {
-      loadedPackage = await loadSystemPackage(appId, "code/priv-app/" + appId + "/entry.js");
-      session = systemAppProcesses.get(systemRecord);
-      const mountProvider = loadedPackage.module[systemRecord.system.uiExport];
-      if (typeof mountProvider !== "function") throw new Error("Desktop provider export is missing: " + appId + "#" + systemRecord.system.uiExport);
-      dispose = await mountProvider(mount, { desktop: desktopApi });
+      session = await registerSystemActivityPackage(systemRecord);
     } else {
       ordinaryRecord = userRecord;
       session = await registerInstalledApp(ordinaryRecord);
       if (!session) throw Object.assign(new Error("Пакет обновляется; повторите выбор рабочего стола"), { code: "ESTALE" });
-      const activity = ordinaryRecord.activities.find(item =>
-        item.screen === true && Array.isArray(item.defaultRoles) && item.defaultRoles.includes("desktop")
-      );
-      if (!activity) throw Object.assign(new Error("Desktop role has no designated screen activity"), { code: "EINVAL" });
-      const screen = await activityManager.mountScreen(ordinaryRecord.id, activity.id, mount, { uid: session.uid });
-      dispose = () => screen.dispose();
     }
+    const screen = await activityManager.mountScreen(appId, desktopActivity.id, mount, {
+      uid: isSystemProvider ? "system" : session.uid
+    });
+    dispose = () => screen.dispose();
 
     if (sequence !== desktopSwitchSequence) throw Object.assign(new Error("Desktop selection was superseded"), { code: "ESTALE" });
     const previous = activeDesktop;
-    activeDesktop = { id: appId, session, mount, dispose, loadedPackage, ordinaryRecord };
+    activeDesktop = { id: appId, session, mount, dispose, ordinaryRecord };
     mount.style.visibility = "visible";
     if (previous) {
       try { await previous.dispose?.(); } catch (error) { console.warn("Previous desktop cleanup failed", error); }
       previous.mount.remove();
-      try { await previous.loadedPackage?.release?.(); } catch (error) { console.warn("Previous desktop package release failed", error); }
       if (!previous.ordinaryRecord) {
+        activityManager.unregisterPackage(previous.id);
+        systemActivityRegistrations.delete(previous.id);
         try { systemAppProcesses.terminate(previous.id, "desktop_provider_replaced"); }
         catch (error) { console.warn("Previous desktop process cleanup failed", error); }
       } else {
@@ -841,8 +983,9 @@ async function activateDesktop(appId) {
   } catch (error) {
     try { await dispose?.(); } catch {}
     mount.remove();
-    try { await loadedPackage?.release?.(); } catch {}
     if (isSystemProvider && (!activeDesktop || activeDesktop.id !== appId)) {
+      activityManager.unregisterPackage(appId);
+      systemActivityRegistrations.delete(appId);
       try { systemAppProcesses.terminate(appId, "desktop_provider_mount_failed"); } catch {}
     }
     throw error;
@@ -928,8 +1071,11 @@ async function openDefaultDesktopChooser({ message = "", force = false } = {}) {
   const installer = makeDesktopChooserButton("Открыть установщик");
   installer.addEventListener("click", async () => {
     dialog.close("installer"); dialog.remove(); desktopChooser = null;
-    try { await desktopApi.launch("com.system.installer"); }
-    catch (error) { showLaunchError(null, error); }
+    try {
+      const callerSession = activeDesktop?.session || serviceSessions.get("com.system.defaults");
+      if (!callerSession) throw Object.assign(new Error("Служба запуска приложений сейчас недоступна"), { code: "EHOSTDOWN" });
+      await createDesktopApi(callerSession).launch("com.system.installer");
+    } catch (error) { showLaunchError(null, error); }
   });
   actions.append(apply, installer); card.append(actions); dialog.append(card);
   desktopSurface?.append(dialog); desktopChooser = dialog;

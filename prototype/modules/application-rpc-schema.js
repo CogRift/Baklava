@@ -88,7 +88,17 @@ const schemas = {
       memoryBytes: optional(int(1024 * 1024, 512 * 1024 * 1024)),
       renderMemoryBytes: optional(int(256 * 1024, 128 * 1024 * 1024)),
       cpuBudgetMsPerSecond: optional(int(5, 950)),
-      maxChildProcesses: optional(int(0, 64)),
+      maxDepth: optional(int(1, 8))
+    }, [], false))
+  }, ["name", "entryUrl"], false)],
+  "process.startIndependent": [obj({
+    name: str(96, 1),
+    entryUrl: str(2048, 1),
+    args: optional(cloneable),
+    resourceLimits: optional(obj({
+      memoryBytes: optional(int(1024 * 1024, 512 * 1024 * 1024)),
+      renderMemoryBytes: optional(int(256 * 1024, 128 * 1024 * 1024)),
+      cpuBudgetMsPerSecond: optional(int(5, 950)),
       maxDepth: optional(int(1, 8))
     }, [], false))
   }, ["name", "entryUrl"], false)],
@@ -237,7 +247,7 @@ export const APPLICATION_RPC_SCHEMAS = Object.freeze(
 export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
   "process.status", "process.reserveMemory", "process.releaseMemory",
   "process.storeRenderObject", "process.readRenderObject", "process.releaseRenderObject",
-  "process.spawn", "process.signal", "process.exit",
+  "process.spawn", "process.startIndependent", "process.signal", "process.exit",
   "process.heapAllocate", "process.heapWrite", "process.heapRead",
   "process.heapStoreObject", "process.heapLoadObject", "process.heapRelease",
   "vdom.publish", "vdom.read",

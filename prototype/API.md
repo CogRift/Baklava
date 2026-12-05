@@ -42,6 +42,7 @@ The installed .bap runtime exposes the following host-controlled API inside the 
 | surface.dispose() | Remove the embedded surface, terminate its child process and release observers/parent ownership. | await surface.dispose() |
 
 An activity may be declared in `manifest.activities` with `id`, `entry`, `exported`, `screen`, activity-level `defaultRoles`, `embeddable`, `embeddableTo`, `actions`, `mimeTypes`, `launchMode` and `inputSchema`. A package may declare up to 64 activities and may have many `screen: true` activities. The implicit main activity uses `manifest.entry` when no explicit `main` descriptor exists. `inputSchema` supports bounded primitive object properties only; additional properties are rejected. Cross-app launch requires `exported: true`.
+The trusted desktop launcher dispatches an ordinary installed-app icon click through `ActivityManager.startActivity({appId, activityId: "main"})`; it does not call Window Manager directly. The desktop provider's live Kernel process session is captured by the Host API at mount time, never accepted from application input. When `manifest.activities` omits `main`, the validator synthesizes it from `manifest.entry` with `launchMode: "singleTask"`; a repeated launcher click therefore focuses the existing main Activity window. Activity Manager still validates caller/target liveness, cross-app `exported` policy and typed intent data. Trusted base-image system UI uses its separately supervised system-UI lifecycle.
 
 Applications declare the array of roles they can provide in `manifest.defaultRoles`. Each role must be assigned to exactly one screen activity through that activity's `defaultRoles` array. For example, an app can set `manifest.defaultRoles: ["desktop"]` and declare a `home` activity with `screen: true, defaultRoles: ["desktop"]`, plus any number of other screen activities for its panels and subviews. The host mounts only the designated `home` activity as the desktop; it does not treat every screen activity as a separate desktop candidate.
 
@@ -395,7 +396,6 @@ const child = await core.process.spawn({
     memoryBytes: 32 * 1024 * 1024,
     renderMemoryBytes: 4 * 1024 * 1024,
     cpuBudgetMsPerSecond: 100,
-    maxChildProcesses: 2,
     maxDepth: 4
   }
 });
@@ -448,7 +448,19 @@ The Worker runtime also owns `WorkerGlobalScope.close()`. A direct application c
 
 ### Trusted operating-system process start
 
-The desktop supervisor launches application roots, system-service roots, authorization sessions and window child processes through the Kernel-owned `systemServices.processStart(descriptor)` entry point. This is a trusted supervisor API and is not exposed to ordinary applications. Applications create their own descendants with `core.process.spawn(descriptor)`.
+The desktop supervisor launches application roots, system-service roots, authorization sessions and window child processes through the Kernel-owned `systemServices.processStart(descriptor)` entry point. This is a trusted supervisor API and is not exposed to ordinary applications. Applications create ordinary descendants with `core.process.spawn(descriptor)`. These processes are owned by the caller and terminate recursively when an ancestor closes; there is no per-parent child-count quota (the Kernel still enforces a global 4096-PID ceiling and maximum nesting depth).
+
+For work that must outlive the calling Activity/window, use the separate `core.process.startIndependent(descriptor)` API. It starts an app-owned independent process with no parent PID, so closing the caller or its app container does not terminate it. The first independent process per app/user is allowed; a subsequent launch waits for the user to grant `process.detached.multiple` in the system Permission Center. Active and in-flight launches both count while that decision is pending. The grant applies to future independent starts by that app/user. Kernel anti-fork-bomb safeguards remain in force even after the grant: at most 8 active or pending independent processes per app/user, an independent-launch chain depth of 8, and at most 8 independent start attempts per minute. These limits do not apply to ordinary child processes or Activity launches. Independent processes are still terminated when their package is uninstalled or replaced, and may be controlled by another live process belonging to the same app/user.
+
+```js
+const worker = await core.process.startIndependent({
+  name: "background-indexer",
+  entryUrl: new URL("./background.js", import.meta.url).href,
+  args: { mode: "incremental" }
+});
+// Later, any live process of this same app/user can stop it:
+await core.process.signal(worker.processId, "SIGTERM");
+```
 
 `processStart` applies the same argument cloning and process identity checks as `createSession`: a child must inherit app ID, UID and isolation mode from its parent; a non-Kernel caller cannot create a `kernel` PID. The Kernel PID is created only by Kernel bootstrap. The supervisor uses the returned session to bind the child runtime and its `process.args`.
 

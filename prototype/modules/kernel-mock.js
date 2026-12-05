@@ -18,6 +18,12 @@ const PERMISSION_REQUEST_TTL_MS = 5 * 60 * 1000;
 const PERMISSION_REQUEST_RETENTION_MS = 10 * 60 * 1000;
 const MAX_PENDING_PERMISSION_REQUESTS_PER_APP = 8;
 const MAX_PENDING_PERMISSION_REQUESTS_GLOBAL = 256;
+// Independent roots outlive their launchers, so they need their own anti-fork-bomb
+// policy. These limits never apply to ordinary descendants or Activity children.
+const MAX_INDEPENDENT_PROCESSES_PER_PRINCIPAL = 8;
+const MAX_INDEPENDENT_LAUNCH_DEPTH = 8;
+const MAX_INDEPENDENT_STARTS_PER_MINUTE = 8;
+const INDEPENDENT_START_WINDOW_MS = 60 * 1000;
 const TRUSTED_BAP_PUBLISHERS = new Map([
   ["baklava-dev-local", "MCowBQYDK2VwAyEA1Uepmnkm9SK4TC4Dwjevf80/B/JxJyuE6AJAwb2cYeo="]
 ]);
@@ -308,6 +314,9 @@ export class MockKernel {
   #processPorts = new Map();
   #processExecutionWatchdogs = new Map();
   #processExecutors = new Map();
+  #independentProcesses = new Map();
+  #independentProcessReservations = new Map();
+  #independentProcessStarts = new Map();
   #terminatingProcesses = new Set();
   #processWorkerCtor;
   #processMessageChannelCtor;
@@ -1488,7 +1497,7 @@ export class MockKernel {
           !permissionAllowedForApp(app, record.capability) ||
           row.key !== this.#grantStorageKey(record.uid, appId, record.capability) ||
           !Number.isFinite(record.grantedAt) ||
-          (record.capability !== "process.memory.grow" && !app.requested.includes(record.capability)) ||
+          (!["process.memory.grow", "process.detached.multiple"].includes(record.capability) && !app.requested.includes(record.capability)) ||
           await this.#verifyGrantSeal(record) !== true) {
         throw new KernelError("E_INTEGRITY", "Persisted app permission grant failed identity, package or HMAC validation");
       }
@@ -1518,7 +1527,7 @@ export class MockKernel {
           throw new KernelError("E_INTEGRITY", "Persisted permission grant failed identity or HMAC validation");
         }
         const app = this.#installedApps.get(record.appId);
-        if (!app || (record.capability !== "process.memory.grow" &&
+        if (!app || (!["process.memory.grow", "process.detached.multiple"].includes(record.capability) &&
             !app.requested.includes(record.capability))) {
           throw new KernelError("EACCES", "Persisted grant refers to an absent app or unrequested capability");
         }
@@ -2261,12 +2270,14 @@ export class MockKernel {
       .filter(record => record.processId === session.processId ||
         this.#processManager.isDescendant(record.processId, session.processId))
       .sort((a, b) => b.depth - a.depth);
-    const parentPid = this.#processManager.status(session.processId).parentProcessId;
+    const detachedOwnerPid = this.#independentProcesses.get(session.processId)?.ownerProcessId || null;
+    const parentPid = this.#processManager.status(session.processId).parentProcessId || detachedOwnerPid;
     for (const record of tree) this.#terminatingProcesses.add(record.processId);
     if (error) {
       try { this.#processManager.recordFault(session.processId, error); } catch {}
     }
     for (const record of tree) {
+      this.#independentProcesses.delete(record.processId);
       const current = this.#sessionsByProcess.get(record.processId);
       const worker = this.#processWorkers.get(record.processId);
       const port = this.#processPorts.get(record.processId);
@@ -2323,8 +2334,10 @@ export class MockKernel {
       throw new KernelError("EINVAL", "A child process ID is required");
     }
     const status = this.#processManager.status(processId);
-    if (status.parentProcessId !== caller.processId) {
-      throw new KernelError("EACCES", "A process may send messages only to its direct child Workers");
+    const independent = this.#independentProcesses.get(processId);
+    const ownsIndependent = independent && independent.appId === caller.appId && independent.uid === caller.uid;
+    if (status.parentProcessId !== caller.processId && !ownsIndependent) {
+      throw new KernelError("EACCES", "A process may message only its direct children or its app's independent processes");
     }
     const target = this.#sessionsByProcess.get(processId);
     const port = this.#processPorts.get(processId);
@@ -2349,9 +2362,12 @@ export class MockKernel {
     this.#assertSession(caller);
     const allowed = new Set(["SIGTERM", "SIGKILL", "SIGINT", "SIGHUP", "SIGUSR1", "SIGUSR2"]);
     if (!allowed.has(signal)) throw new KernelError("EINVAL", "Unsupported process signal");
+    const independent = typeof processId === "string"
+      ? this.#independentProcesses.get(processId) : null;
+    const ownsIndependent = independent && independent.appId === caller.appId && independent.uid === caller.uid;
     if (typeof processId !== "string" || processId === this.#kernelProcessId ||
-        !this.#processManager.isDescendant(processId, caller.processId)) {
-      throw new KernelError("EACCES", "A process may signal only its own descendants");
+        (!this.#processManager.isDescendant(processId, caller.processId) && !ownsIndependent)) {
+      throw new KernelError("EACCES", "A process may signal only its descendants or its app's independent processes");
     }
     const target = this.#sessionsByProcess.get(processId);
     if (!target) throw new KernelError("ESRCH", "Target process is not active");
@@ -2467,7 +2483,9 @@ export class MockKernel {
       return;
     }
     if (message.type === "MESSAGE") {
-      const parentPid = this.#processManager.status(session.processId).parentProcessId;
+      const independent = this.#independentProcesses.get(session.processId);
+      const parentPid = this.#processManager.status(session.processId).parentProcessId ||
+        independent?.ownerProcessId || null;
       try {
         const parentSession = this.#sessionsByProcess.get(parentPid);
         const detail = { processId: session.processId, value: message.value };
@@ -2511,6 +2529,9 @@ export class MockKernel {
             case "process.spawn":
               value = this.#spawnProcess(session, args[0] || {});
               break;
+            case "process.startIndependent":
+              value = await this.#spawnIndependentProcess(session, args[0] || {});
+              break;
             case "process.signal":
               value = this.#sendProcessSignal(session, args[0], args[1]);
               break;
@@ -2536,8 +2557,7 @@ export class MockKernel {
     }
   }
 
-  #spawnProcess(parentSession, descriptor) {
-    this.#assertSession(parentSession);
+  #normalizeProcessDescriptor(descriptor) {
     if (!this.#processWorkerCtor || !this.#processMessageChannelCtor) {
       throw new KernelError("ENOSYS", "Dedicated Worker and private MessageChannel process runtimes are required");
     }
@@ -2556,22 +2576,28 @@ export class MockKernel {
         (globalThis.location?.origin && entry.origin !== globalThis.location.origin)) {
       throw new KernelError("EACCES", "Process entry must be same-origin code or an application Blob module");
     }
-    const processArgs = cloneProcessArguments(descriptor.args ?? null);
+    return { name, entry, args: cloneProcessArguments(descriptor.args ?? null) };
+  }
+
+  #spawnProcess(parentSession, descriptor, { independent = false } = {}) {
+    this.#assertSession(parentSession);
+    const normalized = this.#normalizeProcessDescriptor(descriptor);
+    const { name, entry, args: processArgs } = normalized;
     const child = this.createSession({
       appId: parentSession.appId,
       uid: parentSession.uid,
       sandboxMode: parentSession.sandboxMode,
-      parentSession,
+      ...(independent ? {} : { parentSession }),
       processName: name,
-      processKind: "worker",
-      processRole: "application-worker",
+      processKind: independent ? "independent-worker" : "worker",
+      processRole: independent ? "independent-app-process" : "application-worker",
       resourceLimits: descriptor.resourceLimits || null,
       args: processArgs
     });
     let worker;
     let channel;
     try {
-      const runtimeUrl = new URL("./process-worker-runtime.js?v=0.1.8", import.meta.url);
+      const runtimeUrl = new URL("./process-worker-runtime.js?v=0.2.0", import.meta.url);
       worker = new this.#processWorkerCtor(runtimeUrl, {
         type: "module",
         name: parentSession.appId + ":" + name
@@ -2635,11 +2661,133 @@ export class MockKernel {
     return Object.freeze({
       processId: child.processId,
       appId: child.appId,
-      parentProcessId: parentSession.processId,
+      parentProcessId: independent ? null : parentSession.processId,
       name,
-      kind: "worker",
+      kind: independent ? "independent-worker" : "worker",
+      independent,
       state: "starting"
     });
+  }
+
+  #findIndependentLineage(processId) {
+    let currentId = processId;
+    // Ordinary children inherit the detached-process lineage of their nearest
+    // independent ancestor, without being moved out of their real PID parent tree.
+    for (let depth = 0; currentId && depth <= MAX_INDEPENDENT_LAUNCH_DEPTH; depth += 1) {
+      const independent = this.#independentProcesses.get(currentId);
+      if (independent) return independent;
+      let status;
+      try { status = this.#processManager.status(currentId); }
+      catch { return null; }
+      currentId = status.parentProcessId || null;
+    }
+    return null;
+  }
+
+  #reserveIndependentStart(principal, now) {
+    const starts = (this.#independentProcessStarts.get(principal) || [])
+      .filter(timestamp => Number.isFinite(timestamp) && now >= timestamp &&
+        now - timestamp < INDEPENDENT_START_WINDOW_MS);
+    if (starts.length >= MAX_INDEPENDENT_STARTS_PER_MINUTE) {
+      throw new KernelError("EAGAIN", "Independent process start rate limit exceeded (8 per minute)");
+    }
+    starts.push(now);
+    this.#independentProcessStarts.set(principal, starts);
+  }
+
+  async #spawnIndependentProcess(callerSession, descriptor) {
+    this.#assertSession(callerSession);
+    // Validate before opening a permission prompt. Independent processes are
+    // separate roots, not descendants of the UI/application process that called us.
+    this.#normalizeProcessDescriptor(descriptor);
+    const principal = principalKey(callerSession);
+    const activeCount = [...this.#independentProcesses.values()]
+      .filter(record => record.principal === principal).length;
+    const pendingCount = [...this.#independentProcessReservations.values()]
+      .filter(record => record.principal === principal).length;
+    const parentLineage = this.#findIndependentLineage(callerSession.processId);
+    const launchDepth = (parentLineage?.depth || 0) + 1;
+    if (launchDepth > MAX_INDEPENDENT_LAUNCH_DEPTH) {
+      this.#auditEvent("process.independent.reject", callerSession, {
+        reason: "ELOOP", launchDepth,
+        maxLaunchDepth: MAX_INDEPENDENT_LAUNCH_DEPTH,
+        lineageId: parentLineage?.lineageId || null
+      });
+      throw new KernelError("ELOOP", "Independent process launch chain reached its depth limit (8)");
+    }
+    if (activeCount + pendingCount >= MAX_INDEPENDENT_PROCESSES_PER_PRINCIPAL) {
+      this.#auditEvent("process.independent.reject", callerSession, {
+        reason: "EAGAIN", activeCount, pendingCount,
+        maxIndependentProcesses: MAX_INDEPENDENT_PROCESSES_PER_PRINCIPAL
+      });
+      throw new KernelError("EAGAIN", "Application reached its limit of 8 active or pending independent processes");
+    }
+
+    const reservationId = "independent-start-" + this.#randomId();
+    // This reservation is inserted synchronously before any prompt/wait. Concurrent
+    // callers therefore see it and cannot all claim the first free slot.
+    this.#independentProcessReservations.set(reservationId, {
+      principal,
+      appId: callerSession.appId,
+      uid: callerSession.uid,
+      ownerProcessId: callerSession.processId,
+      lineageId: parentLineage?.lineageId || null,
+      launchDepth
+    });
+    const launchStartedAt = this.#permissionClock();
+
+    try {
+      this.#reserveIndependentStart(principal, launchStartedAt);
+      if (activeCount + pendingCount >= 1 &&
+          !this.hasGrant(callerSession, "process.detached.multiple")) {
+        const request = this.requestGrant(callerSession, "process.detached.multiple");
+        if (request.status !== "granted") {
+          const deadline = Date.now() + PERMISSION_REQUEST_TTL_MS;
+          let status = "pending";
+          while (status === "pending" && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 120));
+            status = this.permissionRequestStatus(callerSession, request.requestId);
+          }
+          if (status !== "granted" || !this.hasGrant(callerSession, "process.detached.multiple")) {
+            throw new KernelError(status === "expired" || status === "pending" ? "ETIMEDOUT" : "EACCES",
+              status === "expired" || status === "pending"
+                ? "Independent process permission request expired"
+                : "Additional independent process launch was denied");
+          }
+        }
+      }
+
+      this.#assertSession(callerSession);
+      const result = this.#spawnProcess(callerSession, descriptor, { independent: true });
+      this.#independentProcesses.set(result.processId, {
+        principal,
+        appId: callerSession.appId,
+        uid: callerSession.uid,
+        ownerProcessId: callerSession.processId,
+        parentIndependentProcessId: parentLineage?.processId || null,
+        lineageId: parentLineage?.lineageId || result.processId,
+        depth: launchDepth,
+        startedAt: launchStartedAt
+      });
+      this.#auditEvent("process.independent.start", callerSession, {
+        processId: result.processId,
+        activeForPrincipal: activeCount + 1,
+        ownerProcessId: callerSession.processId,
+        lineageId: parentLineage?.lineageId || result.processId,
+        launchDepth,
+        maxLaunchDepth: MAX_INDEPENDENT_LAUNCH_DEPTH
+      });
+      return result;
+    } catch (error) {
+      this.#auditEvent("process.independent.reject", callerSession, {
+        reason: String(error?.code || "EIO"),
+        activeForPrincipal: activeCount,
+        pendingForPrincipal: pendingCount
+      });
+      throw error;
+    } finally {
+      this.#independentProcessReservations.delete(reservationId);
+    }
   }
 
   #assertSession(session) {
@@ -3474,7 +3622,9 @@ export class MockKernel {
       this.#auditEvent("permission.reject", session, { capability, reason: "unknown_or_unsupported" });
       throw new KernelError("EACCES", "Unknown or unsupported capability");
     }
-    if (app && (!Array.isArray(app.requested) || !app.requested.includes(capability) ||
+    const dynamicProcessPermission = capability === "process.detached.multiple";
+    if (app && (!Array.isArray(app.requested) ||
+        (!app.requested.includes(capability) && !dynamicProcessPermission) ||
         !permissionAllowedForApp(app, capability))) {
       this.#auditEvent("permission.reject", session, {
         capability, reason: "capability_not_declared_by_installed_app"
@@ -3724,7 +3874,8 @@ export class MockKernel {
       if (hasManagedApp && !app) {
         throw new KernelError("ENOENT", "Application was uninstalled before permission decision");
       }
-      if (approved && app && (!app.requested.includes(item.capability) ||
+      const dynamicProcessPermission = item.capability === "process.detached.multiple";
+      if (approved && app && ((!app.requested.includes(item.capability) && !dynamicProcessPermission) ||
           !permissionAllowedForSession(item.session, app, item.capability) &&
             !APP_PERMISSION_IDS.includes(item.capability))) {
         item.status = "denied";
@@ -4166,6 +4317,11 @@ export class MockKernel {
         this.#assertSession(session);
         return this.#spawnProcess(session, descriptor);
       }
+      case "processStartIndependent": {
+        const [session, descriptor] = args;
+        this.#assertSession(session);
+        return this.#spawnIndependentProcess(session, descriptor);
+      }
       case "processSignal": {
         const [session, processId, signal] = args;
         this.#assertSession(session);
@@ -4413,12 +4569,14 @@ export class MockKernel {
     const trustedUiDefault = app?.trustedRole === "ui" &&
       (DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) ||
         ["system.window-manager", "system.ui-design"].includes(capability));
+    const trustedSettingsDefaults = app?.id === "com.system.settings" &&
+      capability === "system.default-apps";
     const trustedInstallerBootstrap = app?.id === "com.system.installer" &&
       capability === "system.app-manager";
     const trustedSignedSystemPackage = app?.systemPackage === true &&
       app?.system?.bootstrapCapabilities?.includes(capability) === true;
     if (session.uid !== "system" || !app || app.baseImage !== true ||
-        !(trustedSignedSystemPackage || trustedCoreRole || trustedUiDefault || trustedInstallerBootstrap) ||
+        !(trustedSignedSystemPackage || trustedCoreRole || trustedUiDefault || trustedSettingsDefaults || trustedInstallerBootstrap) ||
         !app.requested.includes(capability) ||
         !Array.isArray(app.bootstrapCapabilities) || !app.bootstrapCapabilities.includes(capability)) {
       this.#auditEvent("permission.bootstrap_reject", session, { capability, reason: "not_declared_critical" });
@@ -4788,7 +4946,8 @@ export class MockKernel {
 
         const grantRows = await this.#durableStore.list("security/grants/");
         const revokedGrants = grantRows.filter(row =>
-          row.value?.appId === appId && !validation.requested.includes(row.value.capability)
+          row.value?.appId === appId && !validation.requested.includes(row.value.capability) &&
+          row.value.capability !== "process.detached.multiple"
         );
         const userRows = migration ? await this.#durableStore.list("fs/users/") : [];
         const userIds = migration
@@ -4932,7 +5091,8 @@ export class MockKernel {
               }
             }
             for (const [key, active] of [...this.#grants.entries()]) {
-              if (active.appId === appId && !validation.requested.includes(active.capability)) {
+              if (active.appId === appId && !validation.requested.includes(active.capability) &&
+                  active.capability !== "process.detached.multiple") {
                 this.#grants.delete(key);
               }
             }
@@ -5414,7 +5574,8 @@ export class MockKernel {
     return this.#withDurableLease("apps/locks/" + appId, async lease => {
       const app = await this.#refreshInstalledAppForPermissionDecision(appId);
       if (!app) throw new KernelError("ENOENT", "Application is not installed");
-      if (!app.requested.includes(capability) || !permissionAllowedForApp(app, capability)) {
+      if ((!app.requested.includes(capability) && capability !== "process.detached.multiple") ||
+          !permissionAllowedForApp(app, capability)) {
         throw new KernelError("EACCES", "Application did not request or is not eligible for this permission");
       }
       const prefix = uid + ":" + appId + ":" + capability + ":";
@@ -5643,6 +5804,7 @@ export function createKernelHarness(options = {}) {
     processStatus: session => kernel._system(SYSTEM_AUTHORITY, "processStatus", session),
     processList: (session, page) => kernel._system(SYSTEM_AUTHORITY, "processList", session, page),
     processSpawn: (session, descriptor) => kernel._system(SYSTEM_AUTHORITY, "processSpawn", session, descriptor),
+    processStartIndependent: (session, descriptor) => kernel._system(SYSTEM_AUTHORITY, "processStartIndependent", session, descriptor),
     processSignal: (session, processId, signal) => kernel._system(SYSTEM_AUTHORITY, "processSignal", session, processId, signal),
     processSend: (session, processId, value) => kernel._system(SYSTEM_AUTHORITY, "processSend", session, processId, value),
     processExit: (session, code) => kernel._system(SYSTEM_AUTHORITY, "processExit", session, code),

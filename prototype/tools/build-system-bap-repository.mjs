@@ -119,6 +119,7 @@ for (const manifest of PRIV_APP_MANIFESTS) {
     " } from \"./priv-app/" + id + "/" + spec.service + "\";");
   if (spec.ui) exports.push("export { " + spec.uiExport +
     " } from \"./priv-app/" + id + "/" + spec.ui + "\";");
+  if (spec.ui) exports.push("export { " + spec.uiExport + " as mount } from \"./priv-app/" + id + "/" + spec.ui + "\";");
   entries.set("code/main.js", new TextEncoder().encode(exports.join("\n") + "\n"));
   if (spec.worker) {
     entries.set("code/worker.js", new TextEncoder().encode(
@@ -147,11 +148,13 @@ for (const manifest of PRIV_APP_MANIFESTS) {
     desktop: manifest.desktop === true,
     description: "Publisher-signed Baklava system application package",
     system,
-    ...(spec.desktopProvider ? {
-      defaultRoles: ["desktop"],
+    ...(spec.ui ? {
+      ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
       activities: [{
         id: "main", entry: "code/main.js", exported: true,
-        screen: true, defaultRoles: ["desktop"], launchMode: "singleTask"
+        screen: spec.desktopProvider === true,
+        ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
+        launchMode: "singleTask"
       }]
     } : {})
   };

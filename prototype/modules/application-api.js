@@ -112,7 +112,7 @@ export function createApplicationApi(core, {
     process: pickMethods(core.process, [
       "status", "reserveMemory", "releaseMemory",
       "storeRenderObject", "readRenderObject", "releaseRenderObject",
-      "spawn", "signal", "exit",
+      "spawn", "startIndependent", "signal", "exit",
       "heapAllocate", "heapWrite", "heapRead", "heapStoreObject",
       "heapLoadObject", "heapRelease"
     ]),

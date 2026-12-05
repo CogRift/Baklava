@@ -72,6 +72,7 @@ export class ActivityManager {
   #mountSandboxedApplication;
   #createApplicationApi;
   #createApplicationApiShape;
+  #resolvePackage = null;
   #packages = new Map();
   #surfaces = new Map();
   #screenMounts = new Map();
@@ -83,7 +84,7 @@ export class ActivityManager {
 
   constructor({
     core, windows, systemServices, mountSandboxedApplication,
-    createApplicationApi, createApplicationApiShape, now = () => Date.now()
+    createApplicationApi, createApplicationApiShape, resolvePackage = null, now = () => Date.now()
   }) {
     if (!core || !windows || !systemServices || typeof mountSandboxedApplication !== "function" ||
         typeof createApplicationApi !== "function" || typeof createApplicationApiShape !== "function") {
@@ -95,15 +96,27 @@ export class ActivityManager {
     this.#mountSandboxedApplication = mountSandboxedApplication;
     this.#createApplicationApi = createApplicationApi;
     this.#createApplicationApiShape = createApplicationApiShape;
+    this.#resolvePackage = typeof resolvePackage === "function" ? resolvePackage : null;
     this.#now = now;
+  }
+
+  setPackageResolver(resolvePackage) {
+    if (resolvePackage !== null && typeof resolvePackage !== "function") {
+      throw new TypeError("Activity package resolver must be a function or null");
+    }
+    this.#resolvePackage = resolvePackage;
   }
 
   registerPackage({
     record, session, modules = null, styles = "", loadModules = null,
+    loadActivity = null, mountActivity = null, mountScreen = null,
     getLocalization, windowProcessOptions, onLastWindowClosed = null
   }) {
+    const trustedMount = typeof mountActivity === "function" || typeof mountScreen === "function";
     if (!record?.id || !session || !Array.isArray(record.activities) ||
-        (!modules && typeof loadModules !== "function") ||
+        (!modules && typeof loadModules !== "function" &&
+          !(trustedMount && typeof loadActivity === "function")) ||
+        (trustedMount && typeof loadActivity !== "function") ||
         typeof getLocalization !== "function" || typeof windowProcessOptions !== "function") {
       throw new TypeError("Activity package registration is incomplete");
     }
@@ -114,7 +127,8 @@ export class ActivityManager {
     });
     const apiShape = this.#createApplicationApiShape(api);
     const runtime = {
-      record, session, modules, styles, loadModules,
+      record, session, modules, styles, loadModules, loadActivity,
+      mountActivity, mountScreen,
       moduleLoads: new Map(), api, apiShape, getLocalization, onLastWindowClosed,
       localeTargets: new Set(), windowIds: new Map()
     };
@@ -128,6 +142,34 @@ export class ActivityManager {
         name: activity.id === "main" ? record.name : record.name + " · " + activity.id,
         version: record.version
       }, async (root, context) => {
+        if (runtime.mountActivity) {
+          const lease = await runtime.loadActivity(activity.entry);
+          let dispose = null;
+          try {
+            if (this.#packages.get(record.id) !== runtime) {
+              throw appError("ESTALE", "Application package changed during activity loading");
+            }
+            const mounted = await runtime.mountActivity({
+              root, activity, args: context.args || null, context,
+              core: this.#core, session: context.session || session,
+              windowId: context.windowId, module: lease.module,
+              getModuleUrl: lease.getModuleUrl?.bind(lease),
+              registerProcessRuntime: context.registerProcessRuntime,
+              accountExecution: context.accountExecution,
+              windowManager: context.windowManager
+            });
+            dispose = typeof mounted === "function" ? mounted :
+              typeof mounted?.dispose === "function" ? () => mounted.dispose() : null;
+          } catch (error) {
+            try { await lease.release?.(); } catch {}
+            throw error;
+          }
+          return async () => {
+            try { await dispose?.(); }
+            finally { await lease.release?.(); }
+          };
+        }
+
         const localization = await runtime.getLocalization(this.#currentLocale);
         let bundle = runtime.modules ? { modules: runtime.modules, styles: runtime.styles } : null;
         if (!bundle) {
@@ -167,7 +209,8 @@ export class ActivityManager {
   }
 
   hasMountedScreen(appId) {
-    return [...this.#screenMounts.values()].some(item => item.appId === appId && !item.closing);
+    return [...this.#screenMounts.values()].some(item => item.appId === appId && !item.closing) ||
+      [...this.#surfaces.values()].some(item => item.targetAppId === appId && !item.closing);
   }
 
   unregisterPackage(appId) {
@@ -210,7 +253,7 @@ export class ActivityManager {
   async startActivity(callerSession, rawIntent) {
     this.#assertActive(callerSession);
     const intent = normalizeIntent(rawIntent);
-    const { runtime, activity } = this.#resolve(callerSession, intent);
+    const { runtime, activity } = await this.#resolve(callerSession, intent);
     this.#assertActive(runtime.session);
     const crossApp = callerSession.appId !== runtime.record.id;
     if (crossApp && !activity.exported) throw appError("EACCES", "Activity is not exported");
@@ -220,13 +263,19 @@ export class ActivityManager {
       intent: { action: intent.action, mimeType: intent.mimeType, data },
       origin: { appId: callerSession.appId, uid: callerSession.uid }
     };
+    const createWindowOptions = () => ({
+      ...runtime.windowProcessOptions(runtime.session, args),
+      onRestart: createWindowOptions,
+      onLastWindowClosed: () => {
+        const activityWindowIds = new Set(runtime.windowIds.values());
+        const hasOtherActivityWindows = this.#windows.list().some(item => activityWindowIds.has(item.appId));
+        if (!hasOtherActivityWindows) return runtime.onLastWindowClosed?.();
+      },
+      singleton: activity.launchMode === "singleTask"
+    });
     const windowId = this.#windows.launch(
       runtime.windowIds.get(activity.id),
-      {
-        ...runtime.windowProcessOptions(runtime.session, args),
-        onLastWindowClosed: () => runtime.onLastWindowClosed?.(),
-        singleton: activity.launchMode === "singleTask"
-      }
+      createWindowOptions()
     );
     return { windowId, appId: runtime.record.id, activityId: activity.id };
   }
@@ -253,7 +302,7 @@ export class ActivityManager {
     if (typeof slotId !== "string" || !/^[a-zA-Z0-9._-]{1,80}$/.test(slotId)) {
       throw appError("EINVAL", "Invalid embedded screen slot ID");
     }
-    const { runtime, activity } = this.#resolve(callerSession, intent);
+    const { runtime, activity } = await this.#resolve(callerSession, intent);
     this.#assertActive(runtime.session);
     const crossApp = callerSession.appId !== runtime.record.id;
     if ((crossApp && !activity.exported) || !activity.embeddable ||
@@ -402,52 +451,83 @@ export class ActivityManager {
       root,
       childSession,
       disposeMount: null,
+      releaseModule: null,
       childCleanups: new Set(),
       closing: false
     };
     this.#screenMounts.set(mountId, mountRecord);
 
     try {
-      let bundle = runtime.modules ? { modules: runtime.modules, styles: runtime.styles } : null;
-      if (!bundle) {
-        let pending = runtime.moduleLoads.get(activity.entry);
-        if (!pending) {
-          pending = runtime.loadModules(activity.entry).finally(() =>
-            runtime.moduleLoads.delete(activity.entry)
-          );
-          runtime.moduleLoads.set(activity.entry, pending);
+      let bundle = null;
+      if (!runtime.mountScreen) {
+        bundle = runtime.modules ? { modules: runtime.modules, styles: runtime.styles } : null;
+        if (!bundle) {
+          let pending = runtime.moduleLoads.get(activity.entry);
+          if (!pending) {
+            pending = runtime.loadModules(activity.entry).finally(() =>
+              runtime.moduleLoads.delete(activity.entry)
+            );
+            runtime.moduleLoads.set(activity.entry, pending);
+          }
+          bundle = await pending;
+          if (this.#packages.get(appId) !== runtime || this.#screenMounts.get(mountId) !== mountRecord) {
+            throw appError("ESTALE", "The desktop package changed during screen activity loading");
+          }
         }
-        bundle = await pending;
+      }
+      let mounted;
+      if (runtime.mountScreen) {
+        const lease = await runtime.loadActivity(activity.entry);
+        mountRecord.releaseModule = () => lease.release?.();
         if (this.#packages.get(appId) !== runtime || this.#screenMounts.get(mountId) !== mountRecord) {
           throw appError("ESTALE", "The desktop package changed during screen activity loading");
         }
-      }
-      const localization = await runtime.getLocalization(this.#currentLocale);
-      const mounted = await this.#mountSandboxedApplication({
-        root,
-        api: runtime.api,
-        session: childSession,
-        modules: bundle.modules,
-        entry: activity.entry,
-        styles: bundle.styles ?? runtime.styles,
-        apiShape: runtime.apiShape,
-        localization,
-        windowId: mountId,
-        registerProcessRuntime: executor => this.#systemServices.processAttachRuntime(
+        const registerProcessRuntime = executor => this.#systemServices.processAttachRuntime(
           childSession,
           {
             signal: executor?.signal,
             terminate: reason => this.#closeScreenMount(mountId, reason || "kernel_terminated", true)
           }
-        ),
-        accountExecution: durationMs => this.#systemServices.processAccountExecution(childSession, durationMs)
-      });
-      mountRecord.disposeMount = mounted;
-      if (typeof mounted.setLocale === "function") {
-        runtime.localeTargets.add(mounted.setLocale);
-        const revision = this.#localeRevision;
-        const latest = await runtime.getLocalization(this.#currentLocale);
-        if (revision === this.#localeRevision) mounted.setLocale(latest);
+        );
+        mounted = await runtime.mountScreen({
+          root, activity, args: childSession.args, core: this.#core,
+          session: childSession, windowId: mountId, module: lease.module,
+          getModuleUrl: lease.getModuleUrl?.bind(lease),
+          registerProcessRuntime, accountExecution: durationMs =>
+            this.#systemServices.processAccountExecution(childSession, durationMs),
+          close: reason => this.#closeScreenMount(mountId, reason || "activity_finished"),
+          windowManager: null
+        });
+        mountRecord.disposeMount = typeof mounted === "function" ? mounted :
+          typeof mounted?.dispose === "function" ? () => mounted.dispose() : null;
+      } else {
+        const localization = await runtime.getLocalization(this.#currentLocale);
+        mounted = await this.#mountSandboxedApplication({
+          root,
+          api: runtime.api,
+          session: childSession,
+          modules: bundle.modules,
+          entry: activity.entry,
+          styles: bundle.styles ?? runtime.styles,
+          apiShape: runtime.apiShape,
+          localization,
+          windowId: mountId,
+          registerProcessRuntime: executor => this.#systemServices.processAttachRuntime(
+            childSession,
+            {
+              signal: executor?.signal,
+              terminate: reason => this.#closeScreenMount(mountId, reason || "kernel_terminated", true)
+            }
+          ),
+          accountExecution: durationMs => this.#systemServices.processAccountExecution(childSession, durationMs)
+        });
+        mountRecord.disposeMount = mounted;
+        if (typeof mounted.setLocale === "function") {
+          runtime.localeTargets.add(mounted.setLocale);
+          const revision = this.#localeRevision;
+          const latest = await runtime.getLocalization(this.#currentLocale);
+          if (revision === this.#localeRevision) mounted.setLocale(latest);
+        }
       }
       return Object.freeze({
         id: mountId,
@@ -479,6 +559,9 @@ export class ActivityManager {
     try { await mount.disposeMount?.(); }
     catch (error) { console.error("Desktop screen activity cleanup failed", mount.appId, error); }
     mount.disposeMount = null;
+    try { await mount.releaseModule?.(); }
+    catch (error) { console.error("Desktop screen module release failed", mount.appId, error); }
+    mount.releaseModule = null;
     try { this.#core.design?.releaseSession?.(mount.childSession); }
     catch (error) { console.error("Desktop screen design cleanup failed", mount.appId, error); }
     if (!fromKernel) {
@@ -522,8 +605,11 @@ export class ActivityManager {
     }
   }
 
-  #resolve(callerSession, intent) {
+  async #resolve(callerSession, intent) {
     let matches = [];
+    if (intent.appId && !this.#packages.has(intent.appId) && this.#resolvePackage) {
+      await this.#resolvePackage(intent.appId);
+    }
     if (intent.appId || intent.activityId) {
       if (!intent.appId) throw appError("EINVAL", "activityId requires an appId");
       const runtime = this.#packages.get(intent.appId);

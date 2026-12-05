@@ -79,13 +79,13 @@ test("first boot downloads signed system BAPs, installs them into /priv-app, the
     item.system.uiMode === "worker-vdom"));
 
   const settingsPackage = packages.find(item => item.id === "com.system.settings");
-  assert.equal(settingsPackage?.version, "0.1.2");
+  assert.equal(settingsPackage?.version, "0.1.4");
   for (const capability of ["system.window-manager", "system.ui-design", "ui.design", "system.localization", "system.default-apps"]) {
     assert.ok(settingsPackage.bootstrapCapabilities.includes(capability),
       "signed Settings BAP must bootstrap " + capability);
   }
   const windowsPackage = packages.find(item => item.id === "com.system.windows");
-  assert.equal(windowsPackage?.version, "0.1.1");
+  assert.equal(windowsPackage?.version, "0.1.2");
   for (const capability of ["system.window-manager", "ui.design", "system.localization"]) {
     assert.ok(windowsPackage.bootstrapCapabilities.includes(capability),
       "signed Window Manager UI BAP must bootstrap " + capability);
@@ -101,7 +101,7 @@ test("first boot downloads signed system BAPs, installs them into /priv-app, the
   assert.equal(env.kernel.hasGrant(installerSession, "system.app-manager"), true);
 
   const permissionPackage = packages.find(item => item.id === "com.system.permissions");
-  assert.equal(permissionPackage?.version, "0.2.3",
+  assert.equal(permissionPackage?.version, "0.2.4",
     "the permissions BAP revision must advance when its packaged source or locale inventory changes");
   const permissionCodeFiles = env.systemServices.listInstalledCodeFiles("com.system.permissions");
   assert.ok(permissionCodeFiles.includes("code/priv-app/com.system.permissions/locales/ru.json"),
@@ -239,7 +239,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.5");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.6");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));

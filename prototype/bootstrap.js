@@ -1,6 +1,6 @@
 import { createCore } from "./core.js?v=0.8.11";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.24";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.25";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js?v=0.2.0";
 import { ChecksumCache } from "./modules/checksum-cache.js";
@@ -120,6 +120,7 @@ export function createPrototypeEnvironment({
       finishCpuWork: (session, ticket) =>
         systemServices.processWorkFinish(session, ticket),
       spawn: (session, descriptor) => systemServices.processSpawn(session, descriptor),
+      startIndependent: (session, descriptor) => systemServices.processStartIndependent(session, descriptor),
       signal: (session, processId, signal) =>
         systemServices.processSignal(session, processId, signal),
       send: (session, processId, value) =>

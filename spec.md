@@ -616,7 +616,7 @@
 - Kernel has a dedicated process record of its own. It is not a child of an application.
 - Every application has a root/container process. Each opened window is represented by a child process with its own PID and session. A process started by an application through `core.process.spawn()` is a child Worker process under the calling PID.
 - Child processes retain the parent app ID, UID and isolation mode. They cannot select another app principal or change isolation mode.
-- The process manager enforces `maxChildProcesses`, `maxDepth`, memory and CPU-budget limits across the full ancestor chain. The process table is capped at 4096 active records.
+- The process manager enforces `maxDepth`, memory and CPU-budget limits across the full ancestor chain; ordinary child-process count is not capped per parent. The process table is capped at 4096 active records.
 - Exiting or killing a parent revokes its session and terminates the complete descendant tree. Resource allocations and Worker runtimes are released as part of termination.
 
 ### 44.2. Process startup parameters
@@ -919,3 +919,11 @@ After the signed system BAP base image has been installed and its durable bootst
 - The journal is capped at 240 rendered lines, uses text nodes only, shows timestamp/level/counter, and follows new output only while the user is near the bottom. Wide screens use a two-column layout; mobile screens stack the log under progress. Reduced-motion mode disables entry animations.
 - Optional console DOM must not prevent startup; logging failures must never abort Kernel, package, service or desktop initialization.
 - Regression coverage verifies markup, bounded text rendering, operation progress capture, responsive layout and reduced-motion behavior.
+
+### Independent process launch
+
+- `core.process.spawn()` creates a normal descendant. Descendants are recursively terminated with their owning process tree; there is no per-parent descendant-count quota. Kernel-wide PID and nesting-depth safeguards remain separate.
+- `core.process.startIndependent()` is a distinct API for a process that must survive closure of its launcher. The new PID is independent (no parent PID), but retains the same app ID, UID, package isolation profile and package ownership.
+- The first active independent process per `(appId, uid)` is allowed without a permission prompt. A later launch requires `process.detached.multiple`. Kernel reservations include active processes and simultaneous pending launches, so concurrent calls cannot race through the free slot.
+- Independent processes are terminated on app uninstall/update and can be signaled by any still-live process with the same app ID and UID. A launcher closing does not terminate the independent PID.
+

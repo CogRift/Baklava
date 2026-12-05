@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { ActivityManager } from "../modules/activity-manager.js";
 
 function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false } = {}) {
@@ -152,6 +153,44 @@ test("explicit Activity launch validates typed data and passes origin plus argum
     origin: { appId: "com.consumer", uid: "local" }
   });
   assert.equal(env.launched[0].options.singleton, false);
+});
+
+test("desktop-style appId launch starts the declared main Activity and honors singleTask", async () => {
+  const env = fixture();
+  const result = await env.manager.startActivity(env.caller, { appId: "com.target" });
+  assert.deepEqual(result, {
+    windowId: "window-1", appId: "com.target", activityId: "main"
+  });
+  assert.equal(env.launched[0].id, "com.target");
+  assert.equal(env.launched[0].options.singleton, true);
+  assert.equal(typeof env.launched[0].options.onRestart, "function");
+  const restartedOptions = env.launched[0].options.onRestart();
+  assert.equal(restartedOptions.session.processId, "target-root");
+  assert.deepEqual(restartedOptions.args, {
+    activityId: "main",
+    intent: { action: null, mimeType: null, data: {} },
+    origin: { appId: "com.consumer", uid: "local" }
+  });
+  assert.equal(typeof restartedOptions.onRestart, "function");
+  assert.equal(typeof restartedOptions.onLastWindowClosed, "function");
+  assert.equal(restartedOptions.singleton, true);
+});
+
+test("system desktop icon launch dispatches ordinary apps through the Activity Manager API", async () => {
+  const source = await readFile(new URL("../desktop.js", import.meta.url), "utf8");
+  assert.match(source, /desktop: createDesktopApi\(context\.session\)/);
+  const legacyMountResolvers = source.match(/const mount = context\.module\?\.mount \|\| context\.module\?\.\[record\.system\.uiExport\];/g) || [];
+  assert.equal(legacyMountResolvers.length, 2,
+    "both system main Activity windows and desktop screen Activities must accept legacy uiExport-only packages");
+  assert.match(source, /function resolveDesktopLauncherSession\(preferredSession = null\)/);
+  assert.match(source, /async function launchSystemApp\(record, callerSession = null\)/);
+  assert.match(source, /return activityManager\.startActivity\(resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
+  assert.match(source, /createDesktopApi\(callerSession\)\.launch\("com\.system\.installer"\)/);
+  assert.match(source, /const callerSession = activeDesktop\?\.session \|\| serviceSessions\.get\("com\.system\.defaults"\)/);
+  assert.doesNotMatch(source, /const desktopApi = createDesktopApi\(\)/,
+    "no system launch API may exist without a bound caller session");
+  assert.match(source, /activityManager\.startActivity\(resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
+  assert.doesNotMatch(source, /windows\.launch\(record\.id, await createInstalledWindowOptions/);
 });
 
 test("Activity launch rejects malformed typed input and undeclared target", async () => {

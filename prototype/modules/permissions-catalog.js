@@ -37,6 +37,18 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     scoped: true
   }),
   Object.freeze({
+    id: "process.detached.multiple",
+    category: "resources",
+    dangerous: true,
+    label: { ru: "Несколько независимых процессов", en: "Multiple independent processes" },
+    description: {
+      ru: "Разрешает приложению запускать более одного независимого процесса. Такие процессы продолжают работать после закрытия процесса, который их запустил.",
+      en: "Allows the application to run more than one independent process. These processes continue running after the process that launched them closes."
+    },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
     id: "audio.out.speaker",
     category: "media",
     label: { ru: "Вывод звука", en: "Audio output" },

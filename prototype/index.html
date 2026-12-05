@@ -569,7 +569,7 @@
         showRuntimeError(event.reason);
       });
 
-      import("./desktop.js?v=0.9.56").catch(error => {
+      import("./desktop.js?v=0.9.58").catch(error => {
         window.BaklavaBoot?.degrade?.(
           normalizeError(error, "Ошибка импорта ./desktop.js"),
           "desktop-shell",

@@ -76,7 +76,6 @@ try {
       memoryBytes: 16 * 1024 * 1024,
       renderMemoryBytes: 2 * 1024 * 1024,
       cpuBudgetMsPerSecond: 100,
-      maxChildProcesses: 1,
       maxDepth: 2
     }
   });

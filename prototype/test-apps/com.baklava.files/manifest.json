@@ -19,5 +19,13 @@
       "en"
     ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "activities": [
+    {
+      "id": "main",
+      "entry": "code/main.js",
+      "exported": true,
+      "launchMode": "singleTask"
+    }
+  ]
 }

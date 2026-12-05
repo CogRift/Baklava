@@ -133,6 +133,7 @@ const process = Object.freeze({
     };
   },
   spawn: descriptor => rpc("process.spawn", [descriptor]),
+  startIndependent: descriptor => rpc("process.startIndependent", [descriptor]),
   signal: (pid, signal = "SIGTERM") => rpc("process.signal", [pid, signal]),
   kill: (pid, signal = "SIGTERM") => rpc("process.signal", [pid, signal]),
   send(value) {

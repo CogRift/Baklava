@@ -234,7 +234,7 @@ function validateActivityInputSchema(value) {
     required: Object.freeze(required), additionalProperties: false });
 }
 
-function validateActivities(value, mainEntry, entries, applicationDefaultRoles = []) {
+function validateActivities(value, mainEntry, entries, applicationDefaultRoles = [], { implicitMain = true } = {}) {
   if (value !== undefined && (!Array.isArray(value) || value.length > 64)) {
     fail("EINVAL", "manifest.activities must be an array of at most 64 activities");
   }
@@ -312,7 +312,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
     seen.add(id);
     activities.push(activity);
   }
-  if (!seen.has("main")) {
+  if (!seen.has("main") && implicitMain) {
     activities.unshift(Object.freeze({
       id: "main", entry: mainEntry, exported: true, embeddable: false,
       embeddableTo: Object.freeze([]), screen: false, defaultRoles: Object.freeze([]), actions: Object.freeze([]),
@@ -480,7 +480,10 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
       defaultRoles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,31}$/.test(role))) {
     fail("EINVAL", "manifest.defaultRoles must be a unique list of valid role IDs");
   }
-  const activities = validateActivities(manifest.activities, entry, entries, defaultRoles);
+  const system = validateSystemPackage(manifest.system, manifest.requested);
+  const activities = validateActivities(manifest.activities, entry, entries, defaultRoles, {
+    implicitMain: system?.role !== "service"
+  });
   const dataMigration = validateDataMigration(manifest.dataMigration);
   for (const role of defaultRoles) {
     const providers = activities.filter(activity => activity.defaultRoles.includes(role));
@@ -491,7 +494,6 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
       fail("EINVAL", "A default application role must identify exactly one screen activity: " + role);
     }
   }
-  const system = validateSystemPackage(manifest.system, manifest.requested);
   if (system?.desktopProvider === true &&
       (!defaultRoles.includes("desktop") || !activities.some(activity => activity.defaultRoles.includes("desktop")))) {
     fail("EINVAL", "A signed system desktop provider must declare the desktop role on one screen activity");

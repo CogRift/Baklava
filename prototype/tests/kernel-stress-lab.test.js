@@ -15,6 +15,7 @@ async function packageEntries() {
     "code/main.js",
     "code/performance-monitor.js",
     "assets/style.css",
+    "assets/icon.svg",
     "locales/ru.json",
     "locales/en.json"
   ];

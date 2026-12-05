@@ -4,7 +4,6 @@ const DEFAULT_LIMITS = Object.freeze({
   memoryBytes: 64 * 1024 * 1024,
   renderMemoryBytes: 16 * 1024 * 1024,
   cpuBudgetMsPerSecond: 150,
-  maxChildProcesses: 8,
   maxDepth: 8
 });
 
@@ -12,7 +11,6 @@ const MIN_LIMITS = Object.freeze({
   memoryBytes: 1024 * 1024,
   renderMemoryBytes: 256 * 1024,
   cpuBudgetMsPerSecond: 5,
-  maxChildProcesses: 0,
   maxDepth: 1
 });
 
@@ -20,7 +18,6 @@ const MAX_LIMITS = Object.freeze({
   memoryBytes: 512 * 1024 * 1024,
   renderMemoryBytes: 128 * 1024 * 1024,
   cpuBudgetMsPerSecond: 950,
-  maxChildProcesses: 64,
   maxDepth: 8
 });
 
@@ -227,9 +224,6 @@ export class KernelProcessManager {
     const parent = parentProcessId ? this.#record(parentProcessId) : null;
     if (parent) {
       if (parent.uid !== uid) fail("EACCES", "Child process must remain in its parent's user identity");
-      if (this.#children(parent.id).length >= parent.limits.maxChildProcesses) {
-        fail("EAGAIN", "Parent process reached its child-process limit");
-      }
       if (parent.depth + 1 > parent.limits.maxDepth) fail("ELOOP", "Process nesting depth exceeded");
     }
     this.#pruneExitedRecords();

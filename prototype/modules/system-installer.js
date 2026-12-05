@@ -121,7 +121,9 @@ export async function createDemoBap(systemServices, {
       ...(defaultRoles === undefined ? {} : { defaultRoles }),
       locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" },
       ...(dataMigration === undefined ? {} : { dataMigration }),
-      ...(activities === undefined ? {} : { activities })
+      activities: activities === undefined ? [{
+        id: "main", entry: "code/main.js", exported: true, launchMode: "singleTask"
+      }] : activities
     }, null, 2)],
     ["locales/ru.json", JSON.stringify({ appName: "Пример приложения", hello: "Привет" })],
     ["locales/en.json", JSON.stringify({ appName: "Demo application", hello: "Hello" })],
