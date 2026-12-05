@@ -4,11 +4,12 @@ const values = new Map();
 const page = document.createElement("section");
 const LABEL_KEYS = Object.freeze({
   "device.location":"permLocation", "device.camera":"permCamera",
+  "process.detached.multiple":"permDetachedMultiple",
   "audio.out.speaker":"permAudio", "files.user.read":"permFilesRead",
   "files.user.write":"permFilesWrite", "files.home.read":"permHomeRead",
   "files.home.write":"permHomeWrite", "files.app.read":"permAppRead",
-  "files.app.write":"permAppWrite", "fs.io.transform":"permFileTransform",
-  "ui.design":"permDesign", "network.egress":"permNetwork",
+  "files.app.write":"permAppWrite", "application.screen.embed":"permScreenEmbed",
+  "fs.io.transform":"permFileTransform", "ui.design":"permDesign", "network.egress":"permNetwork",
   "system.localization":"permLocalization", "system-api.dynarouter.read":"permRouterRead",
   "system-api.dynarouter.node.register":"permToolboxRegister",
   "system-api.dynarouter.nodes.bulk-register":"permToolboxBulk",
@@ -21,6 +22,7 @@ const LABEL_KEYS = Object.freeze({
 });
 export async function mount(root,{core}) {
   const t=(key)=>core.i18n?.t?.(key) ?? key;
+  const activeUserUid = core.session?.userUid || core.session?.uid || core.identity?.userUid || "local";
   values.clear(); root.replaceChildren(); page.className="permission-center";
   const header=document.createElement("header"), title=document.createElement("h2");
   title.textContent=t("title"); header.append(title);
@@ -38,14 +40,41 @@ export async function mount(root,{core}) {
     const status=document.createElement("span"); status.className="permission-center__status";
     status.textContent=systemOnly?t("systemOnlyStatus"):t("checking");
     info.append(name,code,status);
-    if(item.id === "files.app.read" || item.id === "files.app.write") {
+    if(item.id === "files.app.read" || item.id === "files.app.write" || item.id === "application.screen.embed") {
       const target=document.createElement("input");
       target.type="text"; target.maxLength=64; target.autocomplete="off";
       target.spellcheck=false; target.placeholder=t("targetAppId");
       target.setAttribute("aria-label",t("targetAppId"));
       target.dataset.targetAppId="true"; target.className="permission-center__target-app";
-      target.addEventListener("input",()=>{values.delete(item.id);draw();});
-      info.append(target);
+      target.addEventListener("input",()=>{values.delete(item.id);});
+      const distribution=document.createElement("select");
+      distribution.dataset.targetDistribution="true";
+      distribution.setAttribute("aria-label",t("targetDistribution"));
+      for(const value of ["user","system"]) {
+        const option=document.createElement("option"); option.value=value;
+        option.textContent=value==="system"?t("distributionSystem"):t("distributionUser");
+        distribution.append(option);
+      }
+      const owner=document.createElement("input"); owner.type="text"; owner.maxLength=64;
+      owner.autocomplete="off"; owner.spellcheck=false; owner.value=activeUserUid;
+      owner.dataset.targetOwnerUid="true"; owner.className="permission-center__target-app";
+      owner.placeholder=t("targetOwnerUid"); owner.setAttribute("aria-label",t("targetOwnerUid"));
+      distribution.addEventListener("change",()=>{
+        if(distribution.value==="system") owner.value="system";
+        else if(owner.value==="system") owner.value=activeUserUid;
+        values.delete(item.id);
+      });
+      owner.addEventListener("input",()=>{values.delete(item.id);});
+      info.append(target,distribution,owner);
+      if(item.id === "application.screen.embed") {
+        const activity=document.createElement("input");
+        activity.type="text"; activity.maxLength=64; activity.autocomplete="off";
+        activity.spellcheck=false; activity.placeholder=t("targetActivityId");
+        activity.setAttribute("aria-label",t("targetActivityId"));
+        activity.dataset.targetActivityId="true"; activity.className="permission-center__target-app";
+        activity.addEventListener("input",()=>{values.delete(item.id);draw();});
+        info.append(activity);
+      }
     }
     const actions=document.createElement("div"); actions.className="permission-center__actions";
     for(const [action,label] of [["request",t("request")],["check",t("check")],["revoke",t("revoke")]]) {
@@ -63,10 +92,19 @@ export async function mount(root,{core}) {
       const status=row.querySelector(".permission-center__status");
       status.textContent=value===true?t("granted"):value===false?t("denied"):value==="pending"?t("pending"):t("noData");
       status.dataset.state=value===true?"granted":value===false?"denied":value==="pending"?"pending":"unknown";
-      const targetRequired=item.id === "files.app.read" || item.id === "files.app.write";
-      const targetValid=!targetRequired || /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(
+      const targetRequired=item.id === "files.app.read" || item.id === "files.app.write" || item.id === "application.screen.embed";
+      const targetAppValid=!targetRequired || /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(
         row.querySelector("[data-target-app-id]")?.value?.trim() || ""
       );
+      const distribution=row.querySelector("[data-target-distribution]")?.value || "";
+      const ownerUid=row.querySelector("[data-target-owner-uid]")?.value?.trim() || "";
+      const ownerValid=/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(ownerUid) &&
+        (distribution==="system"?ownerUid==="system":ownerUid!=="system");
+      const distributionValid=["system","user"].includes(distribution);
+      const activityValid=item.id !== "application.screen.embed" || /^[a-z][a-z0-9._-]{0,63}$/.test(
+        row.querySelector("[data-target-activity-id]")?.value?.trim() || ""
+      );
+      const targetValid=targetAppValid && distributionValid && ownerValid && activityValid;
       row.querySelector('[data-action="revoke"]').disabled=value!==true;
       row.querySelector('[data-action="request"]').disabled=value===true || value==="pending" || !targetValid;
       row.querySelector('[data-action="check"]').disabled=!targetValid;
@@ -74,11 +112,17 @@ export async function mount(root,{core}) {
   }
   function scopeForRow(id,row) {
     const targetAppId=row?.querySelector("[data-target-app-id]")?.value?.trim() || "";
-    return createPermissionScope(id,{targetAppId});
+    const targetDistribution=row?.querySelector("[data-target-distribution]")?.value || "";
+    const targetOwnerUid=row?.querySelector("[data-target-owner-uid]")?.value?.trim() || "";
+    const activityId=row?.querySelector("[data-target-activity-id]")?.value?.trim() || "";
+    return createPermissionScope(id,{targetAppId,targetDistribution,targetOwnerUid,activityId});
   }
   async function checkOne(id,row=list.querySelector('[data-permission="'+id+'"]')) {
-    if(id === "files.app.read" || id === "files.app.write") {
-      if(!row?.querySelector("[data-target-app-id]")?.value?.trim()) {
+    if(id === "files.app.read" || id === "files.app.write" || id === "application.screen.embed") {
+      if(!row?.querySelector("[data-target-app-id]")?.value?.trim() ||
+          !row?.querySelector("[data-target-distribution]")?.value ||
+          !row?.querySelector("[data-target-owner-uid]")?.value?.trim() ||
+          (id === "application.screen.embed" && !row?.querySelector("[data-target-activity-id]")?.value?.trim())) {
         values.set(id,null);
         return;
       }
@@ -113,6 +157,12 @@ export async function mount(root,{core}) {
       row.querySelector("strong").textContent=t(LABEL_KEYS[item.id] || item.label);
       const target=row.querySelector("[data-target-app-id]");
       if(target) { target.placeholder=t("targetAppId"); target.setAttribute("aria-label",t("targetAppId")); }
+      const distribution=row.querySelector("[data-target-distribution]");
+      if(distribution) distribution.setAttribute("aria-label",t("targetDistribution"));
+      const owner=row.querySelector("[data-target-owner-uid]");
+      if(owner) { owner.placeholder=t("targetOwnerUid"); owner.setAttribute("aria-label",t("targetOwnerUid")); }
+      const activity=row.querySelector("[data-target-activity-id]");
+      if(activity) { activity.placeholder=t("targetActivityId"); activity.setAttribute("aria-label",t("targetActivityId")); }
       for(const button of row.querySelectorAll("button[data-action]")) {
         button.textContent=t(button.dataset.action);
       }

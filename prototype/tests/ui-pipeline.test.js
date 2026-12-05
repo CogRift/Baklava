@@ -5,7 +5,7 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import {
   createDesignShowcase, Dialog, AnchoredDialog, Text, Select, Divider, Button, Column, Row,
-  SegmentedControl, CodeBlock, EditorField, NSwitch, Popup
+  SegmentedControl, CodeBlock, EditorField, NSwitch, Popup, VerticalSlider
 } from "../modules/semantic-components.js";
 import { springKeyframes } from "../modules/animation.js";
 import { UiDesignPipeline } from "../modules/ui-design.js";
@@ -240,6 +240,12 @@ class FakeElement {
     return selectors.some(item => {
       if (item === "*") return true;
       if (item === "[data-design-anchor]") return Boolean(this.dataset.designAnchor);
+      if (item === "[data-system-ui-component='EditorField']") return this.dataset.systemUiComponent === "EditorField";
+      if (item === "[data-editor-field-viewport]") return this.dataset.editorFieldViewport === "true";
+      if (item === "[data-editor-field-extent]") return this.dataset.editorFieldExtent === "true";
+      if (item === "[data-editor-field-scene]") return this.dataset.editorFieldScene === "true";
+      if (item === "[data-editor-field-nodes]") return this.dataset.editorFieldNodes === "true";
+      if (item === "svg.graph-wires") return this.tagName === "SVG" && this.className.split(/\\s+/).includes("graph-wires");
       if (item === "[data-nswitch-option='true']") return this.dataset.nswitchOption === "true";
       if (item === "[data-graph-field]") return Boolean(this.dataset.graphField);
       if (item === ".md3-dialog-backdrop") return this.className.split(/\s+/).includes("md3-dialog-backdrop");
@@ -332,9 +338,12 @@ test("EditorField is a shared system UI component rendered with one camera viewp
     router: env.modules.router, session: env.systemSession, documentRef
   });
   try {
-    const semanticField = EditorField({ label: "Dataflow graph" });
+    const semanticField = EditorField({ label: "Dataflow graph", gridSize: 18 }, [
+      Text({ value: "A child rendered inside the system graph scene" })
+    ]);
     assert.equal(semanticField.component, "EditorField");
     assert.equal(semanticField.props.label, "Dataflow graph");
+    assert.equal(semanticField.props.gridSize, 18);
     const result = await design.render(semanticField, mount, env.systemSession);
     assert.equal(result.rendered, true);
     const field = mount.children[0];
@@ -349,6 +358,27 @@ test("EditorField is a shared system UI component rendered with one camera viewp
     assert.equal(scene.children.length, 2);
     assert.equal(scene.children[0].tagName, "SVG");
     assert.equal(scene.children[1].dataset.editorFieldNodes, "true");
+    assert.equal(scene.children[1].children.length, 1, "semantic children render into the graph node layer");
+
+    const attached = design.attachEditorField(field, {}, env.systemSession);
+    assert.equal(attached.element, field);
+    assert.equal(attached.camera.minZoom, 0.1);
+    assert.equal(attached.camera.maxZoom, 4);
+    attached.viewport.clientWidth = 500;
+    attached.viewport.clientHeight = 400;
+    attached.camera.setContentSize(100, 100);
+    assert.ok(attached.viewport.scrollLeft > 900_000, "semantic fields are auto-wired to a virtual camera after layout");
+    assert.ok(Number.parseFloat(attached.extent.style.width) > 2_000_000);
+    assert.equal(attached.viewport.style.backgroundSize, "18px 18px");
+
+    const programmatic = design.createEditorField({ label: "Reusable API field", gridSize: 14 }, env.systemSession);
+    assert.equal(programmatic.camera.zoom, 1);
+    assert.equal(programmatic.viewport.style.backgroundSize, "14px 14px");
+    const foreign = env.kernel.createSession({ appId: "com.test.foreign-editor-field", uid: "alice" });
+    assert.throws(() => design.attachEditorField(field, {}, foreign), error => error.code === "EACCES");
+    assert.throws(() => design.releaseEditorField(programmatic, foreign), error => error.code === "EACCES");
+    assert.equal(programmatic.destroy(), true);
+    assert.equal(programmatic.destroy(), false);
   } finally {
     design.dispose();
     dispose?.();
@@ -785,6 +815,49 @@ test("ui.design preserves scroll position of app content when its semantic tree 
   }
 });
 
+
+test("System Design VerticalSlider renders an accessible vertical range control", async () => {
+  const tree = VerticalSlider({
+    label: "Media volume", fieldKey: "volume.media", value: 0.65,
+    min: 0, max: 1, step: 0.01
+  });
+  assert.equal(tree.component, "VerticalSlider");
+  assert.throws(() => VerticalSlider({ label: "bad", fieldKey: "volume", value: 2 }), /valid range/);
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("main", documentRef);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  try {
+    const volumeTree = {
+      kind: "component", component: "Column", props: { className: "volume-panel" },
+      children: [{ kind: "component", component: "Row", props: { className: "volume-panel-channels" }, children: [tree] }]
+    };
+    const result = await design.render(volumeTree, mount, env.systemSession);
+    assert.equal(result.rendered, true);
+    const renderedElements = mount.querySelectorAll("*");
+    const panel = renderedElements.find(element => String(element.className).split(/\s+/).includes("volume-panel"));
+    const row = renderedElements.find(element => String(element.className).split(/\s+/).includes("volume-panel-channels"));
+    assert.ok(panel, "trusted activity can scope the shared semantic layout with a safe class name");
+    assert.ok(row, "Row keeps its horizontal layout identity through the Design renderer");
+    const input = mount.querySelector("[data-graph-field]");
+    assert.ok(input);
+    assert.equal(input.type, "range");
+    assert.equal(input.value, "0.65");
+    assert.equal(input.style.writingMode, "vertical-lr");
+    const control = input.parentElement;
+    assert.equal(control.className, "md3-vertical-slider-control");
+    const track = control.children[0];
+    assert.equal(track.className, "md3-vertical-slider-track");
+    assert.deepEqual(track.children.map(child => child.className), [
+      "md3-vertical-slider-fill", "md3-vertical-slider-thumb"
+    ]);
+    assert.equal(input.getAttribute("aria-valuetext"), "65%");
+    assert.ok(input.listeners.get("input")?.length, "fader updates its custom Design API indicator while dragging");
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
 
 test("System Design NSwitch validates and renders an accessible five-position control", async () => {
   const values = ["quarantine", "isolation", "elevated", "root", "system"];

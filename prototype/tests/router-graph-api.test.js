@@ -68,10 +68,10 @@ test("toolbox contains only graph operations and declares valid dataflow channel
 
 test("Kernel registers camera, location and filesystem nodes in Router API Toolbox", async () => {
   const { createPrototypeEnvironment } = await import("../bootstrap.js");
-  const { PRIV_APP_MANIFESTS } = await import("../modules/priv-app-manifests.js");
+  const { SYSTEM_PACKAGE_MANIFESTS } = await import("../modules/system-package-manifests.js");
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
+  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
   const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
   const nodes = env.core.router.toolboxNodes(session);

@@ -33,8 +33,8 @@ async function prepareDesktopEnvironment(durableStateStore = new MemoryDurableSt
 test("signed desktop providers are selectable default-app roles, not ordinary desktop shortcuts", async () => {
   const { env, grid, compact } = await prepareDesktopEnvironment();
   const packages = env.core.installer.listPackages();
-  assert.equal(grid.desktop, false);
-  assert.equal(compact.desktop, false);
+  assert.ok(grid.activities.some(activity => activity.id === "main"));
+  assert.ok(compact.activities.some(activity => activity.id === "main"));
   assert.equal(grid.system.desktopProvider, true);
   assert.equal(compact.system.desktopProvider, true);
   assert.equal(grid.system.defaultAppRoles.includes("desktop"), true);
@@ -45,7 +45,15 @@ test("signed desktop providers are selectable default-app roles, not ordinary de
   assert.equal(role.selectedAppId, grid.id);
   assert.deepEqual(role.choices.map(item => item.id).sort(), [grid.id, compact.id].sort());
   assert.equal(role.choices.find(item => item.id === grid.id).isDefault, true);
-  assert.equal(packages.some(item => item.id === grid.id && item.desktop === true), false);
+  assert.equal(packages.find(item => item.id === grid.id).desktop, true,
+    "desktop providers keep the compatible package default but are excluded by their provider role");
+  const { buildDesktopAppInventory } = await import("../modules/desktop-launcher.js");
+  assert.equal(buildDesktopAppInventory({
+    installedApps: packages,
+    trustedSystemApps: packages,
+    userUid: "local"
+  }).some(item => item.id === grid.id), false,
+  "a desktop provider is not rendered as an ordinary icon on its own desktop");
 });
 
 test("ordinary signed applications register as desktop candidates only with an explicit screen activity", async () => {
@@ -130,8 +138,17 @@ test("desktop icon positions persist independently, reject invalid layouts and d
   const app = await env.core.installer.install(await createDemoBap(env.systemServices, {
     id: "desktop.layout.sample", name: "Desktop Layout Sample", requested: []
   }), true, { mode: "isolation" });
+  const volume = await installSystemPackage(env, "com.system.volume");
+  const hidden = await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: "desktop.layout.hidden", name: "Hidden Shortcut Sample", requested: [], desktop: false
+  }), true, { mode: "isolation" });
+  assert.equal(hidden.desktop, false);
+  await assert.rejects(env.systemServices.writeDesktopState("local", {
+    iconPositions: [{ appId: hidden.id, position: 19 }]
+  }), error => error.code === "ENOENT");
   const positions = [
-    { appId: app.id, position: 17 }
+    { appId: app.id, position: 17 },
+    { appId: volume.id, position: 18 }
   ];
   await env.systemServices.writeDesktopState("local", { iconPositions: positions });
   assert.deepEqual((await env.systemServices.readDesktopState("local")).iconPositions, positions);
@@ -151,7 +168,8 @@ test("desktop icon positions persist independently, reject invalid layouts and d
     iconPositions: [{ appId: "not.installed", position: 1 }]
   }), error => error.code === "ENOENT");
   await env.core.installer.uninstall(app.id);
-  assert.deepEqual((await env.systemServices.readDesktopState("local")).iconPositions, []);
+  const remaining = [{ appId: volume.id, position: 18 }];
+  assert.deepEqual((await env.systemServices.readDesktopState("local")).iconPositions, remaining);
 
   const restored = createPrototypeEnvironment({
     documentRef: null,
@@ -159,5 +177,35 @@ test("desktop icon positions persist independently, reject invalid layouts and d
     privilegedAppManifests: []
   });
   await restored.ready;
-  assert.deepEqual((await restored.systemServices.readDesktopState("local")).iconPositions, []);
+  assert.deepEqual((await restored.systemServices.readDesktopState("local")).iconPositions, remaining);
+  const restoredHidden = restored.core.installer.listPackages("local").find(item => item.id === hidden.id);
+  assert.equal(restoredHidden?.desktop, false,
+    "desktop:false is re-derived from the signed manifest after Kernel recovery");
+});
+
+test("a User package moved to System distribution remains in the current user's desktop-launcher inventory", async () => {
+  const { env } = await prepareDesktopEnvironment();
+  const app = await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: "com.baklava.files", name: "Baklava Files", requested: []
+  }), true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+  });
+  assert.ok(env.core.apps.list("local").some(item => item.id === app.id && item.distribution === "user"));
+
+  const moved = await env.core.installer.move(app.id, "system", true, "local", "system", "user");
+  assert.equal(moved.id, app.id, "moving the package must not change its appId");
+  assert.equal(moved.distribution, "system");
+  assert.equal(moved.ownerUid, "system");
+  assert.equal(moved.privilegeLevel, "normal", "System placement must not raise privilege");
+  assert.equal(Boolean(moved.systemPackage), false, "ordinary package provenance must remain ordinary");
+  assert.equal(moved.baseImage, undefined, "ordinary package must not become a base-image component");
+
+  for (const uid of ["local", "alice", "bob"]) {
+    const launchable = env.core.apps.list(uid).find(item => item.id === app.id);
+    assert.ok(launchable, "shared System package must be present in launch inventory for " + uid);
+    assert.equal(launchable.distribution, "system");
+    assert.equal(launchable.ownerUid, "system");
+  }
+  assert.ok(env.core.installer.listPackages("bob").some(item =>
+    item.id === app.id && item.distribution === "system" && item.ownerUid === "system"));
 });

@@ -1,14 +1,13 @@
 /**
- * Kernel app-manager client facade.
- * Example: await appManager.install(bapBlob, signature); appManager.list().
+ * Kernel app-manager client facade. All package operations address the stable
+ * appId together with the caller UID and distribution; moving a package never
+ * changes appId.
  */
 export class AppManager {
   #services;
   #listeners = new Set();
 
-  constructor(systemServices) {
-    this.#services = systemServices;
-  }
+  constructor(systemServices) { this.#services = systemServices; }
 
   #emit(type, app) {
     const event = Object.freeze({ type, app: Object.freeze({ ...app }) });
@@ -24,51 +23,43 @@ export class AppManager {
     return () => this.#listeners.delete(listener);
   }
 
-  // Forward a signed .bap archive to Kernel, then publish the committed app record.
   async install(stream, signature, options = {}) {
     const app = await this.#services.installPackage(stream, signature, options);
     this.#emit("installed", app);
     return app;
   }
 
-  // Atomically update a signed package, its user data migrations and obsolete grants in Kernel.
-  async update(appId, stream, signature) {
-    const app = await this.#services.updatePackage(appId, stream, signature);
+  async update(appId, stream, signature, uid = "local", distribution = null) {
+    const app = await this.#services.updatePackage(appId, stream, signature, uid, distribution);
     this.#emit("updated", app);
     return app;
   }
 
-  // Read only the registered application entry through the trusted app-manager service.
-  readEntry(appId, path) {
-    return this.#services.readInstalledEntry(appId, path);
+  readEntry(appId, path, uid = "local", distribution = null) {
+    return this.#services.readInstalledEntry(appId, path, uid, distribution);
   }
 
-  // Move an installed package between the ordinary and privileged namespaces.
-  async move(appId, target, confirmed = false) {
-    const app = await this.#services.moveInstalledApp(appId, target, confirmed);
+  async move(appId, targetDistribution, confirmed = false, uid = "local", targetOwnerUid = undefined,
+      sourceDistribution = "user") {
+    const ownerUid = targetDistribution === "system" ? "system" : (targetOwnerUid || uid);
+    const app = await this.#services.moveInstalledApp(
+      appId, sourceDistribution, targetDistribution, ownerUid, uid, confirmed
+    );
     this.#emit("moved", app);
     return app;
   }
 
-  // Get the current installed application record by app-id.
-  get(appId) {
-    return this.#services.listInstalledApps().find(app => app.id === appId) ?? null;
+  get(appId, uid = "local", distribution = null) {
+    return this.#services.listInstalledPackages(uid)
+      .find(app => app.id === appId && (distribution === null || app.distribution === distribution)) ?? null;
   }
 
-  // List installed applications from the Kernel registry.
-  list() {
-    return this.#services.listInstalledApps();
-  }
+  list(uid = "local") { return this.#services.listInstalledApps(uid); }
+  listPackages(uid = "local") { return this.#services.listInstalledPackages(uid); }
 
-  // List all installed packages, including system/base-image priv-app components.
-  listPackages() {
-    return this.#services.listInstalledPackages();
-  }
-
-  // Remove an installed application and its UID-scoped data through Kernel app-manager.
-  async uninstall(appId) {
-    const app = this.get(appId);
-    const removed = await this.#services.uninstallPackage(appId);
+  async uninstall(appId, uid = "local", distribution = null, maintenanceConfirmed = false) {
+    const app = this.get(appId, uid, distribution);
+    const removed = await this.#services.uninstallPackage(appId, uid, distribution, maintenanceConfirmed);
     if (removed && app) this.#emit("uninstalled", app);
     return removed;
   }

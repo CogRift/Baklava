@@ -191,7 +191,7 @@ try {
       appSecond?.fsRecordsAfterUninstall !== 0) {
     throw new Error("Persistent BAP registry assertions failed: " + JSON.stringify({ appFirst, appSecond }));
   }
-  if (exceptions.length) throw new Error("Browser runtime exceptions: " + exceptions.join("; "));
+  if (exceptions.length) throw new Error("Browser runtime exceptions: " + JSON.stringify(exceptions));
   process.stdout.write(JSON.stringify({ ok: true, beforeReload: first, afterReload: second, appRegistryBeforeReload: appFirst, appRegistryAfterReload: appSecond, runtimeExceptions: exceptions.length }, null, 2) + "\n");
 } finally {
   socket.close();

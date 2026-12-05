@@ -63,6 +63,21 @@ export function Select(props = {}) {
   });
 }
 
+/** System Design API vertical fader, rendered and event-routed by the trusted renderer. */
+export function VerticalSlider(props = {}) {
+  const min = Number(props.min ?? 0), max = Number(props.max ?? 1);
+  const step = Number(props.step ?? 0.01), value = Number(props.value ?? max);
+  if (![min, max, step, value].every(Number.isFinite) || max <= min || step <= 0 ||
+      value < min || value > max || typeof props.fieldKey !== "string" ||
+      !/^[a-zA-Z0-9._:-]{1,128}$/.test(props.fieldKey)) {
+    throw new RangeError("VerticalSlider requires a valid range, value and fieldKey");
+  }
+  return node("VerticalSlider", {
+    label: String(props.label ?? "Volume"), value, min, max, step,
+    fieldKey: props.fieldKey, disabled: props.disabled === true
+  });
+}
+
 export function SegmentedControl(props = {}) {
   const options = Array.isArray(props.options) ? props.options.map(item =>
     typeof item === "string" ? { value: item, label: item } : {
@@ -206,12 +221,27 @@ export function Column(children = []) {
 }
 
 /** System-owned, reusable graph/editor workspace with an isolated camera and viewport. */
-export function EditorField(props = {}) {
+export function EditorField(props = {}, children = []) {
   const variant = props.variant === "nested" ? "nested" : "graph";
+  if (!Array.isArray(children)) throw new TypeError("EditorField children must be an array");
+  const minZoom = Number(props.minZoom ?? 0.1);
+  const maxZoom = Number(props.maxZoom ?? 4);
+  const initialZoom = Number(props.initialZoom ?? 1);
+  const gridSize = Number(props.gridSize ?? (variant === "nested" ? 18 : 22));
+  if (!Number.isFinite(minZoom) || minZoom < 0.05 || minZoom > 1 ||
+      !Number.isFinite(maxZoom) || maxZoom < 1 || maxZoom > 16 || maxZoom < minZoom ||
+      !Number.isFinite(initialZoom) || initialZoom < minZoom || initialZoom > maxZoom ||
+      !Number.isFinite(gridSize) || gridSize < 4 || gridSize > 256) {
+    throw new RangeError("EditorField camera settings are outside supported limits");
+  }
   return node("EditorField", {
     label: String(props.label ?? (variant === "nested" ? "Вложенный граф" : "Рабочая область графа")),
-    variant
-  });
+    variant,
+    minZoom,
+    maxZoom,
+    initialZoom,
+    gridSize
+  }, children);
 }
 
 /** Showcase exercises the semantic nodes through the same MD3 Router path. */

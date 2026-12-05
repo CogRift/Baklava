@@ -134,6 +134,27 @@ export async function readBapArchive(blob, {
   return { entries, totalUncompressedBytes: total, fileCount: entries.size };
 }
 
+export function packageSignaturePayloadFromDigests(manifest, files) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) ||
+      !Array.isArray(files) || files.length < 1 || files.length > MAX_FILES) {
+    throw new KernelError("EINVAL", "Package manifest and file digest index are required");
+  }
+  const normalized = files.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item) ||
+        typeof item.path !== "string" || normalizeBapPath(item.path) !== item.path ||
+        item.path === "signature.sig" || typeof item.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/i.test(item.sha256)) {
+      throw new KernelError("EINVAL", "Package file digest index is malformed");
+    }
+    return { path: item.path, sha256: item.sha256.toLowerCase() };
+  }).sort((a, b) => a.path.localeCompare(b.path));
+  if (new Set(normalized.map(item => item.path)).size !== normalized.length ||
+      !normalized.some(item => item.path === "manifest.json")) {
+    throw new KernelError("EINVAL", "Package file digest index contains duplicate or missing manifest paths");
+  }
+  return encoder.encode(JSON.stringify({ schema: "bap-signature-v1", manifest, files: normalized }));
+}
+
 export async function packageSignaturePayload(entries, cryptoProvider = globalThis.crypto) {
   const manifestBytes = entries.get("manifest.json");
   if (!manifestBytes) throw new KernelError("EINVAL", "manifest.json is required");

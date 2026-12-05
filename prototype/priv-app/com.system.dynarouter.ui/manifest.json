@@ -1,12 +1,13 @@
 {
   "id": "com.system.dynarouter.ui",
   "name": "Graph Editor",
-  "version": "0.2.8",
+  "version": "0.3.13",
   "execution_model": "main",
   "trusted_role": "system-router-ui",
   "requested": [
     "system-api.dynarouter.read",
     "system-api.dynarouter.edit",
+    "audio.fx.process",
     "ui.design",
     "system.localization"
   ],

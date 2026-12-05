@@ -1,10 +1,11 @@
+import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry-authority.js";
 import { KernelError, toBytes } from "./contracts.js";
 
 // Capability-scoped API exposed to untrusted, signed third-party .bap code.
 // Privileged registries and control planes remain in the desktop supervisor and
 // are available only through the corresponding Router service/capability.
 const APPLICATION_METHODS = Object.freeze([
-  "process", "layout", "animation", "vdom", "cache", "router",
+  "process", "layout", "animation", "vdom", "cache", "router", "apps",
   "policy", "network", "scopedStore", "fs", "activities", "design"
 ]);
 
@@ -68,7 +69,7 @@ function createApplicationRouter(router) {
     })),
     registerNode: nodeDef => router.registerToolboxNodes([{
       id: nodeDef.id, label: nodeDef.title, kind: "registered",
-      category: nodeDef.category, schemaLevel: nodeDef.schemaLevel,
+      category: nodeDef.category, toolboxCategory: nodeDef.toolboxCategory, schemaLevel: nodeDef.schemaLevel,
       inputs: nodeDef.inputs, outputs: nodeDef.outputs,
       hasInnerCanvas: nodeDef.hasInnerCanvas,
       dynamicPorts: nodeDef.dynamicPorts || { enabled: false },
@@ -102,25 +103,79 @@ function createApplicationNetwork(network) {
 }
 
 export function createApplicationApi(core, {
-  appId, activities = null, requestedCapabilities = []
+  appId, activities = null, requestedCapabilities = [], resolveProcessEntry = null
 } = {}) {
   if (!core || typeof core !== "object") throw new TypeError("Core API is required");
   if (!APP_ID.test(appId || "")) throw new KernelError("EINVAL", "Application API requires a bound appId");
   const router = createApplicationRouter(core.router);
+  const baseProcess = pickMethods(core.process, [
+    "status", "reserveMemory", "releaseMemory",
+    "storeRenderObject", "readRenderObject", "releaseRenderObject",
+    "signal", "exit", "heapAllocate", "heapWrite", "heapRead",
+    "heapStoreObject", "heapLoadObject", "heapRelease"
+  ]);
+  const launchApplicationProcess = async (method, session, descriptor) => {
+    if (typeof resolveProcessEntry !== "function") {
+      throw new KernelError("ENOTSUP", "Application Worker entry resolution is unavailable");
+    }
+    const allowed = new Set(["name", "entryPath", "args", "resourceLimits"]);
+    if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor) ||
+        Object.keys(descriptor).some(key => !allowed.has(key)) ||
+        typeof descriptor.entryPath !== "string" ||
+        !/^code\/[a-zA-Z0-9._/-]+\.js$/.test(descriptor.entryPath) ||
+        descriptor.entryPath.includes("..") || descriptor.entryPath.includes("//")) {
+      throw new KernelError("EINVAL", "Application Worker must use an app-relative code/*.js entryPath");
+    }
+    const entryUrl = await resolveProcessEntry(session, descriptor.entryPath);
+    if (typeof entryUrl !== "string" || !entryUrl.startsWith("blob:")) {
+      throw new KernelError("EACCES", "Supervisor did not provide an isolated package Worker URL");
+    }
+    const { entryPath: _entryPath, ...workerOptions } = descriptor;
+    Object.defineProperty(workerOptions, APPLICATION_PROCESS_ENTRY_AUTHORITY, {
+      value: true, enumerable: false, configurable: false, writable: false
+    });
+    workerOptions.entryUrl = entryUrl;
+    const target = core.process?.[method];
+    if (typeof target !== "function") throw new KernelError("ENOSYS", "Kernel process method is unavailable");
+    return target.call(core.process, session, workerOptions);
+  };
+  const process = Object.freeze({
+    ...baseProcess,
+    spawn: (session, descriptor) => launchApplicationProcess("spawn", session, descriptor),
+    startIndependent: (session, descriptor) =>
+      launchApplicationProcess("startIndependent", session, descriptor)
+  });
+  const apps = Array.isArray(requestedCapabilities) && requestedCapabilities.includes("system.app-inventory.read") &&
+    typeof core.kernel?.router?.process === "function" ? Object.freeze({
+    async list(session, options = {}) {
+      if (!options || typeof options !== "object" || Array.isArray(options) ||
+          (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null)) {
+        throw new KernelError("EINVAL", "Application inventory options must be a plain object");
+      }
+      const allowed = new Set(["offset", "limit"]);
+      if (Object.keys(options).some(key => !allowed.has(key))) {
+        throw new KernelError("EINVAL", "Unknown application inventory option");
+      }
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 48;
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
+          !Number.isSafeInteger(limit) || limit < 1 || limit > 48) {
+        throw new KernelError("EINVAL", "Invalid application inventory options");
+      }
+      return core.kernel.router.process(session, "system.app-inventory", {
+        action: "list", offset, limit
+      });
+    }
+  }) : null;
   const api = {
     version: core.version,
-    process: pickMethods(core.process, [
-      "status", "reserveMemory", "releaseMemory",
-      "storeRenderObject", "readRenderObject", "releaseRenderObject",
-      "spawn", "startIndependent", "signal", "exit",
-      "heapAllocate", "heapWrite", "heapRead", "heapStoreObject",
-      "heapLoadObject", "heapRelease"
-    ]),
+    process,
     layout: core.layout,
     animation: pickMethods(core.animation, ["getSharedElementTransform", "springKeyframes"]),
     vdom: core.vdom,
     cache: createAppCache(core.cache, appId),
     router,
+    ...(apps ? { apps } : {}),
     policy: core.policy,
     network: createApplicationNetwork(core.network),
     scopedStore: core.scopedStore,

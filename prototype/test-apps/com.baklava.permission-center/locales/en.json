@@ -35,5 +35,12 @@
   "permHomeWrite": "Modify personal files",
   "permAppRead": "Read one application’s data",
   "permAppWrite": "Modify one application’s data",
-  "targetAppId": "Target application ID"
+  "targetAppId": "Target application ID",
+  "permDetachedMultiple": "Multiple independent processes",
+  "targetActivityId": "Target activity ID",
+  "permScreenEmbed": "Embed application screens",
+  "targetDistribution": "Target distribution",
+  "targetOwnerUid": "Target owner UID",
+  "distributionSystem": "Shared system",
+  "distributionUser": "User-owned"
 }

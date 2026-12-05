@@ -1,11 +1,11 @@
-import { createCore } from "./core.js?v=0.8.11";
+import { createCore } from "./core.js?v=0.8.13";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.25";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.33";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js?v=0.2.0";
 import { ChecksumCache } from "./modules/checksum-cache.js";
 import { DomVdomBridge } from "./modules/dom-vdom-bridge.js";
-import { AppManager } from "./modules/app-manager.js?v=0.8.4";
+import { AppManager } from "./modules/app-manager.js?v=0.8.5";
 // The Router instance is boot-owned by Kernel; bootstrap only obtains its restricted API.
 import { PolicyClient } from "./modules/policy.js";
 import { NetworkService } from "./modules/network.js?v=0.9.0";
@@ -14,12 +14,12 @@ import { RouterFilesystemApi } from "./modules/user-filesystem.js";
 import { ThreadgenCache } from "./modules/threadgen-cache.js";
 import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.6";
 import { KernelModuleManager } from "./modules/kernel-module-manager.js";
-import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.0";
+import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.1";
 import { KernelNucleus } from "./modules/kernel-nucleus.js";
 import { SystemExtensionManager } from "./modules/system-extension-manager.js?v=0.9.0";
 import { PublisherTrustStore } from "./modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "./modules/kernel-migration-runner.js";
-import { UiDesignPipeline } from "./modules/ui-design.js?v=0.9.7";
+import { UiDesignPipeline } from "./modules/ui-design.js?v=0.9.13";
 import { SystemInstaller } from "./modules/system-installer.js";
 import { WindowManager } from "./modules/window-manager.js?v=0.8.15";
 import { LocalizationClient } from "./modules/localization.js";
@@ -75,7 +75,7 @@ export function createPrototypeEnvironment({
     "system-api.extensions.install", "system-api.extensions.manage",
     "system-api.publishers.manage", "system-api.migrations.manage",
     "ui.design", "system.ui-design", "system.localization",
-    "system-api.graph.execute",
+    "system-api.graph.execute", "audio.out.speaker", "audio.fx.process", "system.audio-mixer",
     "system-api.objects.global.read", "system-api.objects.global.write"
   ]) systemServices.grantKernelCapability(systemSession, capability);
   publisherTrust = new PublisherTrustStore({
@@ -93,7 +93,10 @@ export function createPrototypeEnvironment({
   const cache=new ChecksumCache(systemServices,cryptoProvider,{maxBytes:cacheMaxBytes});
   const policy=new PolicyClient(kernel);
   const network=new NetworkService({policy,systemServices,cache,router,transport:networkTransport});
-  const design=new UiDesignPipeline({router,session:systemSession,documentRef});
+  const design=new UiDesignPipeline({
+    router, session:systemSession, documentRef,
+    authorize: candidate => Boolean(candidate && kernel.hasGrant(candidate, "ui.design"))
+  });
   const appManager=new AppManager(systemServices);
   const installer=new SystemInstaller(systemServices,appManager);
   const i18n=new LocalizationClient(router,{documentRef});

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createApplicationApi } from "../modules/application-api.js";
+import { createApplicationApiShape } from "../modules/application-sandbox.js";
 
 class FakeProcessWorker {
   static instances = [];
@@ -83,12 +85,21 @@ async function waitForPermission(env, capability = "process.detached.multiple") 
   const deadline = Date.now() + 1500;
   while (Date.now() < deadline) {
     const request = env.systemServices.pendingPermissionRequests().find(item =>
-      item.capability === capability && item.status === "pending"
+      item.capability === capability
     );
     if (request) return request;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error("Kernel did not publish the independent-process permission request");
+}
+
+async function stopIndependentProcesses(env, appId, uid, processes) {
+  const controller = env.kernel.createSession({ appId, uid, sandboxMode: "strict" });
+  for (const process of processes) {
+    try { await env.systemServices.processSignal(controller, process.processId, "SIGKILL"); }
+    catch (error) { if (!['ESRCH', 'ESTALE'].includes(error?.code)) throw error; }
+  }
+  await env.systemServices.processTerminate(controller, "test_cleanup");
 }
 
 async function approveIndependentStarts(env) {
@@ -111,7 +122,11 @@ test("independent process survives launcher exit and remains owned by the app id
   const launcher = env.kernel.createSession({
     appId: "test.detached.lifecycle", uid: "alice", sandboxMode: "strict"
   });
-  const started = await env.systemServices.processStartIndependent(launcher, descriptor(1));
+  const appApi = createApplicationApi(env.core, { appId: launcher.appId });
+  const apiShape = createApplicationApiShape(appApi);
+  assert.ok(apiShape.process.includes("startIndependent"),
+    "the signed application facade exposes the dedicated independent-process method");
+  const started = await appApi.process.startIndependent(launcher, descriptor(1));
   assert.equal(started.parentProcessId, null);
   assert.equal(started.independent, true);
   assert.equal(started.kind, "independent-worker");
@@ -124,11 +139,14 @@ test("independent process survives launcher exit and remains owned by the app id
   const replacementSession = env.kernel.createSession({
     appId: "test.detached.lifecycle", uid: "alice", sandboxMode: "strict"
   });
-  const signalled = env.systemServices.processSignal(replacementSession, started.processId, "SIGTERM");
+  const signalled = await env.systemServices.processSignal(replacementSession, started.processId, "SIGTERM");
   assert.equal(signalled.delivered, true,
     "another live process of the same app/user can still control its independent process");
-  assert.equal(detachedWorker.receivedControl.at(-1)?.type, "SIGNAL");
-  assert.equal(detachedWorker.receivedControl.at(-1)?.signal, "SIGTERM");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(detachedWorker.receivedControl.some(message =>
+    message?.type === "SIGNAL" && message.signal === "SIGTERM"
+  ), "the Kernel delivers signals over the independent worker's private control port");
+  await env.systemServices.processSignal(replacementSession, started.processId, "SIGKILL");
   await env.systemServices.processTerminate(replacementSession, "test_complete");
 });
 
@@ -154,6 +172,8 @@ test("the first independent process is free and the next one waits for a system 
   assert.equal(second.independent, true);
   assert.equal(second.parentProcessId, null);
   assert.notEqual(first.processId, second.processId);
+  await stopIndependentProcesses(env, launcher.appId, launcher.uid, [first, second]);
+  await env.systemServices.processTerminate(launcher, "test_complete").catch(() => {});
 });
 
 test("concurrent independent starts are reserved before the shared permission prompt resolves", async () => {
@@ -166,39 +186,76 @@ test("concurrent independent starts are reserved before the shared permission pr
   const thirdPromise = env.systemServices.processStartIndependent(launcher, descriptor(3));
   const request = await waitForPermission(env);
   assert.equal(env.systemServices.pendingPermissionRequests().filter(item =>
-    item.capability === "process.detached.multiple" && item.status === "pending"
+    item.capability === "process.detached.multiple"
   ).length, 1, "concurrent calls share one permission prompt");
   await env.systemServices.decidePermission(request.requestId, true);
   const [second, third] = await Promise.all([secondPromise, thirdPromise]);
   assert.equal(new Set([first.processId, second.processId, third.processId]).size, 3);
   assert.equal(second.parentProcessId, null);
   assert.equal(third.parentProcessId, null);
+  await stopIndependentProcesses(env, launcher.appId, launcher.uid, [first, second, third]);
+  await env.systemServices.processTerminate(launcher, "test_complete").catch(() => {});
 });
 
-test("independent launch chains stop at depth eight even after multiple-process permission is granted", async () => {
+test("independent process admission caps active and pending roots at eight per app/user", async () => {
+  const env = await createEnv();
+  const launcher = env.kernel.createSession({
+    appId: "test.detached.capacity", uid: "alice", sandboxMode: "strict"
+  });
+  const roots = [await env.systemServices.processStartIndependent(launcher, descriptor(1))];
+  const pending = [];
+  for (let index = 2; index <= 8; index += 1) {
+    pending.push(env.systemServices.processStartIndependent(launcher, descriptor(index)));
+  }
+  const request = await waitForPermission(env);
+  await assert.rejects(
+    env.systemServices.processStartIndependent(launcher, descriptor(9)),
+    error => error.code === "EAGAIN" && /limit of 8/.test(error.message)
+  );
+  await env.systemServices.decidePermission(request.requestId, true);
+  roots.push(...await Promise.all(pending));
+  assert.equal(roots.length, 8);
+  assert.ok(roots.every(item => item.independent && item.parentProcessId === null));
+  await assert.rejects(
+    env.systemServices.processStartIndependent(launcher, descriptor(10)),
+    error => error.code === "EAGAIN" && /limit of 8/.test(error.message)
+  );
+  await stopIndependentProcesses(env, launcher.appId, launcher.uid, roots);
+  await env.systemServices.processTerminate(launcher, "test_complete").catch(() => {});
+});
+
+test("independent launch depth follows ordinary descendant Workers and stops at eight", async () => {
   const env = await createEnv();
   const launcher = env.kernel.createSession({
     appId: "test.detached.recursion", uid: "alice", sandboxMode: "strict"
   });
-  const first = await env.systemServices.processStartIndependent(launcher, descriptor(1));
+  const roots = [await env.systemServices.processStartIndependent(launcher, descriptor(1))];
   // Closing the original launcher must not break the independent chain.
   await env.systemServices.processTerminate(launcher, "launcher_closed");
 
-  let parent = first;
+  let parent = roots[0];
   for (let depth = 2; depth <= 8; depth += 1) {
     const parentWorker = findWorker(parent.processId);
-    const startPromise = parentWorker.request("process.startIndependent", [descriptor(depth)]);
+    // Insert a normal descendant between independent roots. It remains a true
+    // child of its parent, but must inherit that parent's detached launch lineage.
+    const ordinaryChild = await parentWorker.request("process.spawn", [descriptor("descendant-" + depth)]);
+    const ordinaryChildWorker = findWorker(ordinaryChild.processId);
+    const startPromise = ordinaryChildWorker.request("process.startIndependent", [descriptor(depth)]);
     if (depth === 2) await approveIndependentStarts(env);
     const next = await startPromise;
     assert.equal(next.parentProcessId, null);
+    roots.push(next);
     parent = next;
   }
 
   const deepestWorker = findWorker(parent.processId);
+  const finalDescendant = await deepestWorker.request("process.spawn", [descriptor("deepest-descendant")]);
+  const finalDescendantWorker = findWorker(finalDescendant.processId);
   await assert.rejects(
-    deepestWorker.request("process.startIndependent", [descriptor(9)]),
+    finalDescendantWorker.request("process.startIndependent", [descriptor(9)]),
     error => error.code === "ELOOP"
   );
+  await stopIndependentProcesses(env, "test.detached.recursion", "alice", roots);
 });
 
 test("independent starts have a rolling rate ceiling even when each process exits immediately", async () => {
@@ -208,11 +265,16 @@ test("independent starts have a rolling rate ceiling even when each process exit
     appId: "test.detached.rate", uid: "alice", sandboxMode: "strict"
   });
 
-  for (let index = 1; index <= 8; index += 1) {
-    const startPromise = env.systemServices.processStartIndependent(launcher, descriptor(index));
-    if (index === 2) await approveIndependentStarts(env);
-    const started = await startPromise;
-    env.systemServices.processSignal(launcher, started.processId, "SIGKILL");
+  const first = await env.systemServices.processStartIndependent(launcher, descriptor(1));
+  const secondPromise = env.systemServices.processStartIndependent(launcher, descriptor(2));
+  await approveIndependentStarts(env);
+  const second = await secondPromise;
+  await env.systemServices.processSignal(launcher, first.processId, "SIGKILL");
+  await env.systemServices.processSignal(launcher, second.processId, "SIGKILL");
+
+  for (let index = 3; index <= 8; index += 1) {
+    const started = await env.systemServices.processStartIndependent(launcher, descriptor(index));
+    await env.systemServices.processSignal(launcher, started.processId, "SIGKILL");
   }
 
   await assert.rejects(
@@ -222,4 +284,6 @@ test("independent starts have a rolling rate ceiling even when each process exit
   now += 60 * 1000;
   const afterWindow = await env.systemServices.processStartIndependent(launcher, descriptor(10));
   assert.equal(afterWindow.independent, true);
+  await env.systemServices.processSignal(launcher, afterWindow.processId, "SIGKILL");
+  await env.systemServices.processTerminate(launcher, "test_complete");
 });

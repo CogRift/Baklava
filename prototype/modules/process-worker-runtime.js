@@ -1,3 +1,4 @@
+import { applyApplicationWorkerCapabilityLockdown } from "./application-capability-lockdown.js";
 import { createWorkerCompositorRpc } from "./worker-compositor-rpc.js";
 
 let active = true;
@@ -132,8 +133,6 @@ const process = Object.freeze({
       return measureSync(callback, this, values);
     };
   },
-  spawn: descriptor => rpc("process.spawn", [descriptor]),
-  startIndependent: descriptor => rpc("process.startIndependent", [descriptor]),
   signal: (pid, signal = "SIGTERM") => rpc("process.signal", [pid, signal]),
   kill: (pid, signal = "SIGTERM") => rpc("process.signal", [pid, signal]),
   send(value) {
@@ -249,6 +248,7 @@ self.addEventListener("message", async function boot(event) {
     addControlListener("message", handleControlMessage);
     controlPort.start?.();
     installWorkerCloseLifecycle();
+    applyApplicationWorkerCapabilityLockdown(globalThis);
     const module = await import(message.entryUrl);
     const run = typeof module.default === "function" ? module.default : module.run;
     if (typeof run !== "function") {

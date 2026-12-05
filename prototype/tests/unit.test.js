@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { computeFlow, createNestedFlowModel } from "../modules/flow.js";
 import { getSharedElementTransform, springKeyframes } from "../modules/animation.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createCore } from "../core.js";
+import { createDemoBap } from "../modules/system-installer.js";
 
 test("layout: computes adaptive columns without viewport breakpoints", () => {
   const narrow = computeFlow([1, 2, 3], { availableWidth: 340, minItemWidth: 160, gap: 12 });
@@ -53,22 +55,27 @@ test("policy: request is pending until trusted UI approves", async () => {
 
 test("router: old pinned graph drains while stateless replacement becomes active", async () => {
   const env = createPrototypeEnvironment();
+  const packageFile = await createDemoBap(env.systemServices, {
+    id: "router.test", name: "Router Test", requested: ["audio.out.speaker"]
+  });
+  await env.core.installer.install(packageFile, true);
   const session = env.kernel.createSession({ appId: "router.test", uid: "u1" });
   const request = env.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
   await env.permissionsUI.decide(request.requestId, true);
 
+  const providerSession = await createAudioProviderSession(env);
   let finishOld;
   const oldHandler = {
     stateless: true,
     process: () => new Promise(resolve => { finishOld = () => resolve("old-frame"); })
   };
-  await env.core.router.attach(session, "audio.out.speaker", oldHandler);
+  await env.core.router.attach(providerSession, "audio.out.speaker", oldHandler);
   const oldFrame = env.core.router.process(session, "audio.out.speaker", {
     samples: new Float32Array(64), sampleRate: 48000
   });
   await Promise.resolve();
   const newHandler = { stateless: true, process: async () => "new-frame" };
-  const replaced = await env.core.router.replaceStateless(session, "audio.out.speaker", newHandler);
+  const replaced = await env.core.router.replaceStateless(providerSession, "audio.out.speaker", newHandler);
   assert.equal(replaced.swapped, true);
   assert.equal(env.core.router.status().retiredGraphs, 1);
   assert.equal(await env.core.router.process(session, "audio.out.speaker", {

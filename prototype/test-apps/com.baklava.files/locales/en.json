@@ -11,11 +11,19 @@
     "isolation": "APPLICATION DATA ISOLATION",
     "homeShort": "PERSONAL",
     "ownShort": "FILES DATA",
-    "otherShort": "APPLICATION"
+    "otherShort": "APPLICATION",
+    "system": "System root /",
+    "systemShort": "SYSTEM"
   },
   "other": {
     "placeholder": "Application ID",
-    "open": "Open"
+    "open": "Open",
+    "chooseApp": "Choose an application",
+    "syntheticToggle": "Add synthetic entries",
+    "syntheticTag": "MOCK",
+    "syntheticOnly": "This synthetic entry exists only in the test list and has no filesystem storage",
+    "reload": "Reload list",
+    "loaded": "Applications loaded"
   },
   "toolbar": {
     "refresh": "Refresh",
@@ -94,7 +102,11 @@
     "invalidTransfer": "The system returned an invalid file-transfer chunk. Please retry.",
     "fileTooLarge": "The file exceeds the 16 MiB size limit.",
     "treeLimit": "The operation touches too many items or a directory tree that is too deep.",
-    "unsupportedCopy": "Symbolic links and FIFOs cannot be copied between storage locations."
+    "unsupportedCopy": "Symbolic links and FIFOs cannot be copied between storage locations.",
+    "systemReadOnly": "A confirmed Root profile is required to modify system files",
+    "inventoryPermission": "Permission to read the application inventory was not granted",
+    "inventoryInvalid": "The system service returned an invalid application inventory",
+    "systemRootRequired": "A confirmed Root profile is required to modify system files"
   },
   "columns": {
     "name": "NAME",
@@ -113,6 +125,7 @@
     "ready": "No unsaved changes",
     "unsaved": "There are unsaved changes",
     "sessionInvalidated": "The editor session has ended. Close this screen and reopen the file.",
-    "invalidPath": "The file manager supplied an invalid file path."
+    "invalidPath": "The file manager supplied an invalid file path.",
+    "readOnly": "Read-only"
   }
 }

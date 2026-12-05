@@ -120,6 +120,13 @@ export class MemoryDurableStateStore {
       .map(([key, value]) => Object.freeze({ key, value: cloneAndMeasure(value) })));
   }
 
+  async count(prefix = "") {
+    if (typeof prefix !== "string" || prefix.length > 256) throw new KernelError("EINVAL", "Invalid durable prefix");
+    let total = 0;
+    for (const key of this.#records.keys()) if (key.startsWith(prefix)) total += 1;
+    return total;
+  }
+
   async listKeys(prefix = "") {
     if (typeof prefix !== "string" || prefix.length > 256) throw new KernelError("EINVAL", "Invalid durable prefix");
     return Object.freeze([...this.#records.keys()].filter(key => key.startsWith(prefix)).sort());
@@ -304,6 +311,30 @@ export class IndexedDbDurableStateStore {
       };
       request.onerror = () => reject(new KernelError("EIO", "IndexedDB list failed: " + request.error?.message));
       transaction.onabort = () => reject(new KernelError("EIO", "IndexedDB list transaction aborted"));
+    });
+  }
+
+  async count(prefix = "") {
+    if (typeof prefix !== "string" || prefix.length > 256) throw new KernelError("EINVAL", "Invalid durable prefix");
+    const db = await this.#open();
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(this.#storeName, "readonly");
+      const store = transaction.objectStore(this.#storeName);
+      const range = prefix && typeof globalThis.IDBKeyRange?.bound === "function"
+        ? globalThis.IDBKeyRange.bound(prefix, prefix + String.fromCharCode(0xFFFF), false, false)
+        : undefined;
+      if (range && typeof store.count === "function") {
+        const request = store.count(range);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(new KernelError("EIO", "IndexedDB count failed: " + request.error?.message));
+      } else {
+        const request = store.getAllKeys();
+        request.onsuccess = () => resolve(request.result.filter(key =>
+          typeof key === "string" && key.startsWith(prefix)
+        ).length);
+        request.onerror = () => reject(new KernelError("EIO", "IndexedDB count fallback failed: " + request.error?.message));
+      }
+      transaction.onabort = () => reject(new KernelError("EIO", "IndexedDB count transaction aborted"));
     });
   }
 

@@ -20,13 +20,27 @@
   overflow: auto;
   overscroll-behavior: contain;
   touch-action: none;
-  scrollbar-gutter: stable;
+  cursor: grab;
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+  -ms-overflow-style: none;
+}
+.system-editor-field__viewport::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.system-editor-field__viewport.is-panning {
+  cursor: grabbing !important;
+  user-select: none;
 }
 .system-editor-field__extent {
   position: relative;
   flex: 0 0 auto;
   min-width: 100%;
   min-height: 100%;
+  overflow: hidden;
+  background: transparent;
 }
 .system-editor-field__scene {
   position: relative;

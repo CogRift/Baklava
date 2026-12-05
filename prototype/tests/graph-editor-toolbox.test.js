@@ -15,6 +15,8 @@ test("Toolbox categories describe node responsibility, not security profile", ()
     [{ id: "system.filesystem.read", schemaLevel: "system" }, "storage"],
     [{ id: "Compositor", category: "System / Rendering", schemaLevel: "system" }, "interface"],
     [{ id: "app-value", kind: "constant", schemaLevel: "isolation" }, "data"],
+    [{ id: "audio.gain", kind: "registered", category: "Audio" }, "audio"],
+    [{ id: "audio.gain", kind: "registered", category: "Audio" }, "audio"],
     [{ id: "third-party-node", kind: "registered", category: "Application" }, "custom"]
   ];
 

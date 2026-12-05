@@ -9,7 +9,7 @@ function moduleSet() {
       on: noop,
       status: noop, reserveMemory: noop, releaseMemory: noop,
       storeRenderObject: noop, readRenderObject: noop, releaseRenderObject: noop,
-      beginCpuWork: noop, finishCpuWork: noop, spawn: noop, signal: noop, send: noop, exit: noop,
+      beginCpuWork: noop, finishCpuWork: noop, spawn: noop, startIndependent: noop, signal: noop, send: noop, exit: noop,
       heapAllocate: noop, heapWrite: noop, heapRead: noop, heapStoreObject: noop,
       heapLoadObject: noop, heapRelease: noop, accountExecution: noop
     },
@@ -23,7 +23,7 @@ function moduleSet() {
       attachMapBranch: noop, replaceMapBranch: noop, processMap: noop,
       replaceStateless: noop, attachPipelineNode: noop, detachPipelineNode: noop,
       status: () => ({ generation: 1 }), visualGraphRead: noop, visualGraphCommit: noop, subscribeVisualGraph: noop,
-      toolboxNodes: () => [], registerToolboxNodes: noop,
+      toolboxNodes: () => [], registerToolboxNodes: noop, unregisterToolboxNode: noop,
       registerGraphHandler: noop, unregisterGraphHandler: noop, executeGraph: noop
     },
     policy: { request: noop, ensure: noop, check: () => false, revoke: noop },
@@ -35,6 +35,7 @@ function moduleSet() {
       mkdir: noop, rmdir: noop, symlink: noop, readlink: noop, mkfifo: noop, fsync: noop },
     design: {
       render: noop, openPopup: noop, openDialog: noop, updatePopup: noop, closePopup: noop,
+      createEditorField: noop, attachEditorField: noop, releaseEditorField: noop,
       release: noop, releaseSession: noop, setThemeHandler: noop, setEffect: noop,
       setMD3Enabled: noop, setSeed: noop, status: noop
     },
@@ -69,6 +70,7 @@ test("maintainability §26.4: replace animation and router modules without chang
     subscribeVisualGraph: noop,
     toolboxNodes: () => [],
     registerToolboxNodes: noop,
+    unregisterToolboxNode: noop,
     registerGraphHandler: noop,
     unregisterGraphHandler: noop,
     executeGraph: noop

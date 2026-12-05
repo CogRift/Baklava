@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 
 function definitions(count, prefix = "generated") {
   return Array.from({ length: count }, (_, index) => ({
@@ -16,7 +16,7 @@ function definitions(count, prefix = "generated") {
 test("Toolbox registration grants up to ten nodes by the safe bootstrap right and gates bulk registration", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
+  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
   const session = env.kernel.createSession({
     appId: manifest.id, uid: "system", sandboxMode: "strict"
   });
@@ -83,7 +83,7 @@ test("Toolbox registration remains deny-by-default for applications without the 
 test("Toolbox registration preserves validated functional category metadata", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
+  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
   const session = env.kernel.createSession({
     appId: manifest.id, uid: "system", sandboxMode: "strict"
   });

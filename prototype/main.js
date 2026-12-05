@@ -167,7 +167,7 @@ function buildSpeakerHandler(gain) {
 async function attachSpeakerRoute() {
   if (!installed || routeAttached || !core.policy.check(installed.session, "audio.out.speaker")) return false;
   const handler = buildSpeakerHandler(hotSwapCount % 2 ? 0.35 : 0.7);
-  await core.router.attach(installed.session, "audio.out.speaker", handler);
+  await core.router.attach(env.systemSession, "audio.out.speaker", handler);
   routeAttached = true;
   $("#play-tone").disabled = false;
   $("#hot-swap").disabled = false;
@@ -213,7 +213,7 @@ async function onPackageUninstalled(record) {
     pendingPermissionId = null;
   }
   if (routeAttached) {
-    await core.router.detach(installed.session, "audio.out.speaker");
+    await core.router.detach(env.systemSession, "audio.out.speaker");
     routeAttached = false;
   }
   await core.policy.revoke(installed.session, "audio.out.speaker");
@@ -283,7 +283,7 @@ $("#hot-swap").addEventListener("click", async () => {
   try {
     hotSwapCount += 1;
     const next = buildSpeakerHandler(hotSwapCount % 2 ? 0.25 : 0.8);
-    const result = await core.router.replaceStateless(installed.session, "audio.out.speaker", next);
+    const result = await core.router.replaceStateless(env.systemSession, "audio.out.speaker", next);
     show($("#router-output"), "Stateless handler atomically replaced. New generation: " + result.generation);
     updateStatus();
   } catch (error) {
@@ -295,7 +295,7 @@ $("#write-alice").addEventListener("click", async () => {
   try {
     await core.scopedStore.writeTemp(aliceSession, "profile.txt", "Alice private state");
     await core.scopedStore.writeCache(aliceSession, "cache.txt", "Alice private cache");
-    show($("#scope-output"), "Written:\n/tmp/scoped/alice/scope.demo/profile.txt\n/cache/scoped/alice/scope.demo/cache.txt");
+    show($("#scope-output"), "Written:\n/tmp/scoped/alice/user/alice/scope.demo/profile.txt\n/cache/scoped/alice/user/alice/scope.demo/cache.txt");
   } catch (error) {
     show($("#scope-output"), error.code + ": " + error.message);
   }

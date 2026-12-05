@@ -32,6 +32,33 @@ const DATA = Object.freeze({
       label: { ru: "Шахматная сетка", en: "Checkerboard" },
       value: Object.freeze({ source: "mock", kind: "video-frame", width: 640, height: 480, frameRate: 30, pattern: "checkerboard" })
     })
+  ]),
+  "system.app-inventory.read": Object.freeze([
+    Object.freeze({
+      id: "apps.sample",
+      label: { ru: "Демо-приложения", en: "Demo applications" },
+      value: Object.freeze([
+        Object.freeze({ id: "mock.notes", name: "Заметки", version: "1.2.0" }),
+        Object.freeze({ id: "mock.gallery", name: "Галерея", version: "2.0.1" }),
+        Object.freeze({ id: "mock.music", name: "Музыка", version: "0.9.4" }),
+        Object.freeze({ id: "mock.weather", name: "Погода", version: "3.1.0" })
+      ])
+    }),
+    Object.freeze({
+      id: "apps.development",
+      label: { ru: "Набор разработчика", en: "Developer sample" },
+      value: Object.freeze([
+        Object.freeze({ id: "mock.debug-console", name: "Отладочная консоль", version: "0.1.0" }),
+        Object.freeze({ id: "mock.graph-studio", name: "Редактор графов", version: "0.8.0" }),
+        Object.freeze({ id: "mock.permission-lab", name: "Лаборатория разрешений", version: "0.2.0" }),
+        Object.freeze({ id: "mock.network-monitor", name: "Монитор сети", version: "1.0.0" })
+      ])
+    }),
+    Object.freeze({
+      id: "apps.empty",
+      label: { ru: "Пустой список", en: "Empty inventory" },
+      value: Object.freeze([])
+    })
   ])
 });
 

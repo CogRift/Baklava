@@ -2,10 +2,11 @@ import test from "node:test";
 import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { encodeRtosEnvelope } from "../modules/rtos-wire-format.js";
 
@@ -22,19 +23,19 @@ test("app installer moves a package between /apps and /priv-app without changing
     requested: ["audio.out.speaker"]
   });
 
-  assert.equal(app.namespace, "apps");
+  assert.equal(app.distribution, "apps");
   const oldSession = env.kernel.createSession({
     appId: app.id, uid: "local", sandboxMode: "standard", isPrivApp: false
   });
   assert.equal(oldSession.isPrivApp, false);
   assert.match(env.modules.apps.readEntry(app.id, app.entry), /Hello from a \.bap application/);
   await assert.rejects(
-    env.core.installer.move(app.id, "priv-app"),
+    env.core.installer.move(app.id, "system"),
     error => error.code === "EACCES"
   );
 
-  const privilegedNamespace = await env.core.installer.move(app.id, "priv-app", true);
-  assert.equal(privilegedNamespace.namespace, "priv-app");
+  const privilegedNamespace = await env.core.installer.move(app.id, "system", true);
+  assert.equal(privilegedNamespace.distribution, "system");
   assert.throws(
     () => env.core.policy.check(oldSession, "audio.out.speaker"),
     error => error.code === "ESTALE"
@@ -54,10 +55,10 @@ test("app installer moves a package between /apps and /priv-app without changing
   assert.match(env.systemServices.readInstalledAsset(app.id, "assets/icon.svg"), /<svg/);
 
   const ordinaryNamespace = await env.core.installer.move(app.id, "apps", true);
-  assert.equal(ordinaryNamespace.namespace, "apps");
-  assert.equal(env.core.apps.get(app.id).namespace, "apps");
-  assert.ok(env.kernel.audit.some(event => event.type === "app.namespace.move" &&
-    event.detail.from === "apps" && event.detail.to === "priv-app"));
+  assert.equal(ordinaryNamespace.distribution, "apps");
+  assert.equal(env.core.apps.get(app.id).distribution, "apps");
+  assert.ok(env.kernel.audit.some(event => event.type === "app.distribution.move" &&
+    event.detail.from === "apps" && event.detail.to === "system"));
 });
 
 test("moving elevated, root and system packages into /apps downgrades and revokes installation grants", async () => {
@@ -74,10 +75,10 @@ test("moving elevated, root and system packages into /apps downgrades and revoke
     });
     const installed = await env.core.installer.install(file, true, {
       mode,
-      target: "priv-app",
+      distribution: "system",
       privilegeConfirmed: true
     });
-    assert.equal(installed.namespace, "priv-app");
+    assert.equal(installed.distribution, "system");
     assert.equal(installed.installMode, mode);
     assert.ok(installed.autoGrantedCapabilities.includes("audio.out.speaker"));
 
@@ -106,8 +107,8 @@ test("moving elevated, root and system packages into /apps downgrades and revoke
     );
 
     const moved = await env.core.installer.move(appId, "apps", true);
-    assert.equal(moved.namespace, "apps");
-    assert.equal(moved.installTarget, "apps");
+    assert.equal(moved.distribution, "apps");
+    assert.equal(moved.distribution, "apps");
     assert.equal(moved.installMode, "isolation");
     assert.deepEqual(moved.autoGrantedCapabilities, []);
     assert.equal(moved.requested.includes("system-api.root.console"), false);
@@ -127,7 +128,7 @@ test("moving elevated, root and system packages into /apps downgrades and revoke
     assert.equal(env.kernel.hasGrant(ordinarySession, "system-api.execution.unsandboxed"), false);
 
     const meta = await env.durableStore.get("apps/" + appId + "/meta");
-    assert.equal(meta.namespace, "apps");
+    assert.equal(meta.distribution, "apps");
     assert.equal(meta.installMode, "isolation");
     assert.deepEqual(meta.autoGrantedCapabilities, []);
     assert.equal(await env.durableStore.get(
@@ -139,7 +140,7 @@ test("moving elevated, root and system packages into /apps downgrades and revoke
   }
 });
 
-test("session-scoped applications can move between namespaces without becoming persistent", async () => {
+test("session-scoped applications can move between distributions without becoming persistent", async () => {
   const env = createPrototypeEnvironment({
     durableStateStore: new MemoryDurableStateStore()
   });
@@ -152,18 +153,18 @@ test("session-scoped applications can move between namespaces without becoming p
     mode: "isolation",
     target: "session"
   });
-  assert.equal(installed.installTarget, "session");
-  assert.equal(installed.namespace, "apps");
+  assert.equal(installed.distribution, "session");
+  assert.equal(installed.distribution, "apps");
 
-  const privileged = await env.core.installer.move(installed.id, "priv-app", true);
-  assert.equal(privileged.namespace, "priv-app");
-  assert.equal(privileged.installTarget, "session");
+  const privileged = await env.core.installer.move(installed.id, "system", true);
+  assert.equal(privileged.distribution, "system");
+  assert.equal(privileged.distribution, "session");
   assert.equal(privileged.installMode, "isolation");
   assert.equal(await env.durableStore.get("apps/" + installed.id + "/meta"), null);
 
   const ordinary = await env.core.installer.move(installed.id, "apps", true);
-  assert.equal(ordinary.namespace, "apps");
-  assert.equal(ordinary.installTarget, "session");
+  assert.equal(ordinary.distribution, "apps");
+  assert.equal(ordinary.distribution, "session");
   assert.equal(await env.durableStore.get("apps/" + installed.id + "/meta"), null);
   assert.match(env.systemServices.readInstalledEntry(installed.id, "code/main.js"),
     /Hello from a \.bap application/);
@@ -185,24 +186,24 @@ test("each base-image package can move independently and retains trusted service
 
   const moved = await env.core.installer.move(appId, "apps", true);
   assert.equal(moved.baseImage, true);
-  assert.equal(moved.namespace, "apps");
-  assert.equal(moved.installTarget, "apps");
+  assert.equal(moved.distribution, "apps");
+  assert.equal(moved.distribution, "apps");
   assert.equal(serviceSession.isPrivApp, false,
-    "existing sessions observe namespace changes immediately");
+    "existing sessions observe distribution changes immediately");
   const liveInventory = await env.systemServices.processList(serviceSession);
   assert.ok(Array.isArray(liveInventory.processes),
     "trusted Resource Monitor still receives paginated inventory after moving to /apps");
 
-  const locationRecord = await storage.get("system/base-image-namespaces/" + appId);
-  assert.equal(locationRecord.namespace, "apps");
-  assert.equal(locationRecord.schema, "base-image-namespace-v1");
+  const locationRecord = await storage.get("system/base-image-distributions/" + appId);
+  assert.equal(locationRecord.distribution, "apps");
+  assert.equal(locationRecord.schema, "base-image-distribution-v1");
   assert.equal(typeof locationRecord.seal, "string");
 
   const restored = createPrototypeEnvironment({ durableStateStore: storage });
   await restored.ready;
   const restoredRecord = restored.core.installer.listPackages().find(item => item.id === appId);
   assert.equal(restoredRecord.baseImage, true);
-  assert.equal(restoredRecord.namespace, "apps");
+  assert.equal(restoredRecord.distribution, "apps");
 
   const restoredSession = restored.systemServices.processStart({
     appId,
@@ -213,14 +214,14 @@ test("each base-image package can move independently and retains trusted service
   });
   assert.equal(restoredSession.isPrivApp, false);
   assert.equal(restored.systemServices.grantCritical(restoredSession, "system.processes"), true,
-    "immutable base-image trust remains valid independently of namespace");
+    "immutable base-image trust remains valid independently of distribution");
   const restoredInventory = await restored.systemServices.processList(restoredSession);
   assert.ok(Array.isArray(restoredInventory.processes));
 
-  const movedBack = await restored.core.installer.move(appId, "priv-app", true);
-  assert.equal(movedBack.namespace, "priv-app");
+  const movedBack = await restored.core.installer.move(appId, "system", true);
+  assert.equal(movedBack.distribution, "system");
   assert.equal(restoredSession.isPrivApp, true);
-  assert.equal((await storage.get("system/base-image-namespaces/" + appId)).namespace, "priv-app");
+  assert.equal((await storage.get("system/base-image-distributions/" + appId)).distribution, "system");
 });
 
 test("permissions manager grants only requested permissions and revocation blocks the route", async () => {
@@ -247,7 +248,8 @@ test("permissions manager grants only requested permissions and revocation block
   assert.equal(granted.enabled, true);
   assert.equal(env.core.policy.check(session, "audio.out.speaker"), true);
 
-  await env.core.router.attach(session, "audio.out.speaker", {
+  const providerSession = await createAudioProviderSession(env);
+  await env.core.router.attach(providerSession, "audio.out.speaker", {
     stateless: true,
     process: async frame => ({ frames: frame.samples.length })
   });
@@ -288,7 +290,7 @@ test("security profile changes recompute automatic grants, invalidate sessions a
     requested: ["audio.out.speaker"]
   });
   const app = await env.core.installer.install(packageFile, true, {
-    mode: "quarantine", target: "apps"
+    mode: "quarantine", distribution: "user"
   });
   assert.equal(app.installMode, "quarantine");
 
@@ -348,7 +350,7 @@ test("Root and System profiles require /priv-app, confirmation and revoke their 
     error => error.code === "EACCES",
     "Root must not be enabled while an app is in /apps"
   );
-  await env.core.installer.move(app.id, "priv-app", true);
+  await env.core.installer.move(app.id, "system", true);
   await assert.rejects(
     env.systemServices.setAppSecurityMode(app.id, "root", false),
     error => error.code === "EACCES"
@@ -666,7 +668,7 @@ test("App Manager package inventory stays below the RTOS budget with many quaran
       assert.equal(page.total, fullPackages.length);
       assert.ok(page.items.every(record => !Object.hasOwn(record, "quarantineProfile")));
       assert.ok(page.items.every(record => typeof record.id === "string" &&
-        typeof record.name === "string" && typeof record.namespace === "string"));
+        typeof record.name === "string" && typeof record.distribution === "string"));
       inventory.push(...page.items);
       offset = page.nextOffset;
       pageCount += 1;
@@ -727,17 +729,17 @@ test("System Installer transfers native .bap Blob through the trusted Router gra
     assert.equal(preview.trust, "unverified-preview");
 
     const installed = await env.core.kernel.router.process(installerSession, "system.app-manager", {
-      action: "install", file, confirmed: true, mode: "quarantine", target: "apps"
+      action: "install", file, confirmed: true, mode: "quarantine", distribution: "user"
     });
     assert.equal(installed.id, "rtos.package-upload");
-    assert.equal(installed.namespace, "apps");
+    assert.equal(installed.distribution, "apps");
     assert.equal(Object.hasOwn(installed, "quarantineProfile"), false,
       "install must return the compact metadata DTO, not the private Kernel registry record");
 
     const moved = await env.core.kernel.router.process(installerSession, "system.app-manager", {
-      action: "move", appId: "rtos.package-upload", target: "priv-app", confirmed: true
+      action: "move", appId: "rtos.package-upload", distribution: "system", confirmed: true
     });
-    assert.equal(moved.namespace, "priv-app");
+    assert.equal(moved.distribution, "system");
     assert.equal(Object.hasOwn(moved, "quarantineProfile"), false,
       "move must also return only compact metadata");
   } finally {
@@ -749,7 +751,7 @@ test("System Installer transfers native .bap Blob through the trusted Router gra
 test("Installer move works through the live App Manager Router service", async () => {
   const env = createPrototypeEnvironment({ durableStateStore: new MemoryDurableStateStore() });
   const app = await installDemo(env, { id: "route.move.demo", name: "Route Move Demo", requested: [] });
-  const managerManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.app-manager");
+  const managerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
   const managerSession = env.systemServices.processStart({
     appId: managerManifest.id, uid: "system", sandboxMode: "strict", processName: "App Manager"
   });
@@ -759,7 +761,7 @@ test("Installer move works through the live App Manager Router service", async (
   const dispose = await startAppManagerService({
     core: env.core, session: managerSession, systemServices: env.systemServices
   });
-  const installerManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.installer");
+  const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
   const installerSession = env.systemServices.processStart({
     appId: installerManifest.id, uid: "system", sandboxMode: "strict", processName: "Installer"
   });
@@ -768,14 +770,124 @@ test("Installer move works through the live App Manager Router service", async (
   }
   try {
     const moved = await env.core.kernel.router.process(installerSession, "system.app-manager", {
-      action: "move", appId: app.id, target: "priv-app", confirmed: true
+      action: "move", appId: app.id, distribution: "system", confirmed: true
     });
     assert.equal(moved.id, app.id);
-    assert.equal(moved.namespace, "priv-app");
+    assert.equal(moved.distribution, "system");
     const inventory = await env.core.kernel.router.process(installerSession, "system.app-manager", {
       action: "list", offset: 0, limit: 48
     });
-    assert.equal(inventory.items.find(item => item.id === app.id)?.namespace, "priv-app");
+    assert.equal(inventory.items.find(item => item.id === app.id)?.distribution, "system");
+  } finally {
+    await dispose();
+  }
+});
+
+
+test("legacy PRIV APP install target selects a confirmed Privileged profile through App Manager Router", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  await env.ready;
+
+  const managerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
+  const managerSession = env.systemServices.processStart({
+    appId: managerManifest.id, uid: "system", sandboxMode: "strict", processName: "App Manager"
+  });
+  for (const capability of managerManifest.bootstrapCapabilities) {
+    env.systemServices.grantCritical(managerSession, capability);
+  }
+  const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
+  const installerSession = env.systemServices.processStart({
+    appId: installerManifest.id, uid: "system", sandboxMode: "strict", processName: "Installer"
+  });
+  for (const capability of installerManifest.bootstrapCapabilities) {
+    env.systemServices.grantCritical(installerSession, capability);
+  }
+  const dispose = await startAppManagerService({
+    core: env.core, session: managerSession, systemServices: env.systemServices
+  });
+
+  try {
+    const file = await createDemoBap(env.systemServices, {
+      id: "route.priv-app.install",
+      name: "PRIV APP compatibility install",
+      requested: ["files.system.read", "system.app-inventory.read"]
+    });
+    const installed = await env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "install", file, confirmed: true, mode: "isolation",
+      target: "priv-app", privilegeConfirmed: true
+    });
+
+    assert.equal(installed.distribution, "user",
+      "the compatibility target must not silently move a package into the shared System distribution");
+    assert.equal(installed.privilegeLevel, "privileged");
+    assert.deepEqual(installed.requested, ["files.system.read", "system.app-inventory.read"]);
+
+    const appSession = env.systemServices.processStart({
+      appId: installed.id, uid: "local", packageDistribution: "user",
+      sandboxMode: "standard", processName: "Privileged test app"
+    });
+    assert.equal(appSession.isPrivApp, true);
+    const pending = env.kernel.requestGrant(appSession, "files.system.read");
+    assert.equal(pending.status, "pending",
+      "a privileged-only manifest capability should enter the normal permission prompt flow");
+    await env.permissionsUI.decide(pending.requestId, true);
+    assert.equal(env.kernel.hasGrant(appSession, "files.system.read"), true);
+
+    // Exercise the current Installer UI contract: distribution and privilege are
+    // explicit fields; no legacy /priv-app target is sent by modern callers.
+    const explicitFile = await createDemoBap(env.systemServices, {
+      id: "route.priv-app.explicit", name: "Explicit Privileged profile install",
+      requested: ["system-api.dynarouter.edit"]
+    });
+    const explicit = await env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "install", file: explicitFile, confirmed: true, mode: "isolation",
+      privilegeLevel: "privileged", privilegeConfirmed: true
+    });
+    assert.equal(explicit.distribution, "user");
+    assert.equal(explicit.privilegeLevel, "privileged");
+    assert.deepEqual(explicit.requested, ["system-api.dynarouter.edit"]);
+
+    const normalFile = await createDemoBap(env.systemServices, {
+      id: "route.normal.install", name: "Normal compatibility install",
+      requested: ["files.system.read", "system.app-inventory.read"]
+    });
+    const normal = await env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "install", file: normalFile, confirmed: true, mode: "isolation", target: "apps"
+    });
+    assert.equal(normal.privilegeLevel, "normal");
+    assert.deepEqual(normal.requested, [], "Normal installation suppresses privileged-only manifest declarations");
+    const normalSession = env.systemServices.processStart({
+      appId: normal.id, uid: "local", packageDistribution: "user",
+      sandboxMode: "standard", processName: "Normal test app"
+    });
+    assert.throws(() => env.kernel.requestGrant(normalSession, "system.app-inventory.read"),
+      error => error.code === "EACCES" && /requires the Privileged or Root profile/.test(error.message));
+
+    const promoted = await env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "security-profile", appId: normal.id, distribution: "user",
+      installMode: "isolation", privilegeLevel: "privileged", privilegeConfirmed: true
+    });
+    assert.equal(promoted.privilegeLevel, "privileged",
+      "Installer must be able to change an existing User package's privilege profile without reinstalling its data");
+    assert.ok(promoted.requested.includes("system.app-inventory.read"),
+      "the existing signed manifest's privileged capability must become eligible after profile elevation");
+    const promotedSession = env.systemServices.processStart({
+      appId: normal.id, uid: "local", packageDistribution: "user",
+      sandboxMode: "standard", processName: "Promoted app"
+    });
+    const inventoryRequest = env.kernel.requestGrant(promotedSession, "system.app-inventory.read");
+    assert.equal(inventoryRequest.status, "pending",
+      "system.app-inventory.read must enter the trusted prompt once the app is Privileged");
+    await env.permissionsUI.decide(inventoryRequest.requestId, true);
+    assert.equal(env.kernel.hasGrant(promotedSession, "system.app-inventory.read"), true);
+
+    const noConsentFile = await createDemoBap(env.systemServices, {
+      id: "route.priv-app.no-consent", name: "PRIV APP without confirmation", requested: []
+    });
+    await assert.rejects(env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "install", file: noConsentFile, confirmed: true, mode: "isolation", target: "priv-app"
+    }), error => error.code === "EACCES" && /acknowledging the privilege warning/.test(error.message));
   } finally {
     await dispose();
   }

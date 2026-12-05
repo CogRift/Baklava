@@ -1,7 +1,7 @@
 import { KernelError } from "./contracts.js";
 import { isCompiledExecutionGraph } from "./graph-compiler.js";
 import { GraphThreadPool } from "./graph-thread-pool.js";
-import { GraphHandlerWorkerRuntime } from "./graph-handler-worker-runtime.js?v=0.1.0";
+import { GraphHandlerWorkerRuntime } from "./graph-handler-worker-runtime.js?v=0.1.1";
 
 const isExecution = port => (port?.channel || "data") === "execution";
 const dataEdges = graph => (graph?.edges || []).filter(edge => (edge.channel || "data") !== "execution");

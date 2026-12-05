@@ -4,22 +4,24 @@ import {
   graphSchema, createVisualGraph, createSetContainer, createSetContainerGraph,
   createMultiExecutionFieldGraph, createMultiExecutionContainer, createConstant, createValueOutput,
   createObjectOutput, createArrayOutput,
-  expandRepeatContainer, collectObjectArray, validatePortConnection
+  expandRepeatContainer, collectObjectArray, validatePortConnection, mergeMissingRoutes
 } from "../modules/graph-model.js";
 
 test("VisualGraph contains every registered Router path without a Kernel graph node", () => {
   const paths = [
-    "audio.out.speaker", "fs.io.transform", "ui.design", "network.egress",
+    "audio.out.speaker", "audio.fx.process", "system.audio-mixer", "fs.io.transform", "ui.design", "network.egress",
     "system.localization", "system.ui-design", "system.default-apps", "system.window-manager",
-    "system.app-manager", "system.permissions", "system.network", "system.cache",
+    "system.app-manager", "system.app-inventory", "system.permissions", "system.network", "system.cache",
     "system.filesystem"
   ];
   const graph = createVisualGraph(paths.map(id => ({ id, kind: "line", frame: "Request" })));
   const represented = new Set(graph.nodes.map(item => item.routePath).filter(Boolean));
   for (const path of paths) assert.ok(represented.has(path), path + " missing from VisualGraph");
   assert.equal(graph.id, "visual");
-  assert.equal(graph.schemaVersion, 13);
+  assert.equal(graph.schemaVersion, 16);
   assert.ok(graph.nodes.some(item => item.id === "network-driver"));
+  assert.ok(graph.nodes.some(item => item.routerEndpoint === true && item.routerRoute === "audio.fx.process"));
+  assert.ok(graph.nodes.some(item => item.routerResult === true && item.routerRoute === "audio.fx.process"));
   assert.equal(graph.nodes.some(item =>
     item.id === "kernel-core" || item.kind === "kernel-core" || item.kernelBoundary === true
   ), false, "Kernel must remain outside VisualGraph");
@@ -43,6 +45,21 @@ test("VisualGraph contains every registered Router path without a Kernel graph n
   }
   assert.equal(graph.nodes.some(item => item.id === "audio-speaker"), false);
   assert.equal(graph.nodes.some(item => item.id === "fs-transform-handler"), false);
+});
+
+test("VisualGraph v15 migrates the Kernel-owned system.audio-mixer endpoint", () => {
+  const previous = createVisualGraph([
+    { id: "audio.out.speaker", kind: "line", frame: "Float32Array" }
+  ]);
+  previous.schemaVersion = 15;
+  previous.nodes = previous.nodes.filter(item => item.routePath !== "system.audio-mixer");
+  previous.edges = previous.edges.filter(edge =>
+    previous.nodes.some(item => item.id === edge.from) && previous.nodes.some(item => item.id === edge.to));
+  const migrated = mergeMissingRoutes(previous, graphSchema);
+  assert.equal(migrated.migrated, true);
+  assert.ok(migrated.addedRoutes.includes("system.audio-mixer"));
+  assert.ok(migrated.graph.nodes.some(item => item.routerEndpoint === true && item.routerRoute === "system.audio-mixer"));
+  assert.ok(migrated.graph.nodes.some(item => item.routerResult === true && item.routerRoute === "system.audio-mixer"));
 });
 
 test("ui.design is a real SemanticVDOM → Renderer → Compositor → Display Effects → Screen graph", () => {

@@ -19,12 +19,15 @@ export async function mountInstaller(root, { core, session }) {
   ]);
   const i18n = await resolveLocalizer(core, session, { ru, en });
   const t = (key, values = {}) => i18n.t(key, values);
+  const packageRef = app => [app.distribution, app.ownerUid, app.id].join("|");
+  const activeOwnerUid = session.userUid || session.uid;
+  const getPackage = ref => installed.find(app => packageRef(app) === ref) || null;
   const documentRef = root.ownerDocument;
   root.classList.add("package-manager");
   let selectedFile = null;
   let preview = null;
   let installMode = "quarantine";
-  let installTarget = "apps";
+  let privilegeLevel = "normal";
   let busy = false;
   let message = "";
   let disposed = false;
@@ -36,7 +39,7 @@ export async function mountInstaller(root, { core, session }) {
   let renderRevision = 0;
   let renderQueue = Promise.resolve();
   let searchQuery = "";
-  let namespaceFilter = "all";
+  let distributionFilter = "all";
   let repositoryBusy = false;
   let repositoryChecked = false;
   let repositoryError = "";
@@ -128,10 +131,14 @@ export async function mountInstaller(root, { core, session }) {
       const seen = new Set();
       for (const item of catalogue.packages) {
         if (!item || typeof item.id !== "string" || typeof item.version !== "string" ||
-            typeof item.url !== "string" || typeof item.filename !== "string" ||
-            seen.has(item.id)) throw new Error("Invalid or duplicated repository package descriptor");
+            typeof item.url !== "string" || typeof item.filename !== "string" || seen.has(item.id)) {
+          throw new Error("Invalid or duplicated repository package descriptor");
+        }
         seen.add(item.id);
-        const installedApp = installed.find(app => app.id === item.id);
+        const expectedDistribution = item.systemPackage === true ? "system" : "user";
+        const installedApp = installed.find(app => app.id === item.id &&
+          app.distribution === expectedDistribution &&
+          (expectedDistribution === "system" || app.ownerUid === activeOwnerUid));
         if (!installedApp || installedApp.protected === true ||
             compareBapVersions(item.version, installedApp.version) <= 0) continue;
         const packageUrl = new URL(item.url, repositoryUrl);
@@ -139,11 +146,13 @@ export async function mountInstaller(root, { core, session }) {
             !/^\/(?:system-packages|releases)\/[a-z0-9._/-]+\.bap$/i.test(packageUrl.pathname)) {
           throw new Error("Repository package URL is outside the trusted package directories");
         }
-        next.set(item.id, {
+        next.set(packageRef(installedApp), {
           id: item.id,
           version: item.version,
           filename: item.filename,
           url: packageUrl.href,
+          distribution: installedApp.distribution,
+          ownerUid: installedApp.ownerUid,
           systemPackage: item.systemPackage === true
         });
       }
@@ -161,19 +170,21 @@ export async function mountInstaller(root, { core, session }) {
     }
   }
 
-  async function updateFromRepository(appId, anchorId = "") {
+  async function updateFromRepository(appRef, anchorId = "") {
     if (busy || repositoryBusy) return;
-    const update = repositoryUpdates.get(appId);
-    const current = installed.find(app => app.id === appId);
+    const current = getPackage(appRef);
+    const appId = current?.id;
+    const update = appId ? repositoryUpdates.get(appRef) : null;
     if (!update || !current) return;
-    pendingAction = { type: "repository-update", appId, name: current.name, version: update.version, anchorId };
+    pendingAction = { type: "repository-update", appRef, name: current.name, version: update.version, anchorId };
     await render();
   }
 
-  async function confirmRepositoryUpdate(appId) {
+  async function confirmRepositoryUpdate(appRef) {
     if (busy || repositoryBusy) return;
-    const update = repositoryUpdates.get(appId);
-    const current = installed.find(app => app.id === appId);
+    const current = getPackage(appRef);
+    const appId = current?.id;
+    const update = appId ? repositoryUpdates.get(appRef) : null;
     if (!update || !current) return;
     busy = true;
     message = t("updating", { name: current.name, version: update.version });
@@ -196,9 +207,9 @@ export async function mountInstaller(root, { core, session }) {
         throw new Error("Downloaded package identity, version or signature does not match the repository");
       }
       const result = await core.kernel.router.process(session, "system.app-manager", {
-        action: "update", file, confirmed: true
+        action: "update", file, confirmed: true, distribution: current.distribution
       });
-      repositoryUpdates.delete(appId);
+      repositoryUpdates.delete(appRef);
       message = t("updatedMessage", { name: result.name, version: result.version });
     } catch (error) {
       message = t("updateError", { error: error?.message || error });
@@ -212,32 +223,41 @@ export async function mountInstaller(root, { core, session }) {
     if (disposed) return;
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     const visiblePackages = installed.filter(app => {
-      if (namespaceFilter !== "all" && app.namespace !== namespaceFilter) return false;
+      if (distributionFilter !== "all" && app.distribution !== distributionFilter) return false;
       if (!normalizedQuery) return true;
-      return [app.name, app.id, app.version].some(value =>
+      return [app.name, app.id, app.version, app.ownerUid, app.privilegeLevel].some(value =>
         String(value || "").toLocaleLowerCase().includes(normalizedQuery)
       );
     });
-    visiblePackages.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+    visiblePackages.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)) ||
+      String(a.distribution).localeCompare(String(b.distribution)) || String(a.ownerUid).localeCompare(String(b.ownerUid)));
     const cards = visiblePackages.length ? visiblePackages.map(app => {
-      const location = app.namespace === "priv-app" ? "/priv-app" : "/apps";
-      const installScope = app.installTarget === "session" ? " · " + t("targetSession") : "";
-      const moveLabel = app.namespace === "priv-app" ? t("moveToApps") : t("moveToPrivApp");
-      const packageType = app.baseImage === true ? t("systemPackage") : t("userPackage");
-      const update = app.protected === true ? null : repositoryUpdates.get(app.id);
+      const ref = packageRef(app);
+      const location = app.distribution === "system"
+        ? `/system/apps/${app.id}`
+        : `/users/${app.ownerUid}/apps/${app.id}`;
+      const moveLabel = app.distribution === "system" ? t("moveToUser") : t("moveToSystem");
+      const packageType = app.distribution === "system" ? t("systemPackage") : t("userPackage");
+      const update = app.protected === true ? null : repositoryUpdates.get(ref);
       const icon = getSystemAppIcon(app.id);
-      const actions = app.protected === true ? [] : [
-        Button(moveLabel, "move", app.id, "tonal", busy || repositoryBusy, "move:" + app.id),
-        ...(update ? [Button(t("updateTo", { version: update.version }), "update-repository", app.id,
-          "filled", busy || repositoryBusy, "update:" + app.id)] : []),
-        Button(t("uninstall"), "uninstall", app.id, "text", busy || repositoryBusy, "uninstall:" + app.id)
+      const actions = [
+        ...(!app.protected ? [
+          Button(moveLabel, "move", ref, "tonal", busy || repositoryBusy, "move:" + ref),
+          ...(update ? [Button(t("updateTo", { version: update.version }), "update-repository", ref,
+            "filled", busy || repositoryBusy, "update:" + ref)] : [])
+        ] : []),
+        Button(t("uninstall"), "uninstall", ref, "text", busy || repositoryBusy, "uninstall:" + ref)
       ];
       const fileSummary = Number.isSafeInteger(app.fileCount) && app.fileCount > 0
         ? " · " + app.fileCount + " " + t("files") : "";
+      const privilege = t("privilege" + String(app.privilegeLevel || "normal")[0].toUpperCase() +
+        String(app.privilegeLevel || "normal").slice(1));
+      const profile = t("mode" + String(app.installMode || "isolation")[0].toUpperCase() +
+        String(app.installMode || "isolation").slice(1));
       return Card(
         icon.glyph + "  " + app.name,
         app.id + " · " + app.version,
-        packageType + " · " + location + fileSummary + installScope +
+        packageType + " · " + location + " · " + privilege + " · " + profile + fileSummary +
           (app.protected === true ? " · " + t("protectedSystemComponent") : ""),
         actions
       );
@@ -265,23 +285,23 @@ export async function mountInstaller(root, { core, session }) {
               { value: "quarantine", label: t("modeQuarantine") },
               { value: "isolation", label: t("modeIsolation") },
               { value: "elevated", label: t("modeElevated") },
-              { value: "root", label: t("modeRoot") },
-              { value: "system", label: t("modeSystem") }
+              { value: "root", label: t("modeRoot") }
             ]
           }),
           node("Select", {
-            label: t("installTargetLabel"),
-            value: installTarget,
-            fieldKey: "install-target",
+            label: t("privilegeLevelLabel"),
+            value: privilegeLevel,
+            fieldKey: "privilege-level",
             options: [
-              { value: "session", label: t("targetSession") },
-              { value: "apps", label: "/apps" },
-              { value: "priv-app", label: "/priv-app" }
+              { value: "normal", label: t("privilegeNormal") },
+              { value: "privileged", label: t("privilegePrivileged") },
+              { value: "root", label: t("privilegeRoot") }
             ]
           }),
+          node("Text", { value: t("userDistributionNotice"), tone: "muted", size: "small" }),
           Row([
             Button(t("cancel"), "cancel", "", "text"),
-            ...(installed.some(app => app.id === preview.id)
+            ...(installed.some(app => app.id === preview.id && app.distribution === "user" && app.ownerUid === activeOwnerUid)
               ? [Button(t("update"), "update-local", "", "filled", busy, "update-local:" + preview.id)]
               : [Button(t("install"), "install", "", "filled", busy, "install:" + preview.id)])
           ])
@@ -299,19 +319,20 @@ export async function mountInstaller(root, { core, session }) {
       }),
       node("SegmentedControl", {
         label: "",
-        value: namespaceFilter,
-        fieldKey: "namespace-filter",
+        value: distributionFilter,
+        fieldKey: "distribution-filter",
         options: [
           { value: "all", label: t("allLocations") },
-          { value: "apps", label: t("ordinaryPackages") },
-          { value: "priv-app", label: t("privilegedPackages") }
+          { value: "system", label: t("systemDistribution") },
+          { value: "user", label: t("userDistribution") }
         ]
       }),
       ...(visiblePackages.length ? cards : [Card(t("noMatches"), "", "")]),
       ...(pendingUninstall ? [AnchoredDialog({
         anchorId: pendingUninstall.anchorId,
         title: t("uninstallDialogTitle"),
-        body: t(pendingUninstall.baseImage === true ? "uninstallSystemWarning" : "uninstallWarning", {
+        body: t(pendingUninstall.protected === true ? "uninstallCriticalSystemWarning" :
+          pendingUninstall.distribution === "system" ? "uninstallSystemWarning" : "uninstallWarning", {
           name: pendingUninstall.name,
           appId: pendingUninstall.id
         }),
@@ -319,24 +340,26 @@ export async function mountInstaller(root, { core, session }) {
       }, [
         Row([
           Button(t("cancel"), "cancel-uninstall", "", "text"),
-          Button(t("confirmUninstall"), "confirm-uninstall", pendingUninstall.id, "tonal", busy)
+          Button(t("confirmUninstall"), "confirm-uninstall", pendingUninstall.ref, "tonal", busy)
         ])
       ])] : []),
       ...(pendingAction ? [AnchoredDialog({
         anchorId: pendingAction.anchorId,
-        title: t(pendingAction.type === "privileged-install" ? "privilegedInstallTitle" : "confirmActionTitle"),
+        title: t(["privileged-install", "privileged-update"].includes(pendingAction.type) ? "privilegedInstallTitle" : "confirmActionTitle"),
         body: pendingAction.type === "privileged-install"
           ? t("privilegedInstallWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)) })
+          : pendingAction.type === "privileged-update"
+            ? t("privilegedProfileChangeWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)), privilege: t("privilege" + privilegeLevel[0].toUpperCase() + privilegeLevel.slice(1)) })
           : pendingAction.type === "move"
-            ? (pendingAction.target === "priv-app"
-              ? t("moveWarning", { name: pendingAction.name })
-              : t("moveToAppsWarning", { name: pendingAction.name }))
+            ? (pendingAction.targetDistribution === "system"
+              ? t("moveToSystemWarning", { name: pendingAction.name })
+              : t("moveToUserWarning", { name: pendingAction.name }))
             : t("updateWarning", { name: pendingAction.name, version: pendingAction.version }),
         placement: "auto"
       }, [
         Row([
           Button(t("cancel"), "cancel-action", "", "text"),
-          Button(t("confirmAction"), "confirm-action", pendingAction.appId || "", "filled", busy)
+          Button(t("confirmAction"), "confirm-action", pendingAction.appRef || "", "filled", busy)
         ])
       ])] : [])
     ];
@@ -386,6 +409,11 @@ export async function mountInstaller(root, { core, session }) {
         file
       });
       selectedFile = file;
+      const current = installed.find(app => app.id === preview.id &&
+        app.distribution === "user" && app.ownerUid === activeOwnerUid);
+      installMode = current?.installMode || "quarantine";
+      privilegeLevel = current?.privilegeLevel || "normal";
+      privilegedInstallConfirmed = false;
       message = t("confirm");
     } catch (error) {
       selectedFile = null;
@@ -399,7 +427,7 @@ export async function mountInstaller(root, { core, session }) {
 
   async function installSelected(anchorId = "") {
     if (!selectedFile || !preview || busy) return;
-    const requiresPrivilegeConfirmation = ["elevated", "root", "system"].includes(installMode);
+    const requiresPrivilegeConfirmation = ["elevated", "root"].includes(installMode) || privilegeLevel !== "normal";
     if (requiresPrivilegeConfirmation && !privilegedInstallConfirmed) {
       pendingAction = { type: "privileged-install", mode: installMode, anchorId };
       await render();
@@ -416,7 +444,7 @@ export async function mountInstaller(root, { core, session }) {
         file: selectedFile,
         confirmed: true,
         mode: installMode,
-        target: installTarget,
+        privilegeLevel,
         privilegeConfirmed
       });
       selectedFile = null;
@@ -425,7 +453,8 @@ export async function mountInstaller(root, { core, session }) {
       message = t("installedMessage", { name: result.name, version: result.version }) +
         " · " + t("installationProfile") + ": " +
         t("mode" + result.installMode[0].toUpperCase() + result.installMode.slice(1)) +
-        " · " + (result.installTarget === "session" ? t("targetSession") : "/" + result.installTarget);
+        " · " + t("userDistribution") + " · " +
+        t("privilege" + result.privilegeLevel[0].toUpperCase() + result.privilegeLevel.slice(1));
     } catch (error) {
       message = t("installError", { error: error.message || error });
     } finally {
@@ -434,26 +463,51 @@ export async function mountInstaller(root, { core, session }) {
     }
   }
 
-  async function updateSelected() {
+  async function updateSelected(anchorId = "") {
     if (!selectedFile || !preview || busy) return;
-    const current = installed.find(app => app.id === preview.id);
+    const current = installed.find(app => app.id === preview.id &&
+      app.distribution === "user" && app.ownerUid === activeOwnerUid);
     if (!current) return;
-    if (compareBapVersions(preview.version, current.version) <= 0) {
+    const versionOrder = compareBapVersions(preview.version, current.version);
+    const profileChanged = current.privilegeLevel !== privilegeLevel ||
+      (current.installMode || "isolation") !== installMode;
+    if (versionOrder <= 0 && !profileChanged) {
       message = t("alreadyCurrent", { version: current.version });
       await render();
       return;
     }
+    const privilegeRaised = ["normal", "privileged", "root"].indexOf(privilegeLevel) >
+      ["normal", "privileged", "root"].indexOf(current.privilegeLevel || "normal");
+    const modeElevated = ["elevated", "root"].includes(installMode) && installMode !== current.installMode;
+    const requiresPrivilegeConfirmation = privilegeRaised || modeElevated;
+    if (requiresPrivilegeConfirmation && !privilegedInstallConfirmed) {
+      pendingAction = { type: "privileged-update", mode: installMode, anchorId };
+      await render();
+      return;
+    }
+    const privilegeConfirmed = requiresPrivilegeConfirmation && privilegedInstallConfirmed;
+    privilegedInstallConfirmed = false;
     busy = true;
-    message = t("updating", { name: current.name, version: preview.version });
+    message = versionOrder > 0
+      ? t("updating", { name: current.name, version: preview.version })
+      : t("updatingProfile", { name: current.name });
     try {
       await render();
-      const result = await core.kernel.router.process(session, "system.app-manager", {
-        action: "update", file: selectedFile, confirmed: true
-      });
+      const result = versionOrder > 0
+        ? await core.kernel.router.process(session, "system.app-manager", {
+            action: "update", file: selectedFile, confirmed: true, distribution: current.distribution,
+            ...(profileChanged ? { installMode, privilegeLevel, privilegeConfirmed } : {})
+          })
+        : await core.kernel.router.process(session, "system.app-manager", {
+            action: "security-profile", appId: current.id, distribution: current.distribution,
+            installMode, privilegeLevel, privilegeConfirmed
+          });
       selectedFile = null;
       preview = null;
       fileInput.value = "";
-      message = t("updatedMessage", { name: result.name, version: result.version });
+      message = profileChanged && versionOrder <= 0
+        ? t("profileUpdatedMessage", { name: result.name, privilege: t("privilege" + result.privilegeLevel[0].toUpperCase() + result.privilegeLevel.slice(1)) })
+        : t("updatedMessage", { name: result.name, version: result.version });
     } catch (error) {
       message = t("updateError", { error: error?.message || error });
     } finally {
@@ -462,33 +516,30 @@ export async function mountInstaller(root, { core, session }) {
     }
   }
 
-  async function moveApp(appId, anchorId = "") {
+  async function moveApp(appRef, anchorId = "") {
     if (busy) return;
-    const app = installed.find(item => item.id === appId);
-    if (!app) return;
-    const target = app.namespace === "priv-app" ? "apps" : "priv-app";
-    pendingAction = { type: "move", appId, name: app.name, target, anchorId };
+    const app = getPackage(appRef);
+    if (!app || app.protected === true) return;
+    const targetDistribution = app.distribution === "system" ? "user" : "system";
+    pendingAction = { type: "move", appRef, name: app.name, targetDistribution, anchorId };
     await render();
   }
 
-  async function performMoveApp(appId, target) {
+  async function performMoveApp(appRef, targetDistribution) {
     if (busy) return;
-    const app = installed.find(item => item.id === appId);
+    const app = getPackage(appRef);
     if (!app) return;
+    const appId = app.id;
     busy = true;
-    message = t("moving", { name: app.name });
     try {
       await render();
       const moved = await core.kernel.router.process(session, "system.app-manager", {
-        action: "move",
-        appId,
-        target,
+        action: "move", appId,
+        sourceDistribution: app.distribution,
+        targetDistribution,
         confirmed: true
       });
-      message = t("moved", {
-        name: moved.name,
-        location: moved.namespace === "priv-app" ? "/priv-app" : "/apps"
-      });
+      message = t("moved", { name: moved.name, location: moved.location });
     } catch (error) {
       message = t("moveError", { error: error.message || error });
     } finally {
@@ -504,33 +555,41 @@ export async function mountInstaller(root, { core, session }) {
     if (action.type === "privileged-install") {
       privilegedInstallConfirmed = true;
       await installSelected();
+    } else if (action.type === "privileged-update") {
+      privilegedInstallConfirmed = true;
+      await updateSelected(action.anchorId || "");
     } else if (action.type === "move") {
-      await performMoveApp(action.appId, action.target);
+      await performMoveApp(action.appRef, action.targetDistribution);
     } else if (action.type === "repository-update") {
-      await confirmRepositoryUpdate(action.appId);
+      await confirmRepositoryUpdate(action.appRef);
     }
   }
 
-  async function uninstallApp(appId, anchorId = "") {
+  async function uninstallApp(appRef, anchorId = "") {
     if (busy) return;
-    const app = installed.find(item => item.id === appId);
+    const app = getPackage(appRef);
     if (!app) return;
-    pendingUninstall = { ...app, anchorId };
+    pendingUninstall = { ...app, ref: appRef, anchorId };
     await render();
   }
 
-  async function confirmUninstallApp(appId) {
+  async function confirmUninstallApp(appRef) {
     if (busy) return;
-    const app = installed.find(item => item.id === appId);
-    if (!app || pendingUninstall?.id !== appId) return;
+    const app = getPackage(appRef);
+    if (!app || pendingUninstall?.ref !== appRef) return;
     busy = true;
     pendingUninstall = null;
     message = t("uninstalling", { name: app.name });
     try {
       await render();
-      await core.kernel.router.process(session, "system.app-manager", { action: "uninstall", appId });
-      repositoryUpdates.delete(appId);
-      message = t("uninstalled", { appId });
+      await core.kernel.router.process(session, "system.app-manager", {
+        action: "uninstall",
+        appId: app.id,
+        distribution: app.distribution,
+        maintenanceConfirmed: true
+      });
+      repositoryUpdates.delete(packageRef(app));
+      message = t("uninstalled", { appId: app.id });
     } catch (error) {
       message = t("uninstallError", { error: error.message || error });
     } finally {
@@ -541,20 +600,18 @@ export async function mountInstaller(root, { core, session }) {
 
   const handleChange = event => {
     const field = event.target?.dataset?.graphField;
-    if (field === "namespace-filter") {
-      namespaceFilter = ["all", "apps", "priv-app"].includes(event.target.value)
+    if (field === "distribution-filter") {
+      distributionFilter = ["all", "system", "user"].includes(event.target.value)
         ? event.target.value : "all";
       render().catch(showError);
     } else if (field === "install-mode") {
       installMode = event.target.value;
-      if (["root", "system"].includes(installMode)) installTarget = "priv-app";
+      if (installMode === "root") privilegeLevel = "root";
       render().catch(showError);
-    } else if (field === "install-target") {
-      installTarget = event.target.value;
-      if (["root", "system"].includes(installMode) && installTarget !== "priv-app") {
-        installTarget = "priv-app";
-        render().catch(showError);
-      }
+    } else if (field === "privilege-level") {
+      privilegeLevel = ["normal", "privileged", "root"].includes(event.target.value)
+        ? event.target.value : "normal";
+      render().catch(showError);
     }
   };
 
@@ -582,11 +639,11 @@ export async function mountInstaller(root, { core, session }) {
   };
 
   const handleClick = event => {
-    const segment = event.target.closest?.("[data-segment-field='namespace-filter'] [data-segment-value]");
+    const segment = event.target.closest?.("[data-segment-field='distribution-filter'] [data-segment-value]");
     if (segment && root.contains(segment)) {
       const next = segment.dataset.segmentValue;
-      if (["all", "apps", "priv-app"].includes(next) && next !== namespaceFilter) {
-        namespaceFilter = next;
+      if (["all", "system", "user"].includes(next) && next !== distributionFilter) {
+        distributionFilter = next;
         render().catch(showError);
       }
       return;
@@ -617,7 +674,7 @@ export async function mountInstaller(root, { core, session }) {
     } else if (action === "confirm-uninstall") {
       confirmUninstallApp(appId).catch(showError);
     } else if (action === "install") installSelected(anchorId).catch(showError);
-    else if (action === "update-local") updateSelected().catch(showError);
+    else if (action === "update-local") updateSelected(anchorId).catch(showError);
     else if (action === "check-updates") checkForUpdates().catch(showError);
     else if (action === "update-repository") updateFromRepository(appId, anchorId).catch(showError);
     else if (action === "move") moveApp(appId, anchorId).catch(showError);

@@ -53,11 +53,44 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     category: "media",
     label: { ru: "Вывод звука", en: "Audio output" },
     description: {
-      ru: "Воспроизведение звука через системный аудиовыход.",
-      en: "Play audio through the system output."
+      ru: "Воспроизведение звука через системный аудиомикшер с категорией и индивидуальной громкостью приложения.",
+      en: "Play audio through the system mixer with category and per-app volume controls."
     },
     managed: true,
     scoped: true
+  }),
+  Object.freeze({
+    id: "audio.out.notification",
+    category: "media",
+    label: { ru: "Звуковые уведомления", en: "Audio notifications" },
+    description: {
+      ru: "Вывод звуков уведомлений через отдельный системный канал.",
+      en: "Output notification sounds through the dedicated system channel."
+    },
+    managed: true,
+    scoped: true
+  }),
+  Object.freeze({
+    id: "audio.out.alarm",
+    category: "media",
+    label: { ru: "Звуковые будильники", en: "Audio alarms" },
+    description: {
+      ru: "Вывод сигналов будильника через отдельный системный канал.",
+      en: "Output alarm sounds through the dedicated system channel."
+    },
+    managed: true,
+    scoped: true
+  }),
+  Object.freeze({
+    id: "audio.fx.process",
+    category: "media",
+    label: { ru: "Обработка аудиосигнала", en: "Audio signal processing" },
+    description: {
+      ru: "Передача аудиобуферов системному DSP-маршруту. Не предоставляет прямого доступа к аудиоустройству.",
+      en: "Send audio buffers through the system DSP route. Does not grant direct access to an audio device."
+    },
+    managed: true,
+    scoped: false
   }),
   Object.freeze({
     id: "files.user.read",
@@ -131,6 +164,32 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     dangerous: true
   }),
   Object.freeze({
+    id: "files.system.read",
+    privAppOnly: true,
+    category: "files",
+    label: { ru: "Просмотр системной файловой системы", en: "Browse the system filesystem" },
+    description: {
+      ru: "Чтение системного дерева /. Домашние файлы, личные данные приложений, секретный раздел и временные области процессов остаются отдельно защищены.",
+      en: "Read access to the / system tree. Personal files, application data, the security mount and process-scoped temporary areas remain separately protected."
+    },
+    managed: true,
+    scoped: false,
+    dangerous: true
+  }),
+  Object.freeze({
+    id: "files.system.write",
+    privAppOnly: true,
+    category: "dangerous",
+    label: { ru: "Изменение системных файлов (Root)", en: "Modify system files (Root)" },
+    description: {
+      ru: "Запись, создание, переименование и удаление файлов системных разделов. Выдаётся только приложению в подтверждённом профиле Root; не открывает /users, /security и внутренний VDOM.",
+      en: "Write, create, rename and delete files in system mounts. Granted only to an app in the confirmed Root profile; does not expose /users, /security or the internal VDOM."
+    },
+    managed: true,
+    scoped: false,
+    dangerous: true
+  }),
+  Object.freeze({
     id: "fs.io.transform",
     category: "files",
     label: { ru: "Преобразование файлов", en: "File transformation" },
@@ -183,6 +242,20 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     description: { ru: "Установка, обновление, перенос и удаление приложений через системный менеджер.", en: "Install, update, move and remove applications through the system manager." },
     managed: true,
     scoped: false
+  }),
+  Object.freeze({
+    id: "system.app-inventory.read",
+    category: "system",
+    dangerous: false,
+    label: { ru: "Список приложений", en: "Application list" },
+    description: {
+      ru: "Чтение списка приложений и общедоступных метаданных. В запросе можно выбрать реальные или фиктивные данные; разрешение не даёт права управлять приложениями.",
+      en: "Read application names and public metadata. The permission prompt lets the user choose real or mock data; it does not grant application-management powers."
+    },
+    managed: true,
+    scoped: false,
+    mockable: true,
+    mockIds: ["apps.sample", "apps.development", "apps.empty"]
   }),
   Object.freeze({
     id: "system.permissions",
@@ -406,13 +479,13 @@ export const APP_PERMISSION_IDS = Object.freeze(
   ).map(item => item.id)
 );
 
-export const PRIV_APP_PERMISSION_IDS = Object.freeze(
+export const PRIVILEGED_PERMISSION_IDS = Object.freeze(
   APP_PERMISSION_CATALOG.filter(item => item.managed && item.privAppOnly === true).map(item => item.id)
 );
 
 export const REQUESTABLE_PERMISSION_IDS = Object.freeze([
   ...APP_PERMISSION_IDS,
-  ...PRIV_APP_PERMISSION_IDS
+  ...PRIVILEGED_PERMISSION_IDS
 ]);
 
 export function findAppPermission(id) {

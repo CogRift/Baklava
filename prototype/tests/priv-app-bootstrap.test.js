@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
 import { ensureSystemPermissions } from "../modules/system-permissions.js";
 
@@ -10,7 +10,7 @@ test("trusted base-image system services and UI receive only their explicit safe
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
 
-  for (const manifest of PRIV_APP_MANIFESTS) {
+  for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
     const session = env.kernel.createSession({
       appId: manifest.id, uid: "system", sandboxMode: "strict"
     });
@@ -47,7 +47,7 @@ test("trusted base-image system services and UI receive only their explicit safe
   }
 });
 
-test("bootstrap grants reject non-system sessions, undeclared capabilities and arbitrary priv-app packages", async () => {
+test("bootstrap grants reject non-system identities, undeclared capabilities and arbitrary User packages", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
 
@@ -85,22 +85,24 @@ test("bootstrap grants reject non-system sessions, undeclared capabilities and a
 
   const packageFile = await createDemoBap(env.systemServices, {
     id: "user.privileged-looking",
-    name: "Ordinary package moved to priv-app",
+    name: "Ordinary User-distributed privileged package",
     requested: []
   });
-  const installed = await env.core.installer.install(packageFile, true);
-  await env.core.installer.move(installed.id, "priv-app", true);
-  const userSession = env.kernel.createSession({
-    appId: installed.id, uid: "system", sandboxMode: "standard"
+  const installed = await env.core.installer.install(packageFile, true, {
+    mode: "isolation", distribution: "user", ownerUid: "alice", privilegeLevel: "privileged"
   });
-  assert.equal(userSession.isPrivApp, true);
+  const userSession = env.kernel.createSession({
+    appId: installed.id, uid: "alice", packageDistribution: "user", sandboxMode: "standard"
+  });
+  assert.equal(userSession.packageDistribution, "user");
+  assert.equal(userSession.packagePrivilegeLevel, "privileged");
   assert.throws(
     () => env.systemServices.grantCritical(userSession, "system-api.dynarouter.edit"),
     error => error.code === "EACCES"
   );
 });
 
-test("Package Manager lists apps and priv-apps independently of desktop shortcut visibility", async () => {
+test("desktop icon eligibility is derived from activity main; package records have no desktop flag", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
 
@@ -109,50 +111,61 @@ test("Package Manager lists apps and priv-apps independently of desktop shortcut
 
   const initialPackages = env.core.installer.listPackages();
   const builtins = initialPackages.filter(record => record.baseImage === true);
-  assert.equal(builtins.length, PRIV_APP_MANIFESTS.length);
-  assert.ok(builtins.some(record => record.namespace === "priv-app" && record.desktop === false));
-  assert.ok(builtins.some(record => record.namespace === "priv-app" && record.desktop === true));
+  assert.equal(builtins.length, SYSTEM_PACKAGE_MANIFESTS.length);
+  assert.ok(builtins.every(record => record.distribution === "system" && record.ownerUid === "system"));
+  assert.ok(builtins.every(record => Object.hasOwn(record, "desktop") === false));
+  assert.ok(builtins.some(record => record.distribution === "system" &&
+    record.activities?.some(activity => activity.id === "main")));
 
-  const noShortcutFile = await createDemoBap(env.systemServices, {
-    id: "package.no-desktop",
-    name: "No desktop shortcut",
+  const noMainFile = await createDemoBap(env.systemServices, {
+    id: "package.no-main",
+    name: "Package without Main",
     requested: [],
-    desktop: false
+    activities: [{ id: "worker", entry: "code/main.js", exported: false }]
   });
-  const noShortcut = await env.core.installer.install(noShortcutFile, true);
-  assert.equal(noShortcut.desktop, false);
+  const noMain = await env.core.installer.install(noMainFile, true);
 
-  const shortcutFile = await createDemoBap(env.systemServices, {
-    id: "package.with-desktop",
-    name: "With desktop shortcut",
+  const mainFile = await createDemoBap(env.systemServices, {
+    id: "package.with-main",
+    name: "Package with Main",
     requested: [],
-    desktop: true
+    activities: [{ id: "main", entry: "code/main.js", exported: true }]
   });
-  const withShortcut = await env.core.installer.install(shortcutFile, true);
-  assert.equal(withShortcut.desktop, true);
+  const withMain = await env.core.installer.install(mainFile, true);
 
-  await env.core.installer.move(noShortcut.id, "priv-app", true);
-  const packages = env.core.installer.listPackages();
-  const hidden = packages.find(record => record.id === noShortcut.id);
-  const visible = packages.find(record => record.id === withShortcut.id);
-  assert.equal(hidden.namespace, "priv-app");
-  assert.equal(hidden.desktop, false);
-  assert.equal(visible.namespace, "apps");
-  assert.equal(visible.desktop, true);
-  assert.ok(packages.some(record => record.baseImage === true && record.namespace === "priv-app"));
+  const packages = env.core.installer.listPackages("local");
+  const hidden = packages.find(record => record.id === noMain.id);
+  const visible = packages.find(record => record.id === withMain.id);
+  assert.equal(hidden.distribution, "user");
+  assert.equal(hidden.ownerUid, "local");
+  assert.equal(hidden.activities.some(activity => activity.id === "main"), false);
+  assert.equal(visible.distribution, "user");
+  assert.equal(visible.ownerUid, "local");
+  assert.equal(visible.activities.some(activity => activity.id === "main"), true);
+  assert.equal(Object.hasOwn(hidden, "desktop"), false);
+  assert.equal(Object.hasOwn(visible, "desktop"), false);
+  assert.ok(packages.some(record => record.baseImage === true && record.distribution === "system"));
+  await assert.rejects(env.systemServices.writeDesktopState("local", {
+    iconPositions: [{ appId: noMain.id, position: 0 }]
+  }), error => error.code === "ENOENT");
+  await env.systemServices.writeDesktopState("local", {
+    iconPositions: [{ appId: withMain.id, position: 0 }]
+  });
   assert.equal(env.core.installer.list().length, 2);
 
-  // A fresh Kernel runtime recovers signed desktop metadata and the namespace move.
+  // A fresh Kernel runtime recovers the separate System and User package records.
   const restored = createPrototypeEnvironment({
     documentRef: null,
     durableStateStore: env.durableStore
   });
   await restored.ready;
   const restoredPackages = restored.core.installer.listPackages();
-  assert.equal(restoredPackages.find(record => record.id === noShortcut.id)?.desktop, false);
-  assert.equal(restoredPackages.find(record => record.id === noShortcut.id)?.namespace, "priv-app");
-  assert.equal(restoredPackages.find(record => record.id === withShortcut.id)?.desktop, true);
-  assert.equal(restoredPackages.filter(record => record.baseImage === true).length, PRIV_APP_MANIFESTS.length);
+  assert.equal(restoredPackages.find(record => record.id === noMain.id)?.distribution, "user");
+  assert.equal(restoredPackages.find(record => record.id === noMain.id)?.activities.some(activity => activity.id === "main"), false);
+  assert.equal(restoredPackages.find(record => record.id === withMain.id)?.activities.some(activity => activity.id === "main"), true);
+  assert.deepEqual((await restored.systemServices.readDesktopState("local")).iconPositions,
+    [{ appId: withMain.id, position: 0 }]);
+  assert.equal(restoredPackages.filter(record => record.baseImage === true).length, SYSTEM_PACKAGE_MANIFESTS.length);
 
   // The trusted route returns the UI inventory projection, not Kernel-private installation snapshots.
   const appManagerSession = restored.kernel.createSession({
@@ -182,15 +195,17 @@ test("Package Manager lists apps and priv-apps independently of desktop shortcut
     for (const summary of routePackages) {
       const fullRecord = restoredPackages.find(record => record.id === summary.id);
       for (const key of [
-        "id", "name", "version", "state", "namespace",
-        "desktop", "fileCount", "totalUncompressedBytes", "requested"
+        "id", "name", "version", "state", "distribution", "ownerUid", "privilegeLevel",
+        "fileCount", "totalUncompressedBytes", "requested"
       ]) {
         assert.deepEqual(summary[key], fullRecord[key], "inventory field " + key);
       }
       assert.equal(summary.baseImage, fullRecord.baseImage === true);
-      assert.equal(summary.installTarget, fullRecord.installTarget || fullRecord.namespace);
-      assert.equal(summary.installMode, fullRecord.installMode);
-      assert.equal(Object.hasOwn(summary, "installMode"), typeof fullRecord.installMode === "string");
+      assert.equal(Object.hasOwn(summary, "desktop"), false);
+      assert.equal(Object.hasOwn(summary, "namespace"), false);
+      assert.equal(Object.hasOwn(summary, "installTarget"), false);
+      assert.equal(summary.installMode, fullRecord.installMode || "isolation");
+      assert.equal(Object.hasOwn(summary, "installMode"), true);
       assert.equal(Object.hasOwn(summary, "quarantineProfile"), false);
       assert.equal(Object.hasOwn(summary, "provides"), false);
       assert.equal(Object.hasOwn(summary, "locales"), false);
@@ -206,8 +221,8 @@ test("Package Manager lists apps and priv-apps independently of desktop shortcut
 test("System Installer receives app-manager before its first render and can list packages immediately", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const installerManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.installer");
-  const managerManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.app-manager");
+  const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
+  const managerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
   const installerSession = env.kernel.createSession({
     appId: installerManifest.id, uid: "system", sandboxMode: "strict"
   });

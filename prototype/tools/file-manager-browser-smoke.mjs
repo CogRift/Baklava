@@ -51,15 +51,16 @@ try {
     const encoder=new TextEncoder();
     const decoder=new TextDecoder();
     const makeError=(code,message=code)=>Object.assign(new Error(message),{code});
-    const parent=(path)=>{const i=path.lastIndexOf('/');return i<0?'':path.slice(0,i)};
+    const parent=(path)=>{const i=path.lastIndexOf('/');return i<0?'':i===0?'/':path.slice(0,i)};
     const basename=(path)=>path.slice(path.lastIndexOf('/')+1);
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const until=async(fn,label)=>{for(let i=0;i<200;i++){if(fn())return;await wait(5);}throw new Error('Timed out waiting for '+label+'; debug='+JSON.stringify({root:root?.dataset,rows:root?.querySelectorAll('.files-entry').length,popups:fixture?.popupOpenCalls,closes:fixture?.popupCloseCalls,preview:root?.querySelector('.files-preview')?.innerText}));};
     const makeFileSystem=()=>{
-      const directories=new Set(['','home','home/docs']);
+      const directories=new Set(['','home','home/docs','/','/boot']);
       const files=new Map([
         ['home/notes.txt',encoder.encode('first line\\n')],
-        ['home/photo.png',new Uint8Array([137,80,78,71,13,10,26,10,1,2,3])]
+        ['home/photo.png',new Uint8Array([137,80,78,71,13,10,26,10,1,2,3])],
+        ['/boot/system.conf',encoder.encode('kernel=stable\\n') ]
       ]);
       const handles=new Map();
       let nextHandle=0;
@@ -120,8 +121,9 @@ try {
         'drop.prompt':'Drop files here','preview.openFolder':'Open folder','preview.openFile':'Open file',
         'activity.editorTitle':'Embedded editor','activity.ready':'Ready','activity.unsaved':'Unsaved','activity.sessionInvalidated':'Session invalidated','activity.invalidPath':'Invalid path'
       };
+      let rootSystemWriteAllowed=false;
       const core={
-        policy:{async ensure(){return {status:'granted'};}},
+        policy:{async ensure(){return {status:'granted'};},async check(capability){return capability==='files.system.write'&&rootSystemWriteAllowed;}},
         fs,
         i18n:{locale:'en',t:key=>labels[key]||key,subscribe:()=>()=>{}},
         design:{
@@ -130,7 +132,7 @@ try {
         }
       };
       const emit=(type,detail={})=>{for(const listener of [...designListeners])listener({type,trusted:true,...detail});};
-      return {core,emit,get popupOpenCalls(){return popupOpenCalls;},get popupCloseCalls(){return popupCloseCalls;}};
+      return {core,emit,setRootSystemWriteAllowed(value){rootSystemWriteAllowed=value===true;},get popupOpenCalls(){return popupOpenCalls;},get popupCloseCalls(){return popupCloseCalls;}};
     };
     const fs=makeFileSystem();
     const fixture=makeCore(fs);
@@ -205,6 +207,27 @@ try {
     root.querySelector('[data-action="view-grid"]').click();
     if(!root.querySelector('[data-ui="entries"]').classList.contains('is-grid'))throw new Error('Grid view did not activate');
 
+    // A Promise-returning policy.check must enable system mutations for Root only.
+    fixture.setRootSystemWriteAllowed(true);
+    root.querySelector('[data-ui="search"]').value='';
+    root.querySelector('[data-ui="search"]').dispatchEvent(new Event('input',{bubbles:true}));
+    root.querySelector('[data-location="system"]').click();
+    await until(()=>root.querySelector('[data-path="/boot"]'),'Root system root listing');
+    if(root.querySelector('[data-action="new-file"]').disabled)throw new Error('Root Files kept system create actions disabled');
+    root.querySelector('[data-path="/boot"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+    await until(()=>root.querySelector('[data-path="/boot/system.conf"]'),'Root system file listing');
+    const systemFile=root.querySelector('[data-path="/boot/system.conf"]');
+    systemFile.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    systemFile.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+    await until(()=>root.querySelector('.files-editor-activity-text'),'Root embedded system editor');
+    const rootTextarea=root.querySelector('.files-editor-activity-text');
+    const rootSave=root.querySelector('.files-editor-activity [data-action="save"]');
+    if(rootSave.hidden||rootTextarea.readOnly)throw new Error('Root editor remained read-only for a system file');
+    rootTextarea.value='kernel=custom-root\\n';
+    rootTextarea.dispatchEvent(new Event('input',{bubbles:true}));
+    rootSave.click();
+    await until(()=>decoder.decode(fs.files.get('/boot/system.conf'))==='kernel=custom-root\\n','Root system-file save');
+
     // Tear down while a system Design dialog is still pending. The app must
     // not call popup.close() through its already-closing session.
     root.querySelector('[data-action="new-file"]').click();
@@ -229,7 +252,7 @@ try {
     await disposeStale();
     root2.remove();
     return {ok:true,embeddedMounts,embeddedDisposals,normalPopupCloses:fixture.popupCloseCalls,
-      staleSessionBanner:true,transferHandlesClosed:fs.closeReadCalls+fs2.closeReadCalls};
+      rootSystemEditorWritable:true,rootSystemFileSaved:true,staleSessionBanner:true,transferHandlesClosed:fs.closeReadCalls+fs2.closeReadCalls};
   })()`;
   const result = await evaluate(expression);
   assert.ok(result?.ok, "file manager browser smoke did not return success");

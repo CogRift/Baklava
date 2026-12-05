@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
+import { createPermissionScope } from "../test-apps/com.baklava.permission-center/code/permissions.js";
 
 test("screen embedding permission is exact to one target application and activity", async () => {
   const env = createPrototypeEnvironment();
@@ -58,4 +59,17 @@ test("elevated installation never auto-grants a global screen embedding permissi
   assert.equal(env.core.policy.check(session, "application.screen.embed", {
     targetAppId: "com.publisher", activityId: "private"
   }), false);
+});
+
+
+test("Permission Center builds an exact target app and Activity scope for screen embedding", () => {
+  assert.deepEqual(createPermissionScope("application.screen.embed", {
+    targetAppId: "com.publisher", activityId: "details"
+  }), { targetAppId: "com.publisher", activityId: "details" });
+  assert.throws(() => createPermissionScope("application.screen.embed", {
+    targetAppId: "com.publisher", activityId: "../main"
+  }), /exact target app ID and activity ID/);
+  assert.throws(() => createPermissionScope("application.screen.embed", {
+    targetAppId: "", activityId: "main"
+  }), /exact target app ID and activity ID/);
 });

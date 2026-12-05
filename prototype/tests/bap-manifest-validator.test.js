@@ -14,6 +14,7 @@ function validEntries(manifest = {}) {
       provides: [],
       entry: "code/main.js",
       description: "Valid sample",
+      activities: [{ id: "main", entry: "code/main.js", exported: true }],
       locales: { default: "en", available: ["en", "ru"], path: "locales/{locale}.json" },
       ...manifest
     }))],
@@ -30,7 +31,9 @@ test("BAP manifest validator returns a normalized immutable application descript
   assert.equal(result.id, "manifest.demo");
   assert.equal(result.entry, "code/main.js");
   assert.equal(result.icon, "assets/icon.svg");
-  assert.equal(result.desktop, true, "existing manifests default to a desktop shortcut");
+  assert.ok(result.activities.some(activity => activity.id === "main"),
+    "the package declares its launchable main activity separately");
+  assert.equal(result.desktop, true, "desktop shortcuts default to enabled for compatibility");
   assert.deepEqual(result.requested, ["audio.out.speaker"]);
   assert.deepEqual(result.provides, { system_api: ["widgets.register"] });
   assert.deepEqual(result.locales.available, ["en", "ru"]);
@@ -79,16 +82,34 @@ test("signed system package workerEntry is restricted to package-owned code modu
   }
 });
 
-test("BAP manifest desktop shortcut metadata is optional but strictly boolean", () => {
-  const hiddenEntries = validEntries({ desktop: false });
-  const hidden = validateBapManifest(
-    JSON.parse(new TextDecoder().decode(hiddenEntries.get("manifest.json"))),
-    hiddenEntries
+test("BAP manifest keeps desktop shortcut visibility independent from screen-bearing main Activity", () => {
+  const defaults = validEntries({ activities: [{ id: "main", entry: "code/main.js", exported: true, screen: true }] });
+  const defaultResult = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(defaults.get("manifest.json"))), defaults
   );
-  assert.equal(hidden.desktop, false);
+  assert.equal(defaultResult.desktop, true, "an omitted desktop flag preserves the legacy visible default");
+  assert.equal(defaultResult.icon, null, "a missing image asset does not disable a desktop shortcut");
 
-  for (const desktop of ["false", 0, 1, null, {}]) {
-    const entries = validEntries({ desktop });
+  const hidden = validEntries({ desktop: false,
+    activities: [{ id: "main", entry: "code/main.js", exported: true, screen: true }] });
+  const hiddenResult = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(hidden.get("manifest.json"))), hidden
+  );
+  assert.equal(hiddenResult.desktop, false);
+  assert.equal(hiddenResult.activities.find(activity => activity.id === "main").screen, true,
+    "hiding a shortcut does not remove or alter its screen Activity");
+
+  const noScreen = validEntries({ desktop: true,
+    activities: [{ id: "main", entry: "code/main.js", exported: true, screen: false }] });
+  const noScreenResult = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(noScreen.get("manifest.json"))), noScreen
+  );
+  assert.equal(noScreenResult.desktop, true);
+  assert.equal(noScreenResult.activities.find(activity => activity.id === "main").screen, false,
+    "the desktop flag does not turn a process Activity into a screen");
+
+  for (const invalid of ["false", 0, null, {}, []]) {
+    const entries = validEntries({ desktop: invalid });
     const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
     assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
   }
@@ -108,7 +129,29 @@ test("BAP manifest rejects unknown fields, privileged role claims and unsupporte
   }
 });
 
-test("BAP manifest accepts priv-app-only permissions but rejects duplicate, unknown and system-only requests", () => {
+test("BAP background activities must be non-exported screen activities", () => {
+  const valid = validEntries({
+    activities: [{ id: "main", entry: "code/main.js", exported: false, screen: true, background: true }]
+  });
+  const result = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(valid.get("manifest.json"))), valid
+  );
+  assert.equal(result.activities[0].background, true);
+  assert.equal(result.activities[0].screen, true);
+  assert.equal(result.activities[0].exported, false);
+
+  for (const activity of [
+    { id: "main", entry: "code/main.js", exported: false, screen: false, background: true },
+    { id: "main", entry: "code/main.js", exported: true, screen: true, background: true },
+    { id: "main", entry: "code/main.js", exported: false, screen: true, background: "yes" }
+  ]) {
+    const entries = validEntries({ activities: [activity] });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
+  }
+});
+
+test("BAP manifest accepts privileged-only permission declarations but rejects duplicate, unknown and system-only requests", () => {
   for (const capability of [
     "system.app-manager",
     "system-api.dynarouter.edit",
@@ -121,15 +164,21 @@ test("BAP manifest accepts priv-app-only permissions but rejects duplicate, unkn
     assert.deepEqual(result.requested, [capability]);
   }
 
-  for (const requested of [
-    ["audio.out.speaker", "audio.out.speaker"],
-    ["not.a.real.capability"],
-    ["system-api.kernel.modules.manage"]
-  ]) {
-    const entries = validEntries({ requested });
-    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
-    assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EACCES");
-  }
+  const duplicate = validEntries({ requested: ["audio.out.speaker", "audio.out.speaker"] });
+  assert.throws(() => validateBapManifest(
+    JSON.parse(new TextDecoder().decode(duplicate.get("manifest.json"))), duplicate
+  ), error => error.code === "EACCES" && error.message.includes("audio.out.speaker"));
+
+  const unknown = validEntries({ requested: ["not.a.real.capability"] });
+  assert.throws(() => validateBapManifest(
+    JSON.parse(new TextDecoder().decode(unknown.get("manifest.json"))), unknown
+  ), error => error.code === "EACCES" && error.message.includes("not.a.real.capability"));
+
+  const systemOnly = validEntries({ requested: ["system-api.kernel.modules.manage"] });
+  assert.throws(() => validateBapManifest(
+    JSON.parse(new TextDecoder().decode(systemOnly.get("manifest.json"))), systemOnly
+  ), error => error.code === "EACCES" &&
+    /system-api\.kernel\.modules\.manage/.test(error.message) && /system-only/.test(error.message));
 });
 
 test("BAP manifest rejects malformed providers and poisoned provider object keys", () => {
@@ -232,7 +281,7 @@ test("BAP data migration manifest accepts only bounded normalized declarative op
     ), error => ["EINVAL", "EACCES"].includes(error.code));
   }
 });
-test("BAP activity declarations normalize a default Main screen and typed exported screens", () => {
+test("BAP activity declarations preserve explicit activities without synthesizing Main and validate typed exported screens", () => {
   const entries = validEntries({
     activities: [{
       id: "details",
@@ -254,11 +303,12 @@ test("BAP activity declarations normalize a default Main screen and typed export
   entries.set("code/details.js", bytes("export function mount() {}"));
   const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
   const result = validateBapManifest(parsed, entries);
-  assert.deepEqual(result.activities.map(activity => activity.id), ["main", "details"]);
-  assert.equal(result.activities[0].entry, "code/main.js");
+  assert.deepEqual(result.activities.map(activity => activity.id), ["details"],
+    "manifest validation does not synthesize undeclared main activities");
+  assert.equal(result.activities[0].entry, "code/details.js");
   assert.equal(result.activities[0].launchMode, "singleTask");
-  assert.equal(result.activities[1].embeddableTo[0], "com.consumer");
-  assert.equal(result.activities[1].inputSchema.required[0], "itemId");
+  assert.equal(result.activities[0].embeddableTo[0], "com.consumer");
+  assert.equal(result.activities[0].inputSchema.required[0], "itemId");
 });
 
 test("BAP activity declarations reject path escapes, duplicate IDs and invalid embedding allowlists", () => {

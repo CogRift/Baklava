@@ -1,0 +1,29 @@
+{
+  "id": "com.baklava.tone-player",
+  "name": "Тональный генератор",
+  "version": "1.0.2",
+  "execution_model": "main",
+  "description": "Запрашивает разрешение на аудиовыход и воспроизводит одну тестовую тональность.",
+  "requested": [
+    "audio.out.speaker"
+  ],
+  "entry": "code/main.js",
+  "icon": "assets/icon.svg",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "activities": [
+    {
+      "entry": "code/main.js",
+      "id": "main",
+      "screen": true,
+      "exported": true,
+      "launchMode": "singleTask"
+    }
+  ]
+}

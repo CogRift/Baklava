@@ -51,7 +51,7 @@ async function setup(requested = ["device.location"]) {
   return { env, app, appSession, managerSession, dispose };
 }
 
-test("priv-app-only permissions can be declared, requested and approved through the system Permission Center", async () => {
+test("normal User installs silently suppress privileged-only declarations; Privileged User installs may prompt", async () => {
   const env = createPrototypeEnvironment();
   const file = await createDemoBap(env.systemServices, {
     id: "priv.permission.demo",
@@ -59,54 +59,72 @@ test("priv-app-only permissions can be declared, requested and approved through 
     requested: ["system-api.dynarouter.edit"]
   });
 
-  await assert.rejects(
-    env.core.installer.install(file, true, { mode: "isolation", target: "apps" }),
-    error => error.code === "EACCES",
-    "a privileged permission must not be installable into /apps"
-  );
+  const ordinary = await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+  });
+  assert.equal(ordinary.distribution, "user");
+  assert.equal(ordinary.privilegeLevel, "normal");
+  assert.deepEqual(ordinary.requested, [], "the effective request set omits privileged-only declarations");
+  const ordinarySession = env.kernel.createSession({ appId: ordinary.id, uid: "local", packageDistribution: "user" });
+  assert.throws(() => env.core.policy.request(ordinarySession, "system-api.dynarouter.edit"),
+    error => error.code === "EACCES");
+  assert.equal(env.systemServices.pendingPermissionRequests().length, 0,
+    "normal-profile applications must not enqueue privileged prompts");
 
-  const app = await env.core.installer.install(file, true, {
-    mode: "isolation",
-    target: "priv-app"
+  await env.core.installer.uninstall(ordinary.id);
+  const privileged = await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
   });
-  const appSession = env.kernel.createSession({
-    appId: app.id, uid: "local", sandboxMode: "standard"
-  });
-  assert.equal(appSession.isPrivApp, true);
-  assert.equal(appSession.sandboxMode, "standard");
+  const appSession = env.kernel.createSession({ appId: privileged.id, uid: "local", packageDistribution: "user" });
+  assert.equal(appSession.packageDistribution, "user");
+  assert.equal(appSession.packagePrivilegeLevel, "privileged");
 
   const managerSession = env.kernel.createSession({
     appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
   });
   env.systemServices.grantBuiltin(managerSession, "system.permissions");
-  const dispose = await startPermissionsService({
-    core: env.core, session: managerSession, systemServices: env.systemServices
-  });
-
+  const dispose = await startPermissionsService({ core: env.core, session: managerSession, systemServices: env.systemServices });
   try {
     const request = env.core.policy.request(appSession, "system-api.dynarouter.edit");
     assert.equal(request.status, "pending");
-
-    const pending = await env.core.kernel.router.process(
-      managerSession, "system.permissions", { action: "pending" }
-    );
+    const pending = await env.core.kernel.router.process(managerSession, "system.permissions", { action: "pending" });
     assert.equal(pending.length, 1);
-    assert.equal(pending[0].appId, app.id);
-    assert.equal(pending[0].capability, "system-api.dynarouter.edit");
-
-    const decision = await env.core.kernel.router.process(
-      managerSession, "system.permissions", {
-        action: "decide",
-        requestId: request.requestId,
-        capability: request.capability,
-        approved: true
-      }
-    );
+    assert.equal(pending[0].appId, privileged.id);
+    const decision = await env.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide", requestId: request.requestId, capability: request.capability, approved: true
+    });
     assert.equal(decision.status, "granted");
     assert.equal(env.core.policy.check(appSession, "system-api.dynarouter.edit"), true);
   } finally {
     await dispose();
   }
+});
+
+test("privileged-only APIs cannot be used by Normal packages regardless of User distribution", async () => {
+  const env = createPrototypeEnvironment();
+  const ordinaryFile = await createDemoBap(env.systemServices, {
+    id: "apps.privilege.denied", name: "Ordinary app", requested: ["audio.out.speaker"]
+  });
+  const ordinary = await env.core.installer.install(ordinaryFile, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+  });
+  const ordinarySession = env.kernel.createSession({ appId: ordinary.id, uid: "local", packageDistribution: "user" });
+  assert.throws(() => env.core.policy.request(ordinarySession, "system-api.dynarouter.edit"),
+    error => error.code === "EACCES");
+
+  const privilegedFile = await createDemoBap(env.systemServices, {
+    id: "privilege.request.allowed", name: "Privileged app", requested: ["system-api.dynarouter.edit"]
+  });
+  const privileged = await env.core.installer.install(privilegedFile, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
+  });
+  const privilegedSession = env.kernel.createSession({
+    appId: privileged.id, uid: "local", packageDistribution: "user"
+  });
+  const request = env.core.policy.request(privilegedSession, "system-api.dynarouter.edit");
+  assert.equal(request.status, "pending");
+  await env.permissionsUI.decide(request.requestId, true);
+  assert.equal(env.core.policy.check(privilegedSession, "system-api.dynarouter.edit"), true);
 });
 
 test("permission prompt queue is visible only to the trusted Permissions app", async () => {

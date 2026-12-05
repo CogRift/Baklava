@@ -19,36 +19,63 @@ export class UserFilesystemApi {
         relative.includes("\0") || ENCODED_SEPARATOR.test(relative)) {
       throw new KernelError("EINVAL", "Invalid app-relative filesystem path");
     }
-    // This single absolute namespace is a Kernel-managed mount for the trusted
-    // Router Graph system application; Kernel performs the principal/capability check.
+    // A validated absolute path is passed through unchanged. The Kernel remains
+    // the authority for every mount and capability; this facade does not elevate it.
+    if (relative.startsWith("/")) {
+      if (session?.isPrivApp !== true) {
+        throw new KernelError("EACCES", "Absolute filesystem paths require a privileged application session");
+      }
+      if (relative !== "/" && (relative.endsWith("/") || relative.includes("//"))) {
+        throw new KernelError("EINVAL", "Absolute filesystem paths must be normalized");
+      }
+      const absoluteParts = relative === "/" ? [] : relative.slice(1).split("/");
+      if (absoluteParts.some(part => part === "." || part === ".." ||
+          !SEGMENT.test(part) || part.length > 128)) {
+        throw new KernelError("EACCES", "Filesystem traversal or invalid path segment rejected");
+      }
+      return relative;
+    }
+    // CodeSpace state remains a separate narrowly-scoped system service mount.
     if (relative === "/state/codespaces/index.json" ||
         /^\/state\/codespaces\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$/.test(relative)) {
       return relative;
     }
     if (relative === "" && allowRoot) {
-      return "/users/" + session.uid + "/scoped/" + session.appId + "/data";
+      return this.#kernel.resolveAppDataPath(session, session.appId);
     }
     const parts = relative.split("/");
     if (parts.some(part => part === "." || part === ".." || !SEGMENT.test(part) || part.length > 128)) {
       throw new KernelError("EACCES", "Filesystem traversal or invalid path segment rejected");
     }
     if (parts[0] === "home") {
-      return "/users/" + session.uid + "/home" + (parts.length > 1 ? "/" + parts.slice(1).join("/") : "");
+      return "/users/" + (session.userUid || session.uid) + "/home" + (parts.length > 1 ? "/" + parts.slice(1).join("/") : "");
     }
     if (parts[0] === "app") {
-      const targetAppId = parts[1] || "";
+      let targetAppId = parts[1] || "";
+      let targetIdentity = null;
+      let suffix = parts.slice(2);
+      if (["system", "user"].includes(parts[1])) {
+        const distribution = parts[1];
+        const ownerUid = parts[2] || "";
+        targetAppId = parts[3] || "";
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(ownerUid) ||
+            (distribution === "system" && ownerUid !== "system") ||
+            (distribution === "user" && ownerUid === "system")) {
+          throw new KernelError("EINVAL", "App filesystem path requires a valid target owner identity");
+        }
+        targetIdentity = { distribution, ownerUid };
+        suffix = parts.slice(4);
+      }
       if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId)) {
         throw new KernelError("EINVAL", "App filesystem path requires an exact target app ID");
       }
-      if (parts.length > 2) {
-        return "/users/" + session.uid + "/scoped/" + targetAppId + "/data/" + parts.slice(2).join("/");
-      }
-      return "/users/" + session.uid + "/scoped/" + targetAppId + "/data";
+      const root = this.#kernel.resolveAppDataPath(session, targetAppId, targetIdentity);
+      return suffix.length ? root + "/" + suffix.join("/") : root;
     }
     if (!relative || relative.startsWith("/") || relative.endsWith("/") || relative.includes("//")) {
       throw new KernelError("EINVAL", "Filesystem paths must be relative and contain no empty segments");
     }
-    return "/users/" + session.uid + "/scoped/" + session.appId + "/data/" + parts.join("/");
+    return this.#kernel.resolveAppDataPath(session, session.appId) + "/" + parts.join("/");
   }
 
   readFile(session, path) { return this.#kernel.readFile(session, this.#path(session, path)); }

@@ -19,8 +19,9 @@
   "icon": "assets/icon.svg",
   "activities": [
     {
-      "id": "main",
       "entry": "code/main.js",
+      "id": "main",
+      "screen": true,
       "exported": true,
       "launchMode": "singleTask"
     }

@@ -7,7 +7,16 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const bytesOf = value => value instanceof Uint8Array ? value :
   value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value || 0);
 
-function permissionFor(path, mode) {
+function permissionFor(path, mode, readOnly = false) {
+  if (path.startsWith("/")) {
+    if (readOnly && mode !== "read") {
+      throw Object.assign(new Error("System files are read-only without the Root profile"), { code: "EROFS" });
+    }
+    return {
+      capability: mode === "write" ? "files.system.write" : "files.system.read",
+      scope: {}
+    };
+  }
   if (path === "home" || path.startsWith("home/")) {
     return { capability: "files.home." + mode, scope: { path: "home", mode } };
   }
@@ -97,6 +106,7 @@ export async function mount(root, { core }) {
   const args = core.process?.args?.intent?.data;
   const path = typeof args?.path === "string" ? args.path : "";
   const name = typeof args?.name === "string" ? args.name : "";
+  const readOnly = args?.readOnly === true;
   const t = key => core.i18n?.t?.(key) || key;
 
   function assertUsable() {
@@ -137,7 +147,9 @@ export async function mount(root, { core }) {
   }
 
   function updateButtons() {
-    saveButton.disabled = busy || sessionInvalidated || !dirty || editor.hidden;
+    saveButton.disabled = readOnly || busy || sessionInvalidated || !dirty || editor.hidden;
+    saveButton.hidden = readOnly;
+    editor.readOnly = readOnly;
   }
 
   function showMessage(message, fatal = false) {
@@ -155,7 +167,7 @@ export async function mount(root, { core }) {
 
   async function authorize(mode) {
     assertUsable();
-    const request = permissionFor(path, mode);
+    const request = permissionFor(path, mode, readOnly);
     if (!request) return;
     const result = await core.policy.ensure(request.capability, request.scope, {
       timeoutMs: 300000, pollMs: 250
@@ -167,8 +179,12 @@ export async function mount(root, { core }) {
   }
 
   async function load() {
-    if (!path || path.length > 512 || path.startsWith("/") || path.includes("\\") ||
-        path.split("/").some(part => !part || part === "." || part === "..") || !name || name.length > 128) {
+    const absolute = path.startsWith("/");
+    if (!path || path.length > 512 ||
+        (absolute && path !== "/" && (path.endsWith("/") || path.includes("//"))) ||
+        path.includes("\\") || path.includes("%2f") || path.includes("%5c") ||
+        path.split("/").some(part => part === "." || part === ".." || (!absolute && !part)) ||
+        /[\x00-\x1f\x7f]/.test(path) || !name || name.length > 128) {
       showMessage(t("activity.invalidPath"));
       return;
     }
@@ -191,7 +207,9 @@ export async function mount(root, { core }) {
         original = decoder.decode(bytes);
         editor.value = original;
         editor.hidden = false;
-        note.hidden = true;
+        note.hidden = false;
+        note.textContent = readOnly ? t("activity.readOnly") : "";
+        note.hidden = !readOnly;
         status.textContent = t("activity.ready");
         updateButtons();
       } catch {
@@ -210,7 +228,7 @@ export async function mount(root, { core }) {
   }
 
   async function save() {
-    if (busy || !dirty || editor.hidden || disposed || sessionInvalidated) return;
+    if (readOnly || busy || !dirty || editor.hidden || disposed || sessionInvalidated) return;
     busy = true;
     updateButtons();
     try {

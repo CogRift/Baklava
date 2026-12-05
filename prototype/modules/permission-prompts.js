@@ -10,7 +10,8 @@ const nodeLabel = (value, locale) => {
 function fakeActionLabel(capability, locale) {
   const values = {
     "device.location": { ru: "Фиктивная геолокация", en: "Mock location" },
-    "device.camera": { ru: "Фиктивная камера", en: "Mock camera" }
+    "device.camera": { ru: "Фиктивная камера", en: "Mock camera" },
+    "system.app-inventory.read": { ru: "Фиктивный список приложений", en: "Mock application list" }
   };
   return values[capability]?.[locale] || (locale === "en" ? "Mock data" : "Фиктивные данные");
 }

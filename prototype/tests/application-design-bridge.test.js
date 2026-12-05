@@ -8,6 +8,7 @@ import {
 } from "../modules/application-api.js";
 import {
   createApplicationApiShape,
+  createApplicationEditorField,
   createApplicationRpcBroker
 } from "../modules/application-sandbox.js";
 import {
@@ -65,6 +66,31 @@ function makeDesignRecorder() {
     }
   };
 }
+
+test("sandboxed apps build a serializable system EditorField semantic node", () => {
+  const children = [semantic("Card", { title: "Graph node" })];
+  const fieldTree = createApplicationEditorField({
+    label: "Reusable graph", minZoom: 0.1, maxZoom: 4, gridSize: 18
+  }, children);
+  assert.deepEqual(fieldTree, {
+    kind: "component", component: "EditorField",
+    props: { label: "Reusable graph", minZoom: 0.1, maxZoom: 4, gridSize: 18 },
+    children
+  });
+  assert.notEqual(fieldTree.children, children,
+    "the semantic child list is owned by the returned tree");
+  assert.throws(() => createApplicationEditorField({}, "not-an-array"),
+    /children must be an array/);
+});
+
+test("sandbox Design facade exposes EditorField helpers without sending host objects through RPC", async () => {
+  const source = await (await import("node:fs/promises")).readFile(
+    new URL("../modules/application-sandbox.js", import.meta.url), "utf8");
+  assert.match(source, /editorField:\s*createApplicationEditorField/);
+  assert.match(source, /openEditorField:\s*\(props = \{\}, children = \[\], options = \{\}\) =>/);
+  assert.match(source, /return open\("openPopup", createApplicationEditorField\(props, children\)/);
+  assert.doesNotMatch(source, /createApplicationDesignFacade[\s\S]{0,400}postMessage\([^)]*camera/);
+});
 
 test("ui.design is omitted unless a signed manifest requests the capability", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { mountInstaller } from "../priv-app/com.system.installer/entry.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
@@ -93,7 +93,7 @@ test("System Installer renders its package picker, security profile, destination
   await env.ready;
 
   async function startSystemApp(appId, start) {
-    const manifest = PRIV_APP_MANIFESTS.find(item => item.id === appId);
+    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
       appId, uid: "system", sandboxMode: "strict"
@@ -118,7 +118,7 @@ test("System Installer renders its package picker, security profile, destination
     const manager = await startSystemApp("com.system.app-manager", startAppManagerService);
     disposers.push(manager.dispose);
 
-    const installerManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.installer");
+    const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
     const installerSession = env.kernel.createSession({
       appId: installerManifest.id, uid: "system", sandboxMode: "strict"
     });
@@ -154,7 +154,7 @@ test("System Installer renders its package picker, security profile, destination
         "live system providers are visibly marked as protected");
       assert.match(root.textContent, /Application Manager Service/,
         "built-in system packages are shown in the same inventory");
-      const mutableBaseImageCount = PRIV_APP_MANIFESTS.filter(item =>
+      const mutableBaseImageCount = SYSTEM_PACKAGE_MANIFESTS.filter(item =>
         item.role !== "service" && item.role !== "permissions-manager" &&
         item.id !== "com.system.installer").length;
       const baseImageMoveButtons = (root.textContent.match(/Переместить в \/apps/g) || []).length;
@@ -176,7 +176,7 @@ test("System Installer renders its package picker, security profile, destination
 test("App Manager blocks mutations of live system providers to prevent self-invalidating sessions", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.app-manager");
+  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
   const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
   const dispose = await startAppManagerService({ core: env.core, session, systemServices: env.systemServices });
@@ -220,13 +220,13 @@ function dispatchRoot(root, type, target) {
   }
 }
 
-async function createInstallerHarness() {
+async function createInstallerHarness({ beforeMount } = {}) {
   const documentRef = new FakeDocument();
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
   const disposers = [];
   async function startSystemApp(appId, start) {
-    const manifest = PRIV_APP_MANIFESTS.find(item => item.id === appId);
+    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
       appId, uid: "system", sandboxMode: "strict"
@@ -243,9 +243,10 @@ async function createInstallerHarness() {
   await startSystemApp("com.system.localization", startLocalizationService);
   await startSystemApp("com.system.design", startDesignService);
   const installerSession = await startSystemApp("com.system.app-manager", startAppManagerService);
-  const manifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.installer");
+  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
   const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
+  await beforeMount?.({ env, session });
   const root = new FakeElement("div", documentRef);
   const dispose = await mountInstaller(root, { core: env.core, session });
   return {
@@ -331,6 +332,59 @@ test("App Manager checks the live repository and applies a confirmed signed upda
     assert.equal(env.core.installer.listPackages().find(item =>
       item.id === "ui.app-manager.update-test")?.version, "2.0.0");
     assert.match(root.textContent, /Обновлено: App Manager update test 2\.0\.0\./);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Installer can promote an already installed User app from Normal to Privileged without reinstalling its data", async () => {
+  let packageFile;
+  let installed;
+  const harness = await createInstallerHarness({ beforeMount: async ({ env }) => {
+    packageFile = await createDemoBap(env.systemServices, {
+      id: "ui.privilege-profile.upgrade",
+      name: "Privilege profile upgrade",
+      version: "1.0.0",
+      requested: ["system.app-inventory.read"]
+    });
+    installed = await env.core.installer.install(packageFile, true, {
+      mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+    });
+  } });
+  try {
+    const { env, root } = harness;
+    assert.equal(installed.privilegeLevel, "normal");
+
+    const fileInput = findElement(root, item => item.tagName === "INPUT" && item.type === "file");
+    assert.ok(fileInput, "the package picker input is mounted");
+    fileInput.files = [packageFile];
+    for (const listener of fileInput.listeners.get("change") || []) listener();
+    await new Promise(resolve => setTimeout(resolve, 70));
+
+    const privilegeSelect = findElement(root, item => item.dataset?.graphField === "privilege-level");
+    assert.ok(privilegeSelect, "the installed package profile selector is rendered");
+    privilegeSelect.value = "privileged";
+    dispatchRoot(root, "change", privilegeSelect);
+
+    const updateButton = findElement(root, item => item.dataset?.action === "update-local");
+    assert.ok(updateButton, "the existing package is correctly recognized as owned by the active user");
+    dispatchRoot(root, "click", updateButton);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.match(root.textContent, /Профиль уже установленного приложения будет изменён/,
+      "privilege elevation requires a separate confirmation");
+
+    const confirm = findElement(root, item => item.dataset?.action === "confirm-action");
+    assert.ok(confirm);
+    dispatchRoot(root, "click", confirm);
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const promoted = env.core.installer.listPackages("local").find(item => item.id === installed.id);
+    assert.equal(promoted?.privilegeLevel, "privileged");
+    assert.deepEqual(promoted?.requested, ["system.app-inventory.read"]);
+    const session = env.systemServices.processStart({
+      appId: installed.id, uid: "local", packageDistribution: "user", sandboxMode: "standard"
+    });
+    assert.equal(env.kernel.requestGrant(session, "system.app-inventory.read").status, "pending");
   } finally {
     await harness.dispose();
   }

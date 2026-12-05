@@ -3,7 +3,7 @@ import { createPrivateKey, sign as signBytes, webcrypto } from "node:crypto";
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import { resolve, relative, dirname, isAbsolute, sep, extname } from "node:path";
 import { homedir } from "node:os";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { createStoredZip, packageSignaturePayload, readBapArchive } from "../modules/bap-archive.js";
 
 const projectRoot = resolve("prototype");
@@ -21,7 +21,7 @@ const roles = {
   "com.system.desktop.grid": { role: "ui", ui: "entry.js", uiExport: "mountDesktopGrid", bootOrder: 500, desktopProvider: true, desktopDefault: true },
   "com.system.desktop.compact": { role: "ui", ui: "entry.js", uiExport: "mountDesktopCompact", bootOrder: 500, desktopProvider: true },
   "com.system.dynarouter.ui": { role: "ui", ui: "entry.js", uiExport: "mountGraphEditor", bootOrder: 500 },
-  "com.system.installer": { role: "ui", ui: "entry.js", uiExport: "mountInstaller", bootOrder: 500 },
+  "com.system.installer": { role: "ui", ui: "entry.js", uiExport: "mountInstaller", bootOrder: 500, screen: true },
   "com.system.localization": { role: "service", service: "service.js", serviceExport: "startLocalizationService", bootOrder: 10 },
   "com.system.network": { role: "service", service: "service.js", serviceExport: "startNetworkService", bootOrder: 90 },
   "com.system.permissions": {
@@ -36,7 +36,8 @@ const roles = {
   "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", bootOrder: 500 },
   "com.system.settings": { role: "ui", ui: "entry.js", uiExport: "mountSettings", bootOrder: 500 },
   "com.system.window-manager": { role: "service", service: "service.js", serviceExport: "startWindowManagerService", bootOrder: 30 },
-  "com.system.windows": { role: "ui", ui: "entry.js", uiExport: "mountWindows", bootOrder: 500 }
+  "com.system.windows": { role: "ui", ui: "entry.js", uiExport: "mountWindows", bootOrder: 500 },
+  "com.system.volume": { role: "ui", ui: "entry.js", uiExport: "mountVolumePanel", bootOrder: 500, screen: true }
 };
 
 const descriptors = [];
@@ -98,7 +99,7 @@ async function collectDependencyGraph(roots) {
   return files;
 }
 
-for (const manifest of PRIV_APP_MANIFESTS) {
+for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
   const id = manifest.id;
   const spec = roles[id];
   if (!spec) throw new Error("No package entry descriptor for " + id);
@@ -145,14 +146,16 @@ for (const manifest of PRIV_APP_MANIFESTS) {
     entry: "code/main.js",
     requested: [...manifest.requested],
     provides: [],
-    desktop: manifest.desktop === true,
     description: "Publisher-signed Baklava system application package",
+    // Shortcut visibility is an explicit package flag, independent from both
+    // the screen-bearing main Activity and the presence of an icon asset.
+    desktop: manifest.desktop ?? Boolean(spec.ui),
     system,
     ...(spec.ui ? {
       ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
       activities: [{
         id: "main", entry: "code/main.js", exported: true,
-        screen: spec.desktopProvider === true,
+        screen: spec.screen !== false,
         ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
         launchMode: "singleTask"
       }]
@@ -195,8 +198,10 @@ await writeFile(resolve(outputRoot, "index.json"), JSON.stringify(catalogue, nul
 const repositoryPackages = [...descriptors];
 for (const [directory, filename] of [
   ["system-packages", "com.baklava.redteam-lab.bap"],
-  ["releases", "com.baklava.permission-center-1.0.2.bap"],
-  ["releases", "com.baklava.files-1.0.3.bap"]
+  ["releases", "com.baklava.permission-center-1.0.7.bap"],
+  ["releases", "com.baklava.files-1.0.7.bap"],
+  ["releases", "com.baklava.tone-player-1.0.2.bap"],
+  ["releases", "com.baklava.audio-nodes-1.0.4.bap"]
 ]) {
   const path = resolve(projectRoot, directory, filename);
   try {

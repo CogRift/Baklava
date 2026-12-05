@@ -11,7 +11,19 @@ import {
 const PATHS = new Map([
   ["audio.out.speaker", Object.freeze({
     id: "audio.out.speaker", kind: "line", mode: "stream", transport: "connection",
-    frame: "Float32Array", sampleRate: 48000
+    frame: "Float32Array", sampleRate: 48000, capability: "audio.out.speaker",
+    systemProviders: ["kernel"], schedulingClass: "realtime"
+  })],
+  ["audio.fx.process", Object.freeze({
+    id: "audio.fx.process", kind: "line", mode: "stream-transform", transport: "connection",
+    frame: "AudioEffectFrame", input: "AudioEffectFrame", output: "Float32Array",
+    capability: "audio.fx.process", systemProviders: ["kernel"], schedulingClass: "realtime"
+  })],
+  ["system.audio-mixer", Object.freeze({
+    id: "system.audio-mixer", kind: "line", mode: "system-service",
+    transport: "connection", frame: "AudioMixerRequest",
+    capability: "system.audio-mixer", delegatedAuthorization: true,
+    systemProviders: ["kernel"], schedulingClass: "interactive"
   })],
   ["fs.io.transform", Object.freeze({
     id: "fs.io.transform", kind: "map", mode: "transform", transport: "connection",
@@ -80,6 +92,13 @@ const PATHS = new Map([
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
     systemProviders: ["com.system.app-manager"]
   })],
+  ["system.app-inventory", Object.freeze({
+    id: "system.app-inventory", kind: "line", mode: "system-service",
+    transport: "connection", frame: "AppInventoryRequest", capability: "system.app-manager",
+    schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    delegatedAuthorization: true,
+    systemProviders: ["com.system.app-manager"]
+  })],
   ["system.permissions", Object.freeze({
     id: "system.permissions", kind: "line", mode: "system-service",
     transport: "connection", frame: "PermissionUiRequest",
@@ -118,6 +137,7 @@ const PATHS = new Map([
     systemProviders: ["com.system.process-monitor"]
   })]
 ]);
+
 
 const execIn = { name: "activate", type: "ExecutionSignal", channel: "execution", cardinality: "many" };
 const execOut = { name: "completed", type: "ExecutionSignal", channel: "execution", cardinality: "many" };
@@ -201,6 +221,7 @@ function graphHasPath(graph, startId, endId, channel) {
     if (visited.has(current)) continue;
     visited.add(current);
     pending.push(...(adjacency.get(current) || []));
+
   }
   return false;
 }
@@ -214,8 +235,18 @@ function assertRouterRouteExecutable(routePlan, pathId) {
   }
 }
 
-function requiredPathScope(pathId) {
-  return pathId === "audio.out.speaker" ? { path: pathId } : {};
+function requiredPathCapability(pathId) {
+  return PATHS.get(pathId)?.capability || pathId;
+}
+
+function requiredPathScope(pathId, session = null) {
+  const path = PATHS.get(pathId);
+  // The trusted system provider receives an unscoped bootstrap grant. Clients
+  // still need the exact per-path user grant before dispatching to this provider.
+  if (path?.systemProviders?.includes(session?.appId)) return {};
+  if (path?.capabilityScope) return { ...path.capabilityScope };
+  const capability = requiredPathCapability(pathId);
+  return capability === "audio.out.speaker" ? { path: capability } : {};
 }
 
 export class KernelRouter {
@@ -299,7 +330,7 @@ export class KernelRouter {
     );
     return {
       routePath: pathId,
-      capability: pathId,
+      capability: requiredPathCapability(pathId),
       generation,
       inputType: path.input || path.frame || "Any",
       outputType: path.output || path.frame || "Any",
@@ -310,17 +341,20 @@ export class KernelRouter {
     };
   }
 
-  async startRtosPath(session, pathId, { capability = pathId } = {}) {
+  async startRtosPath(session, pathId, { capability = null } = {}) {
     this.#assertRtosAuthority(session);
     if (!this.#rtosRuntime) throw new KernelError("ENOSYS", "Router RTOS runtime is not attached");
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown Router path");
-    const scope = pathId === "audio.out.speaker" ? { path: pathId } : {};
-    if (!this.#kernel.hasGrant(session, pathId, scope)) {
+    const requiredCapability = requiredPathCapability(pathId);
+    const scope = requiredPathScope(pathId, session);
+    if (!this.#kernel.hasGrant(session, requiredCapability, scope)) {
       await this.#services.auditDenied(session, "router.rtos.start", pathId, "capability_missing");
       throw new KernelError("EACCES", "Router path capability is not granted");
     }
-    if (capability !== pathId) throw new KernelError("EINVAL", "RTOS capability must match the Router path");
+    if (capability !== null && capability !== requiredCapability) {
+      throw new KernelError("EINVAL", "RTOS capability must match the Router path contract");
+    }
     return this.#rtosRuntime.startPath(this.#rtosOwnerSession, this.#rtosDescriptor(pathId));
   }
 
@@ -332,9 +366,9 @@ export class KernelRouter {
     if (!this.#rtosRuntime || !this.#rtosOwnerSession) throw new KernelError("ENOSYS", "Router RTOS runtime is not attached");
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown Router path");
-    const requiredScope = capabilityScope ||
-      (pathId === "audio.out.speaker" ? { path: pathId } : {});
-    if (!path.delegatedAuthorization && !this.#kernel.hasGrant(session, pathId, requiredScope)) {
+    const requiredScope = capabilityScope || requiredPathScope(pathId, session);
+    if (!path.delegatedAuthorization &&
+        !this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredScope)) {
       await this.#services.auditDenied(session, "router.rtos.dispatch", pathId, "capability_missing");
       throw new KernelError("EACCES", "Router path capability is not granted");
     }
@@ -428,12 +462,12 @@ export class KernelRouter {
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown route path");
     if (path.kind !== "line") throw new KernelError("EINVAL", "Map paths require attachMapBranch()");
-    if (path.systemProviders && !path.systemProviders.includes(session.appId)) {
-      throw new KernelError("EACCES", "Only the registered system provider app can attach this route");
-    }
-    if (!this.#kernel.hasGrant(session, pathId, pathId === "audio.out.speaker" ? { path: pathId } : {})) {
+    if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.attach", pathId, "capability_missing");
       throw new KernelError("EACCES", "Path capability is not granted");
+    }
+    if (path.systemProviders && !path.systemProviders.includes(session.appId)) {
+      throw new KernelError("EACCES", "Only the registered system provider app can attach this route");
     }
     if (!handler || typeof handler.process !== "function") throw new KernelError("EINVAL", "Handler must implement process(frame)");
     const handlerRecord = Object.freeze({
@@ -622,7 +656,7 @@ export class KernelRouter {
     if (!current.stateless || nextHandler?.stateless !== true || typeof nextHandler.process !== "function") {
       throw new KernelError("EINVAL", "Both handlers must declare stateless=true");
     }
-    if (!this.#kernel.hasGrant(session, pathId, requiredPathScope(pathId))) {
+    if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.replace", pathId, "capability_missing_or_scope_mismatch");
       throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
     }
@@ -650,7 +684,7 @@ export class KernelRouter {
     if (!current.stateless || nextHandler?.stateless !== true || current.role !== nextHandler.role) {
       throw new KernelError("EINVAL", "Map branch replacement requires same role and stateless handlers");
     }
-    if (!this.#kernel.hasGrant(session, pathId, requiredPathScope(pathId))) {
+    if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.replace-map", pathId, "capability_missing_or_scope_mismatch");
       throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
     }
@@ -730,6 +764,24 @@ export class KernelRouter {
         if (settled) throw new KernelError("EALREADY", "Router publication transaction is already settled");
         // Worker transaction validates every staged Worker before changing any active route.
         const workerCommit = workerTransaction?.commit();
+        const previousSpeaker = previous.routes.get("audio.out.speaker");
+        const nextSpeaker = candidate.routes.get("audio.out.speaker");
+        let nextSpeakerEnabled = false;
+        try {
+          assertRouterRouteExecutable(
+            candidate.executionGraphPlan?.routerRoutes?.["audio.out.speaker"],
+            "audio.out.speaker"
+          );
+          nextSpeakerEnabled = true;
+        } catch {}
+        if (previousSpeaker && (!nextSpeakerEnabled || nextSpeaker?.handler !== previousSpeaker.handler)) {
+          try { previousSpeaker.handler.onRouteDisabled?.({
+            previousGeneration: previous.generation,
+            generation: candidate.generation,
+            reason: nextSpeakerEnabled ? "provider_replaced" : "visual_graph_disconnected"
+          }); }
+          catch (error) { console.error("Kernel audio output stop hook failed", error); }
+        }
         this.#current = candidate;
         this.#stagedGraphs.delete(candidate.generation);
         if (previous.inFlight > 0) this.#retired.add(previous);
@@ -784,7 +836,7 @@ export class KernelRouter {
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown route path");
     if (!path.delegatedAuthorization &&
-        !this.#kernel.hasGrant(session, pathId, pathId === "audio.out.speaker" ? { path: pathId } : {})) {
+        !this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.process", pathId, "capability_missing");
       throw new KernelError("EACCES", "Route capability is not granted");
     }
@@ -812,13 +864,13 @@ export class KernelRouter {
     }
     const record = graph.routes.get(pathId);
     if (!record) throw new KernelError("ENOTCONN", "No handler attached");
-    const providerCall = path.systemProviders?.includes(record.appId) === true;
+    const providerCall = path.sharedProviders === true || path.systemProviders?.includes(record.appId) === true;
     if (!providerCall && (record.appId !== session.appId || record.uid !== session.uid)) {
       throw new KernelError("ENOENT", "Handler is outside this session namespace");
     }
-    if (pathId === "audio.out.speaker" &&
-        (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096)) {
-      throw new KernelError("EINVAL", "Audio frame must be a bounded Float32Array");
+    if (["audio.out.speaker", "audio.fx.process"].includes(pathId) &&
+        (!(frame?.samples instanceof Float32Array) || frame.samples.length < 1 || frame.samples.length > 4096)) {
+      throw new KernelError("EINVAL", "Audio frames must contain 1..4096 Float32 samples");
     }
     // Browser File/Blob package bodies stay in the trusted Kernel supervisor.
     // They can be arbitrarily larger than the bounded 32 KiB RTOS envelope and
@@ -1101,7 +1153,7 @@ export class KernelRouter {
           !knownKinds.has(item.kind) ||
           (item.schemaLevel !== undefined && !["quarantine", "isolation", "elevated", "root", "system"].includes(item.schemaLevel)) ||
           (item.toolboxCategory !== undefined && ![
-            "flow", "data", "containers", "network", "devices", "storage", "interface", "custom"
+            "flow", "data", "containers", "network", "devices", "storage", "interface", "audio", "custom"
           ].includes(item.toolboxCategory))) {
         throw new KernelError("EINVAL", "Invalid Toolbox node descriptor at index " + index);
       }

@@ -1,13 +1,17 @@
 {
   "id": "com.baklava.permission-center",
   "name": "Центр разрешений",
-  "version": "1.0.3",
+  "version": "1.0.7",
   "execution_model": "main",
   "requested": [
     "device.location",
     "device.camera",
     "process.memory.grow",
+    "process.detached.multiple",
     "audio.out.speaker",
+    "audio.out.notification",
+    "audio.out.alarm",
+    "audio.fx.process",
     "files.user.read",
     "files.user.write",
     "fs.io.transform",
@@ -35,8 +39,9 @@
   "icon": "assets/icon.svg",
   "activities": [
     {
-      "id": "main",
       "entry": "code/main.js",
+      "id": "main",
+      "screen": true,
       "exported": true,
       "launchMode": "singleTask"
     }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
-import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { mountPermissions, permissionCatalogText } from "../priv-app/com.system.permissions/entry.js";
 import { APP_PERMISSION_CATALOG } from "../modules/permissions-catalog.js";
 import { createDemoBap } from "../modules/system-installer.js";
@@ -92,13 +92,13 @@ test("Permissions catalog text accepts both locale maps and plain system strings
   assert.equal(permissionCatalogText({ ru: "Камера", en: "Camera" }, "en"), "Camera");
 });
 
-test("Permission Center reads and revokes base-image priv-app grants under the system UID", async () => {
+test("Permission Center reads and revokes global system-package grants under the system UID", async () => {
   const documentRef = new FakeDocument();
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
 
   async function startSystemApp(appId, start) {
-    const manifest = PRIV_APP_MANIFESTS.find(item => item.id === appId);
+    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
       appId, uid: "system", sandboxMode: "strict"
@@ -121,7 +121,7 @@ test("Permission Center reads and revokes base-image priv-app grants under the s
     const permissions = await startSystemApp("com.system.permissions", startPermissionsService);
     disposers.push(permissions.dispose);
 
-    const graphManifest = PRIV_APP_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
+    const graphManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
     const graphSession = env.kernel.createSession({
       appId: graphManifest.id, uid: "system", sandboxMode: "strict"
     });
@@ -161,7 +161,7 @@ test("Permission Center reads and revokes base-image priv-app grants under the s
         permissions.session, "system.permissions", { action: "snapshot" }
       );
       const editorRecord = inventory.apps.find(app => app.id === graphManifest.id);
-      assert.equal(editorRecord.uid, "system");
+      assert.equal(editorRecord.ownerUid, "system");
       assert.ok(inventory.grants.some(grant =>
         grant.appId === graphManifest.id &&
         grant.uid === "system" &&
@@ -179,7 +179,7 @@ test("Permission Center reads and revokes base-image priv-app grants under the s
         element.dataset.permissionToggle === "true" &&
         element.dataset.permission === "system-api.dynarouter.edit"
       )[0];
-      assert.ok(editSwitch, "priv-app-only capability is rendered");
+      assert.ok(editSwitch, "privileged-only capability is rendered for an eligible package");
       assert.equal(editSwitch.dataset.uid, "system");
       assert.equal(editSwitch.disabled, false);
       assert.equal(editSwitch.getAttribute("aria-checked"), "true");
@@ -211,7 +211,7 @@ test("Permission Center boots and renders its application list without waiting f
   await env.ready;
 
   async function startSystemApp(appId, start) {
-    const manifest = PRIV_APP_MANIFESTS.find(item => item.id === appId);
+    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
       appId, uid: "system", sandboxMode: "strict"
@@ -261,7 +261,7 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
   await env.ready;
   const disposers = [];
   async function startSystemApp(appId, start) {
-    const manifest = PRIV_APP_MANIFESTS.find(item => item.id === appId);
+    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({ appId, uid: "system", sandboxMode: "strict" });
     for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
@@ -277,7 +277,7 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
       id: "ui.security-switch.demo", name: "Security Switch Demo", requested: ["audio.out.speaker"]
     });
     const app = await env.core.installer.install(packageFile, true, {
-      mode: "quarantine", target: "apps"
+      mode: "quarantine", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
     });
     const oldSession = env.kernel.createSession({ appId: app.id, uid: "local" });
 
@@ -296,9 +296,9 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
       assert.equal(options.length, 5, "Quarantine, Isolation, Elevated, Root and System share one Design N-switch");
       assert.deepEqual(options.map(item => item.dataset.nswitchValue), ["quarantine", "isolation", "elevated", "root", "system"]);
       assert.equal(options.find(item => item.dataset.nswitchValue === "root").disabled, true,
-        "Root is unavailable in /apps");
+        "Root requires the separate Root privilege level");
       assert.equal(options.find(item => item.dataset.nswitchValue === "system").disabled, true,
-        "System is unavailable in /apps");
+        "System requires a Root-level system-distributed package");
 
       root.dispatchClick(options.find(item => item.dataset.nswitchValue === "elevated"));
       await pause();

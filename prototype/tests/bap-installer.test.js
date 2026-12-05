@@ -29,6 +29,14 @@ async function makeSignedArchive(env, paths = {}) {
   return named(createStoredZip(entries));
 }
 
+class BlobReadTrackingStore extends MemoryDurableStateStore {
+  blobReads = [];
+  async get(key) {
+    if (typeof key === "string" && key.startsWith("packages-v2/blobs/")) this.blobReads.push(key);
+    return super.get(key);
+  }
+}
+
 function replaceBytes(buffer, fromText, toText) {
   const bytes = new Uint8Array(buffer);
   const from = new TextEncoder().encode(fromText);
@@ -176,9 +184,9 @@ test("BAP: valid signed package is staged and atomically published by Kernel", a
   assert.equal(installed.version, "1.0.0");
   assert.equal(env.core.installer.get?.(installed.id) ?? env.core.apps.get(installed.id).id, installed.id);
   const session = env.kernel.createSession({ appId: installed.id, uid: "local", sandboxMode: "standard" });
-  const code = await env.kernel.readFile(session, "/apps/demo.speaker/code/main.js");
-  assert.match(new TextDecoder().decode(code), /Hello from a \.bap/);
-  await assert.rejects(env.kernel.readFile(session, "/apps/demo.speaker/staging/main.js"), error => error.code === "ENOENT");
+  const code = env.systemServices.readInstalledEntry(installed.id, "code/main.js", "local", "user");
+  assert.match(code, /Hello from a \.bap/);
+  await assert.rejects(env.kernel.readFile(session, "/users/local/apps/demo.speaker/staging/main.js"), error => error.code === "ENOENT");
   assert.ok(env.kernel.audit.some(entry => entry.type === "app.install.commit"));
   assert.equal(env.core.installer.list().length, 1);
 });
@@ -200,9 +208,9 @@ test("two Kernel runtimes cannot install the same signed app concurrently", asyn
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   const rejected = results.find(result => result.status === "rejected");
   assert.equal(rejected.reason.code, "EEXIST");
-  const registry = await storage.get("apps/apps.concurrent/meta");
-  assert.equal(registry.schema, "bap-installed-v1");
-  assert.equal((await storage.list("apps/apps.concurrent/files/")).length, 6);
+  const registry = await storage.get("packages-v2/users/local/apps/apps.concurrent/meta");
+  assert.equal(registry.schema, "bap-installed-v2");
+  assert.equal((await storage.list("packages-v2/users/local/apps/apps.concurrent/files/")).length, 6);
   await Promise.all([first.kernel.flushAuditJournal(), second.kernel.flushAuditJournal()]);
   const auditRows = await storage.list("security/audit/records/");
   assert.deepEqual(auditRows.map(row => row.value.sequence),
@@ -227,45 +235,65 @@ test("stale Kernel runtime refreshes durable app state before move and uninstall
 
   const stale = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await stale.ready;
-  await first.core.installer.move("apps.stale", "priv-app", true);
-  assert.equal((await storage.get("apps/apps.stale/meta")).namespace, "priv-app",
-    "namespace movement updates the single canonical registry descriptor");
-  assert.equal(stale.core.installer.list().find(app => app.id === "apps.stale").namespace, "apps",
+  await first.core.installer.move("apps.stale", "system", true);
+  assert.equal((await storage.get("packages-v2/system/apps/apps.stale/meta")).distribution, "system",
+    "distribution movement updates the target identity descriptor");
+  assert.equal(stale.core.installer.listPackages("local").find(app => app.id === "apps.stale").distribution, "user",
     "list is a local snapshot until a management operation refreshes it");
 
-  await stale.core.installer.move("apps.stale", "apps", true);
-  assert.equal((await storage.get("apps/apps.stale/meta")).namespace, "apps");
-  await first.core.installer.uninstall("apps.stale");
-  assert.equal((await storage.get("apps/apps.stale/meta")), null);
-  assert.equal((await storage.list("apps/apps.stale/")).length, 0);
+  await stale.core.installer.move("apps.stale", "user", true, "local", "local", "system");
+  assert.equal((await storage.get("packages-v2/users/local/apps/apps.stale/meta")).distribution, "user");
+  await first.core.installer.uninstall("apps.stale", "local", "user");
+  assert.equal((await storage.get("packages-v2/users/local/apps/apps.stale/meta")), null);
+  assert.equal((await storage.list("packages-v2/users/local/apps/apps.stale/")).length, 0);
 });
 
-test("BAP registry persists signed package files, namespace moves and uninstall across Kernel reconstruction", async () => {
+test("BAP registry persists signed package files, distribution moves and uninstall across Kernel reconstruction", async () => {
   const storage = new MemoryDurableStateStore();
   const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await first.ready;
   const file = await createDemoBap(first.systemServices);
   const installed = await first.core.installer.install(file, true);
-  assert.equal((await storage.list("apps/demo.speaker/")).length >= 2, true);
+  assert.equal((await storage.list("packages-v2/users/local/apps/demo.speaker/")).length >= 2, true);
 
   const second = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await second.ready;
   assert.equal(second.core.apps.get("demo.speaker").version, installed.version);
   assert.match(second.systemServices.readInstalledEntry("demo.speaker", "code/main.js"), /Hello from a \.bap/);
-  await second.core.installer.move("demo.speaker", "priv-app", true);
+  await second.core.installer.move("demo.speaker", "system", true);
 
   const third = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await third.ready;
-  assert.equal(third.core.apps.get("demo.speaker").namespace, "priv-app");
+  assert.equal(third.core.apps.get("demo.speaker").distribution, "system");
   assert.match(third.systemServices.readInstalledEntry("demo.speaker", "code/main.js"), /Hello from a \.bap/);
   await third.core.installer.uninstall("demo.speaker");
 
   const fourth = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await fourth.ready;
   assert.equal(fourth.core.apps.list().length, 0);
-  assert.equal((await storage.list("apps/demo.speaker/")).length, 0);
+  assert.equal((await storage.list("packages-v2/system/apps/demo.speaker/")).length, 0);
 });
 
+
+test("BAP boot recovery restores signed package metadata without loading application files", async () => {
+  const storage = new BlobReadTrackingStore();
+  const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await first.ready;
+  await first.core.installer.install(await createDemoBap(first.systemServices, {
+    id: "lazy.package", name: "Lazy Package"
+  }), true);
+  assert.ok((await storage.listKeys("packages-v2/blobs/")).length > 0);
+
+  storage.blobReads.length = 0;
+  const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await recovered.ready;
+  assert.equal(recovered.core.apps.list().some(app => app.id === "lazy.package"), true);
+  assert.deepEqual(storage.blobReads, [], "boot must not read any application package blob");
+
+  const source = await recovered.systemServices.readInstalledModule("lazy.package", "code/main.js");
+  assert.match(source, /Hello from a \.bap application/);
+  assert.equal(storage.blobReads.length, 1, "the requested module is loaded and verified on demand");
+});
 
 test("BAP boot recovery revalidates locales and provides after package and registry signatures are valid", async () => {
   const storage = new MemoryDurableStateStore();
@@ -276,11 +304,12 @@ test("BAP boot recovery revalidates locales and provides after package and regis
   }), true);
 
   const appId = "manifest.recovery";
-  const metaKey = "apps/" + appId + "/meta";
+  const packagePrefix = "packages-v2/users/local/apps/" + appId + "/";
+  const metaKey = packagePrefix + "meta";
   const meta = await storage.get(metaKey);
   const entries = new Map();
   for (const path of meta.entryPaths) {
-    entries.set(path, await storage.get("apps/" + appId + "/files/" + path));
+    entries.set(path, await storage.get(packagePrefix + "files/" + path));
   }
   const manifest = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
   manifest.locales.path = "locales/{tag}.json";
@@ -295,20 +324,27 @@ test("BAP boot recovery revalidates locales and provides after package and regis
     signature,
     signatureBytesLength
   };
-  const registryKey = await storage.getOrCreateCryptoKey("security/app-registry-hmac-v1", globalThis.crypto);
+  const registryKey = await storage.getOrCreateCryptoKey("security/app-registry-hmac-v2", globalThis.crypto);
   const sealPayload = new TextEncoder().encode(JSON.stringify({
     schema: nextMeta.schema,
     appId,
-    namespace: nextMeta.namespace,
+    distribution: nextMeta.distribution,
+    ownerUid: nextMeta.ownerUid,
+    privilegeLevel: nextMeta.privilegeLevel,
+    systemPackage: nextMeta.systemPackage === true,
     signature: nextMeta.signature,
     signatureBytesLength: nextMeta.signatureBytesLength,
-    entryPaths: nextMeta.entryPaths
+    entryPaths: nextMeta.entryPaths,
+    installMode: nextMeta.installMode,
+    requestedCapabilities: nextMeta.requestedCapabilities || [],
+    autoGrantedCapabilities: nextMeta.autoGrantedCapabilities || [],
+    quarantineProfile: nextMeta.quarantineProfile || null
   }));
   nextMeta.seal = Array.from(new Uint8Array(
     await globalThis.crypto.subtle.sign("HMAC", registryKey, sealPayload)
   ), byte => byte.toString(16).padStart(2, "0")).join("");
   await storage.commit([
-    { type: "put", key: "apps/" + appId + "/files/manifest.json", value: entries.get("manifest.json") },
+    { type: "put", key: packagePrefix + "files/manifest.json", value: entries.get("manifest.json") },
     { type: "put", key: metaKey, value: nextMeta }
   ]);
 
@@ -317,7 +353,7 @@ test("BAP boot recovery revalidates locales and provides after package and regis
   assert.equal(recovered.core.apps.list().length, 0,
     "a valid publisher signature and registry HMAC cannot bypass manifest semantic validation");
   assert.equal(await storage.get(metaKey), null);
-  const quarantined = await storage.list("apps/quarantine/" + appId + "/");
+  const quarantined = await storage.list("packages-v2/quarantine/user/local/" + appId + "/");
   assert.equal(quarantined.length, 1);
   assert.equal(quarantined[0].value.reason, "E_INTEGRITY");
   assert.ok(recovered.kernel.audit.some(event =>
@@ -333,15 +369,15 @@ test("BAP recovery quarantines a package whose persisted file no longer matches 
   await first.core.installer.install(file, true);
   await storage.commit([{
     type: "put",
-    key: "apps/demo.speaker/files/code/main.js",
+    key: "packages-v2/users/local/apps/demo.speaker/files/code/main.js",
     value: new TextEncoder().encode("export const compromised = true;")
   }]);
 
   const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await recovered.ready;
   assert.equal(recovered.core.apps.list().length, 0);
-  assert.equal((await storage.list("apps/demo.speaker/")).length, 0);
-  assert.equal((await storage.list("apps/quarantine/demo.speaker/")).length, 1);
+  assert.equal((await storage.list("packages-v2/system/apps/demo.speaker/")).length, 0);
+  assert.equal((await storage.list("packages-v2/quarantine/user/local/demo.speaker/")).length, 1);
   assert.ok(recovered.kernel.audit.some(entry => entry.type === "app.recovery.reject"));
 });
 
@@ -350,17 +386,20 @@ test("Permission grants persist across Kernel reconstruction and are revoked dur
   const storage = new MemoryDurableStateStore();
   const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await first.ready;
-  await first.core.installer.install(await createDemoBap(first.systemServices), true);
-  await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true, { path: "speaker" }, "alice");
-  assert.equal((await storage.list("security/grants/")).length, 1);
+  await first.core.installer.install(await createDemoBap(first.systemServices), true, {
+    mode: "isolation", distribution: "user", ownerUid: "alice"
+  });
+  await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true,
+    { path: "speaker" }, "alice", "user");
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 1);
 
   const second = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await second.ready;
   const session = second.kernel.createSession({ appId: "demo.speaker", uid: "alice", sandboxMode: "standard" });
   assert.equal(second.kernel.hasGrant(session, "audio.out.speaker"), true);
   assert.equal(second.systemServices.permissionsSnapshot("alice").grants.length, 1);
-  await second.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", false, {}, "alice");
-  assert.equal((await storage.list("security/grants/")).length, 0);
+  await second.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", false, {}, "alice", "user");
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 0);
 
   const third = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await third.ready;
@@ -372,9 +411,12 @@ test("Permission recovery quarantines grants with a modified HMAC-sealed scope",
   const storage = new MemoryDurableStateStore();
   const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await first.ready;
-  await first.core.installer.install(await createDemoBap(first.systemServices), true);
-  await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true, { path: "speaker" }, "alice");
-  const grant = (await storage.list("security/grants/"))[0];
+  await first.core.installer.install(await createDemoBap(first.systemServices), true, {
+    mode: "isolation", distribution: "user", ownerUid: "alice"
+  });
+  await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true,
+    { path: "speaker" }, "alice", "user");
+  const grant = (await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/"))[0];
   await storage.commit([{
     type: "put", key: grant.key, value: { ...grant.value, scope: { path: "forged" } }
   }]);
@@ -383,12 +425,12 @@ test("Permission recovery quarantines grants with a modified HMAC-sealed scope",
   await recovered.ready;
   const session = recovered.kernel.createSession({ appId: "demo.speaker", uid: "alice", sandboxMode: "standard" });
   assert.equal(recovered.kernel.hasGrant(session, "audio.out.speaker"), false);
-  assert.equal((await storage.list("security/grants/")).length, 0);
-  assert.equal((await storage.list("security/quarantine/grants/")).length, 1);
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 0);
+  assert.equal((await storage.list("security/quarantine/package-grants/")).length, 1);
 });
 
 
-test("BAP update cannot add priv-app-only permissions while the package remains in /apps", async () => {
+test("BAP update accepts privileged-only declarations for a Normal User package without exposing them", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const initial = await createDemoBap(env.systemServices, {
@@ -399,7 +441,7 @@ test("BAP update cannot add priv-app-only permissions while the package remains 
   });
   const installed = await env.core.installer.install(initial, true, {
     mode: "isolation",
-    target: "apps"
+    distribution: "user"
   });
 
   const update = await createDemoBap(env.systemServices, {
@@ -408,13 +450,18 @@ test("BAP update cannot add priv-app-only permissions while the package remains 
     version: "1.0.1",
     requested: ["system-api.dynarouter.edit"]
   });
-  await assert.rejects(
-    env.core.installer.update(update, true),
-    error => error.code === "EACCES"
-  );
-  const unchanged = env.core.apps.get(installed.id);
-  assert.equal(unchanged.version, "1.0.0");
-  assert.deepEqual(unchanged.requested, ["audio.out.speaker"]);
+  const updated = await env.core.installer.update(update, true);
+  assert.equal(updated.version, "1.0.1");
+  assert.equal(updated.distribution, "user");
+  assert.equal(updated.privilegeLevel, "normal");
+  assert.deepEqual(updated.requested, [],
+    "privileged-only manifest declarations are omitted from a Normal package's effective request set");
+  const ordinarySession = env.kernel.createSession({
+    appId: installed.id, uid: "local", packageDistribution: "user"
+  });
+  assert.throws(() => env.core.policy.request(ordinarySession, "system-api.dynarouter.edit"),
+    error => error.code === "EACCES");
+  assert.equal(env.systemServices.pendingPermissionRequests().length, 0);
 });
 
 test("BAP manifest cannot request system-only Kernel and extension management capabilities", async () => {
@@ -448,7 +495,7 @@ test("BAP install does not publish an in-memory app when durable registry commit
         renew: () => lease.renew(),
         release: () => lease.release(),
         commit: operations => {
-          if (operations.some(item => item.key.startsWith("apps/"))) {
+          if (operations.some(item => item.key.startsWith("packages-v2/"))) {
             throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });
           }
           return lease.commit(operations);
@@ -458,13 +505,13 @@ test("BAP install does not publish an in-memory app when durable registry commit
       return wrapped;
     },
     commitWithLeases: (leases, operations) => {
-      if (operations.some(item => item.key.startsWith("apps/"))) {
+      if (operations.some(item => item.key.startsWith("packages-v2/"))) {
         throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });
       }
       return base.commitWithLeases(leases.map(lease => leaseMap.get(lease) || lease), operations);
     },
     commit: operations => {
-      if (operations.some(item => item.key.startsWith("apps/"))) {
+      if (operations.some(item => item.key.startsWith("packages-v2/"))) {
         throw Object.assign(new Error("simulated durable commit failure"), { code: "EIO" });
       }
       return base.commit(operations);
@@ -540,17 +587,19 @@ test("BAP: extension and external signature must match", async () => {
 test("BAP: uninstall removes application and all UID-scoped app data", async () => {
   const env = createPrototypeEnvironment();
   const file = await createDemoBap(env.systemServices);
-  const app = await env.core.installer.install(file, true);
-  const session = env.kernel.createSession({ appId: app.id, uid: "alice", sandboxMode: "standard" });
+  const app = await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: "alice"
+  });
+  const session = env.kernel.createSession({ appId: app.id, uid: "alice", packageDistribution: "user", sandboxMode: "standard" });
   await env.systemServices.setAppPermission(app.id, "files.user.read", true,
     { path: "app-data", mode: "read" }, "alice");
   await env.systemServices.setAppPermission(app.id, "files.user.write", true,
     { path: "app-data", mode: "write" }, "alice");
-  const userDataPath = "/users/alice/scoped/demo.speaker/data/profile.json";
+  const userDataPath = "/users/alice/scoped/user/alice/demo.speaker/data/profile.json";
   await env.kernel.writeFile(session, userDataPath, '{"theme":"dark"}');
   assert.equal((await env.kernel.readFile(session, userDataPath)).byteLength > 0, true);
 
-  await env.core.installer.uninstall("demo.speaker");
+  await env.core.installer.uninstall("demo.speaker", "alice", "user");
   assert.equal(env.core.installer.list().length, 0);
   assert.equal((await env.durableStore.list("fs/users/")).filter(item => item.value?.appId === "demo.speaker").length, 0,
     "uninstall removes every user's persistent file and special-node record atomically");
@@ -558,13 +607,8 @@ test("BAP: uninstall removes application and all UID-scoped app data", async () 
     env.kernel.readFile(session, userDataPath),
     error => error.code === "ESTALE"
   );
-  const freshSession = env.kernel.createSession({
-    appId: app.id, uid: "alice", sandboxMode: "standard"
-  });
-  await assert.rejects(env.kernel.readFile(freshSession, userDataPath), error => error.code === "ENOENT");
-  await assert.rejects(
-    env.kernel.readFile(freshSession, "/apps/demo.speaker/code/main.js"),
-    error => error.code === "ENOENT"
-  );
+  assert.throws(() => env.kernel.createSession({
+    appId: app.id, uid: "alice", packageDistribution: "user", sandboxMode: "standard"
+  }), error => error.code === "ENOENT");
   assert.ok(env.kernel.audit.some(entry => entry.type === "app.uninstall.commit"));
 });

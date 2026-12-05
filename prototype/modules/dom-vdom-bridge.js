@@ -33,7 +33,7 @@ export class DomVdomBridge {
 
   async publish(session, nodeId, descriptor) {
     const safe = validateDescriptor(nodeId, descriptor);
-    const tempPath = `/tmp/dom/${session.uid}/${session.appId}/${nodeId}.json`;
+    const tempPath = `/tmp/dom/${session.userUid || session.uid}/${session.packageDistribution || "user"}/${session.packageOwnerUid || session.uid}/${session.appId}/${nodeId}.json`;
     await this.#kernel.writeFile(session, tempPath, JSON.stringify(safe));
     const staged = JSON.parse(new TextDecoder().decode(await this.#kernel.readFile(session, tempPath)));
     const committed = await this.#services.vdomCommit(session, nodeId, validateDescriptor(nodeId, staged));

@@ -397,7 +397,7 @@ export function createVisualGraph(routerPaths = [], routerStatus = null) {
   }
 
   applyRuntimeRoutes(nodes, routerStatus);
-  return { id: "visual", schemaVersion: 13, generation: 0, nodes, edges };
+  return { id: "visual", schemaVersion: 16, generation: 0, nodes, edges };
 }
 
 function migrateGraph(existingGraph, currentGraph) {
@@ -470,6 +470,7 @@ export function mergeMissingRoutes(existingGraph, currentGraph) {
 export function applyRuntimeRoutes(nodes, routerStatus = null) {
   const targets = {
     "audio.out.speaker": "service-api-audio.out.speaker",
+    "audio.fx.process": "service-api-audio.fx.process",
     "fs.io.transform": "service-api-fs.io.transform",
     "ui.design": "ui-renderer",
     "network.egress": "network-middleware"
@@ -497,7 +498,9 @@ export function applyRuntimeRoutes(nodes, routerStatus = null) {
 }
 
 export const graphSchema = createVisualGraph([
-  { id: "audio.out.speaker", kind: "line", mode: "stream", frame: "Float32Array" },
+  { id: "audio.out.speaker", kind: "line", mode: "stream", frame: "Float32Array", systemProviders: ["kernel"] },
+  { id: "audio.fx.process", kind: "line", mode: "stream-transform", frame: "AudioEffectFrame", systemProviders: ["kernel"] },
+  { id: "system.audio-mixer", kind: "line", mode: "system-service", frame: "AudioMixerRequest", systemProviders: ["kernel"] },
   { id: "fs.io.transform", kind: "map", mode: "transform", frame: "payload+request_token" },
   { id: "system.filesystem", kind: "line", mode: "kernel-filesystem-api", frame: "FilesystemRequest", systemProviders: ["kernel"] },
   { id: "ui.design", kind: "line", mode: "ordered-render-pipeline", frame: "SemanticVDOM -> RenderedVDOM" },
@@ -507,6 +510,7 @@ export const graphSchema = createVisualGraph([
   { id: "system.default-apps", kind: "line", mode: "system-service", frame: "DefaultApplicationRequest", systemProviders: ["com.system.defaults"] },
   { id: "system.window-manager", kind: "line", mode: "system-service", frame: "WindowRequest", systemProviders: ["com.system.window-manager"] },
   { id: "system.app-manager", kind: "line", mode: "system-service", frame: "AppManagerRequest", systemProviders: ["com.system.app-manager"] },
+  { id: "system.app-inventory", kind: "line", mode: "system-service", frame: "AppInventoryRequest", systemProviders: ["com.system.app-manager"] },
   { id: "system.permissions", kind: "line", mode: "system-service", frame: "PermissionUiRequest", systemProviders: ["com.system.permissions"] },
   { id: "device.location", kind: "line", mode: "system-service", frame: "MockLocationRequest", systemProviders: ["com.system.permissions"] },
   { id: "device.camera", kind: "line", mode: "system-service", frame: "MockCameraRequest", systemProviders: ["com.system.permissions"] },

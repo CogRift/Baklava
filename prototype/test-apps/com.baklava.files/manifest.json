@@ -1,14 +1,17 @@
 {
   "id": "com.baklava.files",
   "name": "Baklava Files",
-  "version": "1.0.3",
+  "version": "1.0.7",
   "execution_model": "main",
   "description": "Secure user file manager for Baklava OS.",
   "requested": [
-    "files.home.read",
-    "files.home.write",
     "files.app.read",
     "files.app.write",
+    "files.home.read",
+    "files.home.write",
+    "files.system.read",
+    "files.system.write",
+    "system.app-inventory.read",
     "ui.design"
   ],
   "entry": "code/main.js",
@@ -25,6 +28,7 @@
       "id": "main",
       "entry": "code/main.js",
       "exported": true,
+      "screen": true,
       "launchMode": "singleTask"
     },
     {
@@ -54,6 +58,9 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 16777216
+          },
+          "readOnly": {
+            "type": "boolean"
           }
         },
         "required": [

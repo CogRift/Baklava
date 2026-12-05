@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
+import { createDemoBap } from "../modules/system-installer.js";
 
 async function createAuditedEnvironment(store = new MemoryDurableStateStore()) {
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });
@@ -12,7 +13,11 @@ async function createAuditedEnvironment(store = new MemoryDurableStateStore()) {
 test("Kernel security audit journal appends HMAC-linked records and restores its sequence across Kernel reconstruction", async () => {
   const store = new MemoryDurableStateStore();
   const first = await createAuditedEnvironment(store);
-  const session = first.kernel.createSession({ appId: "audit.demo", uid: "alice" });
+  const file = await createDemoBap(first.systemServices, {
+    id: "audit.demo", name: "Audit Demo", requested: ["audio.out.speaker"]
+  });
+  await first.core.installer.install(file, true);
+  const session = first.kernel.createSession({ appId: "audit.demo", uid: "local" });
   const pending = first.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
   assert.equal(pending.status, "pending");
   await first.permissionsUI.decide(pending.requestId, true);
@@ -129,6 +134,7 @@ test("audit journal persistence failure makes later Kernel-gated mutations fail 
     persistent: false,
     get: key => base.get(key),
     list: prefix => base.list(prefix),
+    listKeys: prefix => base.listKeys(prefix),
     getOrCreateCryptoKey: (key, crypto) => base.getOrCreateCryptoKey(key, crypto),
     acquireLease: async (key, options) => {
       const lease = await base.acquireLease(key, options);
@@ -167,6 +173,40 @@ test("audit journal persistence failure makes later Kernel-gated mutations fail 
   await assert.rejects(env.kernel.revokeGrant(session, "audio.out.speaker"), error => error.code === "EIO");
 });
 
+
+test("audit append counts the durable key range instead of cloning every historical record", async () => {
+  class CountingStore extends MemoryDurableStateStore {
+    countCalls = 0;
+    listCalls = 0;
+    async count(prefix = "") {
+      if (prefix === "security/audit/records/") this.countCalls += 1;
+      return super.count(prefix);
+    }
+    async list(prefix = "") {
+      if (prefix === "security/audit/records/") this.listCalls += 1;
+      return super.list(prefix);
+    }
+  }
+  const store = new CountingStore();
+  const env = await createAuditedEnvironment(store);
+  await env.kernel.flushAuditJournal();
+  const session = env.kernel.createSession({ appId: "audit.count", uid: "alice" });
+  await env.kernel.flushAuditJournal();
+  const historicalCount = await store.count("security/audit/records/");
+  assert.ok(historicalCount > 0);
+  const listCallsBefore = store.listCalls;
+  const countCallsBefore = store.countCalls;
+
+  const pending = env.core.policy.request(session, "device.camera");
+  assert.equal(pending.status, "pending");
+  await env.kernel.flushAuditJournal();
+
+  assert.equal(store.listCalls, listCallsBefore,
+    "appending after boot must not load and clone the historical audit journal");
+  assert.ok(store.countCalls > countCallsBefore,
+    "each append checks the indexed record count");
+  assert.equal(await store.count("security/audit/records/"), historicalCount + 1);
+});
 
 test("audit journal batches synchronous events into one fenced HMAC-linked transaction", async () => {
   class CountingStore extends MemoryDurableStateStore {

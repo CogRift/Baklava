@@ -91,16 +91,18 @@ export async function startPermissionsService({ core, session, systemServices })
         case "set": {
           assertManagerSession(context);
           const inventory = systemServices.permissionsSnapshot("local").apps;
-          const app = inventory.find(item => item.id === request.appId);
-          if (!app) fail("ENOENT", "Application is not installed");
-          const uid = request.uid === undefined ? app.uid : request.uid;
-          if (uid !== app.uid) fail("EACCES", "Permission owner does not match the installed application identity");
+          const app = inventory.find(item => item.id === request.appId &&
+            (request.uid === undefined || item.ownerUid === request.uid));
+          if (!app) fail("ENOENT", "Application is not installed for this owner");
+          const uid = request.uid === undefined ? app.ownerUid : request.uid;
+          if (uid !== app.ownerUid) fail("EACCES", "Permission owner does not match the installed application identity");
           return systemServices.setAppPermission(
             request.appId,
             request.capability,
             request.enabled === true,
             request.scope || {},
-            uid
+            uid,
+            app.distribution || null
           );
         }
         case "security-mode": {
@@ -111,16 +113,27 @@ export async function startPermissionsService({ core, session, systemServices })
             fail("EINVAL", "Application security profile request is malformed");
           }
           const inventory = systemServices.permissionsSnapshot("local").apps;
-          const app = inventory.find(item => item.id === request.appId);
-          if (!app) fail("ENOENT", "Application is not installed");
-          if (app.uid !== "local" || app.baseImage === true || app.systemPackage === true) {
-            fail("EPERM", "Security profiles can be changed only for user-installed applications");
+          const app = inventory.find(item => item.id === request.appId &&
+            (request.ownerUid === undefined || item.ownerUid === request.ownerUid) &&
+            (request.distribution === undefined || item.distribution === request.distribution));
+          if (!app) fail("ENOENT", "Application is not installed for this package identity");
+          if (app.distribution !== "user" || app.ownerUid !== "local" ||
+              app.baseImage === true || app.systemPackage === true) {
+            fail("EPERM", "Security profiles can be changed only for the active user's installed applications");
           }
-          if (["root", "system"].includes(request.installMode) && app.namespace !== "priv-app") {
-            fail("EACCES", "Root and System profiles require /priv-app");
+          if (["root", "system"].includes(request.installMode) && app.privilegeLevel !== "root") {
+            fail("EACCES", "Root and System profiles require the Root privilege level");
+          }
+          if (request.installMode === "system" && app.distribution !== "system") {
+            fail("EACCES", "System execution requires a system-distributed package");
           }
           return systemServices.setAppSecurityMode(
-            request.appId, request.installMode, request.privilegeConfirmed === true
+            request.appId,
+            request.installMode,
+            app.privilegeLevel || "normal",
+            request.privilegeConfirmed === true,
+            app.ownerUid || "local",
+            app.distribution || null
           );
         }
         case "audit":

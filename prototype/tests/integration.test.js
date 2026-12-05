@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { ChecksumCache } from "../modules/checksum-cache.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
@@ -16,19 +17,19 @@ test("integration: in-memory FS, rename, fsync and FD ownership", async () => {
   const env = createPrototypeEnvironment();
   const alice = env.kernel.createSession({ appId: "files.demo", uid: "alice" });
   const bob = env.kernel.createSession({ appId: "files.demo", uid: "bob" });
-  await env.kernel.writeFile(alice, "/tmp/scoped/alice/files.demo/value.txt", "hello");
-  assert.equal(new TextDecoder().decode(await env.kernel.readFile(alice, "/tmp/scoped/alice/files.demo/value.txt")), "hello");
+  await env.kernel.writeFile(alice, "/tmp/scoped/alice/user/alice/files.demo/value.txt", "hello");
+  assert.equal(new TextDecoder().decode(await env.kernel.readFile(alice, "/tmp/scoped/alice/user/alice/files.demo/value.txt")), "hello");
   await env.kernel.rename(alice,
-    "/tmp/scoped/alice/files.demo/value.txt",
-    "/tmp/scoped/alice/files.demo/renamed.txt"
+    "/tmp/scoped/alice/user/alice/files.demo/value.txt",
+    "/tmp/scoped/alice/user/alice/files.demo/renamed.txt"
   );
-  assert.equal((await env.kernel.fsync(alice, "/tmp/scoped/alice/files.demo/renamed.txt")).durable, false,
+  assert.equal((await env.kernel.fsync(alice, "/tmp/scoped/alice/user/alice/files.demo/renamed.txt")).durable, false,
     "temporary storage is not a durable filesystem mount");
   await assert.rejects(
-    env.kernel.readFile(bob, "/tmp/scoped/alice/files.demo/renamed.txt"),
+    env.kernel.readFile(bob, "/tmp/scoped/alice/user/alice/files.demo/renamed.txt"),
     error => error.code === "ENOENT"
   );
-  const fd = env.kernel.openFile(alice, "/tmp/scoped/alice/files.demo/renamed.txt");
+  const fd = env.kernel.openFile(alice, "/tmp/scoped/alice/user/alice/files.demo/renamed.txt");
   await assert.rejects(env.kernel.readFd(bob, fd), error => error.code === "ESTALE");
 });
 
@@ -271,17 +272,20 @@ test("integration: .bap install leaves permissions deny-by-default before route 
   assert.equal(app.id, "speaker.demo");
   const session = env.kernel.createSession({ appId: app.id, uid: "local", sandboxMode: "standard" });
 
-  const pending = env.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
-  assert.equal(pending.status, "pending");
-  await assert.rejects(
-    env.core.router.attach(session, "audio.out.speaker", { stateless: true, process: async frame => frame }),
-    error => error.code === "EACCES"
-  );
-  await env.permissionsUI.decide(pending.requestId, true);
-  await env.core.router.attach(session, "audio.out.speaker", {
+  const providerSession = await createAudioProviderSession(env);
+  await env.core.router.attach(providerSession, "audio.out.speaker", {
     stateless: true,
     process: async frame => ({ accepted: frame.samples.length })
   });
+  const pending = env.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
+  assert.equal(pending.status, "pending");
+  await assert.rejects(
+    env.core.router.process(session, "audio.out.speaker", {
+      samples: new Float32Array(128), sampleRate: 48000
+    }),
+    error => error.code === "EACCES"
+  );
+  await env.permissionsUI.decide(pending.requestId, true);
   const result = await env.core.router.process(session, "audio.out.speaker", {
     samples: new Float32Array(128), sampleRate: 48000
   });

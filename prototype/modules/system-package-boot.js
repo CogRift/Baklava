@@ -1,7 +1,7 @@
-import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js";
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.1";
 import { readBapArchive } from "./bap-archive.js";
 
-const BOOTSTRAP_KEY = "system/packages/bootstrap";
+const BOOTSTRAP_KEY = "system/packages/bootstrap-v8";
 const REPOSITORY_PATH = "/repository/index.json";
 const MAX_SYSTEM_PACKAGES = 64;
 const ARCHIVE_CACHE_DB = "baklava-system-bap-cache-v2";
@@ -46,17 +46,17 @@ function validateCatalogue(catalogue, repositoryUrl) {
 }
 
 async function hasCompleteBootstrap(marker, installedPackages, isSuppressed) {
-  if (marker?.schema !== "baklava-system-package-bootstrap-v2" ||
+  if (marker?.schema !== "baklava-system-package-bootstrap-v8" ||
       !Array.isArray(marker.packages) ||
       marker.packages.length > MAX_SYSTEM_PACKAGES) return false;
-  const byId = new Map(installedPackages
-    .filter(record => record.systemPackage === true && record.baseImage === true)
-    .map(record => [record.id, record]));
+  const byIdentity = new Map(installedPackages
+    .filter(record => record.systemPackage === true && record.distribution === "system" && record.ownerUid === "system")
+    .map(record => [record.distribution + "|" + record.ownerUid + "|" + record.id, record]));
   for (const item of marker.packages) {
     if (await isSuppressed(item.id)) continue;
-    const record = byId.get(item.id);
+    const record = byIdentity.get("system|system|" + item.id);
     if (!record || compareBapVersions(record.version, item.version) < 0 ||
-        !["apps", "priv-app"].includes(record.namespace)) return false;
+        record.distribution !== "system") return false;
   }
   return true;
 }
@@ -158,7 +158,7 @@ export async function provisionSystemPackages({
       skippedDownload: true,
       offline: true,
       cachedArchives: false,
-      packages: installed.filter(record => record.systemPackage === true)
+      packages: installed.filter(record => record.systemPackage === true && record.distribution === "system" && record.ownerUid === "system")
     });
   }
 
@@ -198,7 +198,7 @@ export async function provisionSystemPackages({
           skippedDownload: true,
           offline: true,
           cachedArchives: false,
-          packages: installed.filter(record => record.systemPackage === true)
+          packages: installed.filter(record => record.systemPackage === true && record.distribution === "system" && record.ownerUid === "system")
         });
       }
       throw networkError;
@@ -324,11 +324,14 @@ export async function provisionSystemPackages({
 
   report({ phase: "packages", percent: 80, title: "Проверка системного образа", detail: "Сверка установленных пакетов с каталогом" });
   const finalPackages = installer.listPackages();
-  const byId = new Map(finalPackages.map(record => [record.id, record]));
+  const byIdentity = new Map(finalPackages
+    .filter(record => record.distribution === "system" && record.ownerUid === "system")
+    .map(record => [record.distribution + "|" + record.ownerUid + "|" + record.id, record]));
   for (const descriptor of packages) {
     if (await systemServices.isPreinstallSuppressed(descriptor.id)) continue;
-    const record = byId.get(descriptor.id);
-    if (!record?.systemPackage || !record.baseImage ||
+    const record = byIdentity.get("system|system|" + descriptor.id);
+    if (!record?.systemPackage || !record.baseImage || record.distribution !== "system" ||
+        record.ownerUid !== "system" ||
         compareBapVersions(record.version, descriptor.version) < 0) {
       throw new Error("System package was not committed to Kernel storage: " + descriptor.id);
     }
@@ -339,7 +342,7 @@ export async function provisionSystemPackages({
     type: "put",
     key: BOOTSTRAP_KEY,
     value: {
-      schema: "baklava-system-package-bootstrap-v2",
+      schema: "baklava-system-package-bootstrap-v8",
       packages: packages.map(({ id, version }) => ({ id, version })),
       completedAt: Date.now()
     }
@@ -353,6 +356,6 @@ export async function provisionSystemPackages({
     skippedDownload: bootstrapComplete && changedPackages.length === 0,
     offline: false,
     cachedArchives: cacheComplete,
-    packages: finalPackages.filter(record => record.systemPackage === true)
+    packages: finalPackages.filter(record => record.systemPackage === true && record.distribution === "system" && record.ownerUid === "system")
   });
 }

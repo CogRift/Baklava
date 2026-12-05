@@ -8,7 +8,9 @@
   "version": "version",
   "requested": "requested",
   "notRequested": "not requested",
-  "privAppOnly": "priv-app only",
+  "privilegedPermission": "privileged permission",
+  "userDistribution": "User area · {uid}",
+  "systemDistribution": "System area · all users",
   "bootstrap": "critical system permission",
   "enabled": "allowed",
   "disabled": "blocked",
@@ -56,16 +58,16 @@
     "quarantine": "Strict sandbox, a separate emulated app-private filesystem and a snapshot of available system interfaces.",
     "isolation": "Standard sandbox. Permissions are granted individually in this manager; the profile adds no automatic grants.",
     "elevated": "Standard sandbox. Automatically grants permissions requested by the app, except screen embedding.",
-    "root": "The app runs with a Root profile. Requires /priv-app and confirmed Root Console permission.",
-    "system": "Unsandboxed system execution. Requires /priv-app and separate Root/unsandboxed permissions."
+    "root": "The app runs with a Root profile. Requires Root privilege level and confirmed Root Console permission.",
+    "system": "Unsandboxed system execution. Available only to system-distributed packages with Root privilege level and separate Root/unsandboxed permissions."
   },
   "securityChangeTitle": "Change security level?",
   "confirmSecurityMode": "Confirm and change",
   "cancel": "Cancel",
   "securityWarning": {
     "elevated": "The Elevated profile automatically grants every permission requested by the app except screen embedding. Existing app processes will be terminated and the new profile will apply at next launch. Continue?",
-    "root": "The Root profile adds Root Console to automatically granted permissions and enables Root sessions. It is available only in /priv-app. All current app processes will be terminated. Do you trust this application?",
-    "system": "The System profile allows execution without a sandbox and automatically grants Root Console and unsandboxed execution. This removes app isolation. It is available only in /priv-app; all app processes will be terminated. Continue only for fully trusted code?"
+    "root": "The Root profile adds Root Console to automatically granted permissions and enables Root sessions. It requires Root privilege level regardless of user or system package distribution. All current app processes will be terminated. Do you trust this application?",
+    "system": "The System profile allows execution without a sandbox and automatically grants Root Console and unsandboxed execution. This removes app isolation. It is available only to system-distributed packages with Root privilege level; all app processes will be terminated. Continue only for fully trusted code?"
   },
   "securityModeChanged": "Security level changed to “{mode}”.",
   "securitySessionsRestarted": "All previous sessions were terminated; the new profile applies the next time the app starts.",

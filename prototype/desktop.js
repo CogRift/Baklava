@@ -1,19 +1,25 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.25";
-import { createApplicationApi } from "./modules/application-api.js?v=0.8.13";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.37";
+import { createApplicationApi } from "./modules/application-api.js?v=0.8.14";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.12";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.9";
+} from "./modules/application-sandbox.js?v=0.9.17";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.13";
+import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
 import { createSystemAppProcessRegistry } from "./modules/system-app-processes.js?v=0.1.0";
-import { ActivityManager } from "./modules/activity-manager.js?v=0.1.3";
+import { ActivityManager } from "./modules/activity-manager.js?v=0.1.4";
+import { createBackgroundActivityManager } from "./modules/background-activities.js?v=0.1.0";
 import { loadPackageLocalization } from "./modules/localization.js?v=0.1.1";
 import { checkBootDependencies, runBootTasks } from "./modules/boot-orchestrator.js?v=0.1.1";
 import { createInstalledPackageSourceCache } from "./modules/installed-package-cache.js?v=0.1.0";
 import { getSystemAppIcon } from "./modules/system-app-icons.js";
+import { buildDesktopAppInventory, findDesktopApp } from "./modules/desktop-launcher.js?v=0.1.2";
 import { MemoryDurableStateStore } from "./modules/durable-state-store.js";
+import { WebAudioSpeaker } from "./modules/speaker.js";
+import { AudioProcessor } from "./modules/audio-dsp.js";
+import { AudioMixer } from "./modules/audio-mixer.js";
 
 const reportBoot = progress => window.BaklavaBoot?.update(progress);
 reportBoot({ phase: "kernel", percent: 3, title: "Запуск ядра", detail: "Создание системного окружения" });
@@ -47,7 +53,51 @@ try {
   }
 }
 reportBoot({ phase: "kernel", percent: 7, title: "Ядро готово", detail: "Системное окружение запущено" });
-const { core, systemServices } = env;
+const { core, kernel, systemServices, systemSession } = env;
+
+// Native audio devices are owned by the Kernel, never by an application realm.
+// Every client frame must traverse the applied VisualGraph and pass its own grant.
+const systemSpeaker = new WebAudioSpeaker({ sampleRate: 48000 });
+const systemAudioProcessor = new AudioProcessor();
+const AUDIO_SETTINGS_KEY = "baklava.system.audio-mixer.v1";
+let savedAudioSettings = null;
+try { savedAudioSettings = JSON.parse(localStorage.getItem(AUDIO_SETTINGS_KEY) || "null"); } catch {}
+const systemAudioMixer = new AudioMixer({
+  speaker: systemSpeaker,
+  initialState: savedAudioSettings,
+  onChange: settings => {
+    try { localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+  }
+});
+await core.router.attach(systemSession, "audio.fx.process", {
+  stateless: true, process: frame => systemAudioProcessor.process(frame)
+});
+await core.router.attach(systemSession, "audio.out.speaker", {
+  stateless: true,
+  process: (frame, context) => systemAudioMixer.process(frame, {
+    ...context,
+    authorize: category =>
+      kernel.hasGrant(context.session, "audio.out.speaker", { path: "audio.out.speaker" }) &&
+      (category === "media" ||
+        kernel.hasGrant(context.session, category === "notification" ? "audio.out.notification" : "audio.out.alarm",
+          { path: category === "notification" ? "audio.out.notification" : "audio.out.alarm" }))
+  }),
+  onRouteDisabled: () => systemSpeaker.stop(),
+  terminate: reason => { if (reason === "desktop_shutdown") void systemSpeaker.close(); }
+});
+await core.router.attach(systemSession, "system.audio-mixer", {
+  stateless: false,
+  process: (request, context) => {
+    if (context.session?.appId !== "com.system.volume") {
+      throw Object.assign(new Error("Only the system Volume activity may control the audio mixer"), { code: "EACCES" });
+    }
+    if (request?.action === "snapshot") return systemAudioMixer.snapshot();
+    if (request?.action === "set-app-volume") return systemAudioMixer.setAppVolume(request.appId, request.volume);
+    if (request?.action === "set-channel-volume") return systemAudioMixer.setChannelVolume(request.category, request.volume);
+    throw Object.assign(new Error("Unknown audio mixer operation"), { code: "EINVAL" });
+  }
+});
+window.addEventListener("pagehide", () => { void systemSpeaker.close(); }, { once: true });
 const { windows, apps: appRegistry } = env.modules;
 
 if (!env.durableStore.persistent) {
@@ -181,6 +231,7 @@ let serviceTasks = serviceRecords.map(record => ({
     const session = systemServices.processStart({
       appId: record.id,
       uid: "system",
+      userUid: "local",
       sandboxMode: "strict",
       processName: record.name + " · service",
       processKind: "system-service",
@@ -317,6 +368,9 @@ function windowProcessOptions(session, args = null) {
     createProcess: (parentSession, descriptor) => systemServices.processStart({
       appId: parentSession.appId,
       uid: parentSession.uid,
+      userUid: parentSession.userUid,
+      packageDistribution: parentSession.packageDistribution,
+      sandboxMode: parentSession.sandboxMode,
       parentSession,
       processName: descriptor.name,
       processKind: "application-window",
@@ -380,10 +434,10 @@ const registeredSystemUiRecords = [];
 
 const systemActivityRegistrations = new Map();
 
-function resolveDesktopLauncherSession(preferredSession = null) {
+async function resolveDesktopLauncherSession(preferredSession = null) {
   if (preferredSession?.processId) {
     try {
-      systemServices.processStatus(preferredSession);
+      await systemServices.processStatus(preferredSession);
       return preferredSession;
     } catch {}
   }
@@ -394,7 +448,7 @@ function resolveDesktopLauncherSession(preferredSession = null) {
     const session = serviceSessions.get(appId);
     if (!session) continue;
     try {
-      systemServices.processStatus(session);
+      await systemServices.processStatus(session);
       return session;
     } catch {}
   }
@@ -423,7 +477,7 @@ function makeSystemActivityCore(session) {
 async function registerSystemActivityPackage(record) {
   const current = systemActivityRegistrations.get(record.id);
   if (current && !current.then) {
-    try { systemServices.processStatus(current); return current; }
+    try { await systemServices.processStatus(current); return current; }
     catch { systemActivityRegistrations.delete(record.id); }
   }
   if (current?.then) return current;
@@ -525,16 +579,21 @@ async function registerSystemActivityPackage(record) {
         }),
         windowProcessOptions,
         onLastWindowClosed: async () => {
+          if (activityManager.hasMountedScreen(record.id, {
+            distribution: "system", ownerUid: "system", userUid: session.userUid || session.uid
+          })) return;
           if (systemActivityRegistrations.get(record.id) === session) {
             systemActivityRegistrations.delete(record.id);
           }
-          activityManager.unregisterPackage(record.id);
+          activityManager.unregisterPackage({ appId: record.id, distribution: "system", ownerUid: "system",
+            userUid: session.userUid || session.uid });
           systemAppProcesses.terminate(record.id, "last_activity_closed");
         }
       });
       return session;
     } catch (error) {
-      activityManager.unregisterPackage(record.id);
+      activityManager.unregisterPackage({ appId: record.id, distribution: "system", ownerUid: "system",
+        userUid: session?.userUid || session?.uid || "local" });
       systemActivityRegistrations.delete(record.id);
       try { systemAppProcesses.terminate(record.id, "activity_registration_failed"); } catch {}
       throw error;
@@ -553,7 +612,7 @@ async function registerSystemActivityPackage(record) {
 
 async function launchSystemApp(record, callerSession = null) {
   await registerSystemActivityPackage(record);
-  return activityManager.startActivity(resolveDesktopLauncherSession(callerSession), {
+  return activityManager.startActivity(await resolveDesktopLauncherSession(callerSession), {
     appId: record.id,
     activityId: "main"
   });
@@ -634,7 +693,6 @@ if (permissionPromptSession) {
 // Signed third-party BAPs are mounted in opaque-origin sandboxes. Registration is
 // revision-pinned because package updates revoke every session belonging to that app.
 const installedAppInstances = new Map();
-const installedAppTiles = new Map(); // appId -> latest verified desktop descriptor
 const installedAppLoads = new Map();
 let installedAppRecords = [];
 const registration = createRegistrationCoordinator();
@@ -659,15 +717,6 @@ function showLaunchError(record, error) {
   output.textContent = "Не удалось открыть «" + (record?.name || record?.id || "приложение") + "»: " + String(error?.message || error);
 }
 
-function ensureInstalledAppTile(record) {
-  if (!record || record.desktop === false) {
-    if (record?.id) installedAppTiles.delete(record.id);
-    return null;
-  }
-  installedAppTiles.set(record.id, record);
-  return record;
-}
-
 async function registerInstalledAppAttempt(record) {
   if (record.systemPackage === true || record.baseImage === true) return null;
   const existing = installedAppInstances.get(record.id);
@@ -678,28 +727,43 @@ async function registerInstalledAppAttempt(record) {
   let packageRegistered = false;
   let published = false;
   try {
+    const packageUid = record.distribution === "system" ? "system" : record.ownerUid;
+    const packageSessionIdentity = {
+      appId: record.id,
+      uid: packageUid,
+      packageDistribution: record.distribution,
+      userUid: record.distribution === "system" ? "local" : record.ownerUid
+    };
     if (record.installMode === "system") {
       const authorizer = systemServices.processStart({
-        appId: record.id, uid: "local", sandboxMode: "standard", isPrivApp: true,
-        asAuthorizer: true, processName: record.name + " · authorization",
-        processKind: "authorization", processRole: "app-authorizer"
+        ...packageSessionIdentity,
+        sandboxMode: "standard",
+        isPrivApp: record.privilegeLevel !== "normal",
+        asAuthorizer: true,
+        processName: record.name + " · authorization",
+        processKind: "authorization",
+        processRole: "app-authorizer"
       });
       try {
         session = systemServices.processStart({
-          appId: record.id, uid: "local", sandboxMode: "off", isPrivApp: true,
-          authorizer, rootConfirmed: true, processName: record.name,
-          processKind: "application-root", processRole: "app-container"
+          ...packageSessionIdentity,
+          sandboxMode: record.privilegeLevel === "root" ? "root" : "standard",
+          isPrivApp: record.privilegeLevel !== "normal",
+          authorizer,
+          rootConfirmed: true,
+          processName: record.name,
+          processKind: "application-root",
+          processRole: "app-container"
         });
       } finally {
         try { systemServices.processTerminate(authorizer, "authorization_complete"); } catch {}
       }
     } else {
       session = systemServices.processStart({
-        appId: record.id,
-        uid: "local",
+        ...packageSessionIdentity,
         sandboxMode: record.installMode === "quarantine" ? "strict" :
           record.installMode === "root" ? "root" : "standard",
-        isPrivApp: record.namespace === "priv-app",
+        isPrivApp: record.privilegeLevel !== "normal",
         processName: record.name,
         processKind: "application-root",
         processRole: "app-container"
@@ -726,7 +790,8 @@ async function registerInstalledAppAttempt(record) {
   } finally {
     if (!published) {
       if (packageRegistered) {
-        try { activityManager.unregisterPackage(record.id); } catch {}
+        try { activityManager.unregisterPackage({ appId: record.id,
+          distribution: record.distribution || "user", ownerUid: record.distribution === "system" ? "system" : (record.ownerUid || "local") }); } catch {}
       }
       if (session) {
         try { systemServices.processTerminate(session, "app_registration_failed_or_superseded"); } catch {}
@@ -765,48 +830,62 @@ async function registerInstalledApp(record) {
   return pending;
 }
 
-function releaseInstalledApp(record, nextRecord = undefined, { keepSourceCache = false } = {}) {
+const backgroundActivityManager = createBackgroundActivityManager({
+  activityManager,
+  registerApp: registerInstalledApp,
+  documentRef: document,
+  hostParent: document.body
+});
+
+async function releaseInstalledApp(record, nextRecord = undefined, { keepSourceCache = false } = {}) {
   registration.invalidate(record.id, nextRecord === undefined ? null : nextRecord);
-  activityManager.unregisterPackage(record.id);
+  await backgroundActivityManager.stop(record.id);
   const instance = installedAppInstances.get(record.id);
+  activityManager.unregisterPackage({ appId: record.id,
+    distribution: instance?.session?.packageDistribution || record.distribution || "user",
+    ownerUid: instance?.session?.packageOwnerUid || (record.distribution === "system" ? "system" : (record.ownerUid || "local")) });
   if (instance?.session) {
-    try { systemServices.processTerminate(instance.session, "app_package_changed"); } catch {}
+    try { await systemServices.processTerminate(instance.session, "app_package_changed"); } catch {}
   }
   installedAppInstances.delete(record.id);
   appSessions.delete(record.id);
   if (!keepSourceCache) installedPackageCache.invalidate(record.id);
 }
 
-function removeInstalledAppTile(appId) {
-  installedAppTiles.delete(appId);
-}
-
 function releaseInstalledAppIfIdle(record) {
-  const prefix = record.id + "::activity::";
-  const stillOpen = windows.list().some(item => item.appId === record.id ||
-    typeof item.appId === "string" && item.appId.startsWith(prefix));
-  if (!stillOpen) releaseInstalledApp(record, null, { keepSourceCache: true });
+  const distribution = record.distribution || "user";
+  const ownerUid = distribution === "system" ? "system" : (record.ownerUid || "local");
+  const windowPrefix = distribution + "::" + ownerUid + "::" + record.id + "::";
+  const stillOpen = activityManager.hasMountedScreen(record.id, { distribution, ownerUid }) ||
+    windows.list().some(item => typeof item.appId === "string" && item.appId.startsWith(windowPrefix));
+  if (!stillOpen) void releaseInstalledApp(record, null, { keepSourceCache: true })
+    .catch(error => console.warn("Idle application release failed", record.id, error));
 }
 
 const handleInstalledAppEvent = event => {
   if (!event?.app) return;
-  if (event.type === "installed") {
-    registration.invalidate(event.app.id, event.app);
-    installedAppRecords = [...installedAppRecords.filter(item => item.id !== event.app.id), event.app];
-    ensureInstalledAppTile(event.app);
-    notifyDesktopAppsChanged();
-  } else if (event.type === "updated" || event.type === "moved") {
-    releaseInstalledApp(event.app, event.app);
-    installedAppRecords = [...installedAppRecords.filter(item => item.id !== event.app.id), event.app];
-    ensureInstalledAppTile(event.app);
-    notifyDesktopAppsChanged();
-  } else if (event.type === "uninstalled") {
-    releaseInstalledApp(event.app, null);
-    installedAppRecords = installedAppRecords.filter(item => item.id !== event.app.id);
-    removeInstalledAppTile(event.app.id);
-    notifyDesktopAppsChanged();
-  }
+  const apply = async () => {
+    if (event.type === "installed") {
+      registration.invalidate(event.app.id, event.app);
+      installedAppRecords = [...installedAppRecords.filter(item => item.id !== event.app.id), event.app];
+      notifyDesktopAppsChanged();
+      await backgroundActivityManager.start(event.app);
+    } else if (event.type === "updated" || event.type === "moved") {
+      await releaseInstalledApp(event.app, event.app);
+      installedAppRecords = [...installedAppRecords.filter(item => item.id !== event.app.id), event.app];
+      notifyDesktopAppsChanged();
+      await backgroundActivityManager.start(event.app);
+    } else if (event.type === "uninstalled") {
+      await releaseInstalledApp(event.app, null);
+      installedAppRecords = installedAppRecords.filter(item => item.id !== event.app.id);
+      notifyDesktopAppsChanged();
+    }
+  };
+  void apply().catch(error =>
+    console.error("Installed app background lifecycle failed", event.app.id, error)
+  );
 };
+
 let unsubscribeInstalledApps = () => {};
 try {
   const unsubscribe = appRegistry.subscribe(handleInstalledAppEvent);
@@ -821,29 +900,73 @@ async function syncInstalledApps() {
   );
   const current = new Set(records.map(record => record.id));
   installedAppRecords = records;
-  installedAppTiles.clear();
-  for (const record of records) ensureInstalledAppTile(record);
-  for (const appId of [...installedAppTiles.keys()]) {
-    if (!current.has(appId)) removeInstalledAppTile(appId);
+  for (const [appId] of [...installedAppInstances]) {
+    if (!current.has(appId)) await releaseInstalledApp({ id: appId }, null);
   }
-  for (const [appId, instance] of [...installedAppInstances]) {
-    if (!current.has(appId)) releaseInstalledApp({ id: appId }, null);
+  for (const record of records) {
+    if (!record.activities?.some(activity => activity.background === true)) continue;
+    try { await backgroundActivityManager.start(record); }
+    catch (error) {
+      console.error("Background application activity failed to start", record.id, error);
+      window.BaklavaBoot?.warn?.([{
+        id: "background-app:" + record.id,
+        message: "Не удалось запустить фоновую активность «" + record.name + "»: " + String(error?.message || error)
+      }]);
+    }
   }
 }
 try {
   await syncInstalledApps();
 } catch (error) {
   installedAppRecords = [];
-  installedAppTiles.clear();
   window.BaklavaBoot?.warn?.([{ id: "installed-app-registry", message: "Не удалось прочитать список установленных приложений. Рабочий стол пока будет пуст: " + String(error?.message || error) }]);
 }
 notifyDesktopAppsChanged();
 
-activityManager.setPackageResolver(async appId => {
+// A fresh user profile starts with two ordinary, removable User apps so the
+// first desktop is useful. These packages never enter the shared system image.
+try {
+  reportBoot({ phase: "desktop", percent: 94, title: "Подготовка приложений пользователя", detail: "Установка Files и Tone Player в личную область" });
+  const starterResult = await provisionStarterUserApps({
+    durableStore: env.durableStore,
+    installer: core.installer,
+    uid: "local",
+    fetcher: globalThis.fetch.bind(globalThis),
+    baseUrl: document.baseURI
+  });
+  if (starterResult.failed.length) {
+    window.BaklavaBoot?.warn?.(starterResult.failed.map(item => ({
+      id: "starter-app:" + item.id,
+      message: "Не удалось подготовить приложение «" + item.id + "»: " + item.message
+    })));
+  }
+  if (starterResult.installed.length || starterResult.updated.length) {
+    await syncInstalledApps();
+    notifyDesktopAppsChanged();
+  }
+} catch (error) {
+  console.error("Starter user applications provisioning failed", error);
+  window.BaklavaBoot?.warn?.([{
+    id: "starter-apps",
+    message: "Не удалось подготовить начальные пользовательские приложения; системный запуск продолжается: " + String(error?.message || error)
+  }]);
+}
+
+activityManager.setPackageResolver(async (appId, userUid = "local", distribution = null, ownerUid = null) => {
+  if (distribution === "system" || ownerUid === "system") {
+    const systemRecord = systemUiById.get(appId) || installedAppRecords.find(item =>
+      item.id === appId && item.distribution === "system" && item.ownerUid === "system");
+    return systemRecord?.systemPackage ? registerSystemActivityPackage(systemRecord) :
+      systemRecord ? registerInstalledApp(systemRecord) : null;
+  }
+  const userRecord = installedAppRecords.find(item => item.id === appId &&
+    item.distribution === "user" && item.ownerUid === (ownerUid || userUid));
+  if (userRecord) return registerInstalledApp(userRecord);
   const systemRecord = systemUiById.get(appId);
   if (systemRecord) return registerSystemActivityPackage(systemRecord);
-  const record = installedAppRecords.find(item => item.id === appId);
-  if (record) return registerInstalledApp(record);
+  const sharedRecord = installedAppRecords.find(item => item.id === appId &&
+    item.distribution === "system" && item.ownerUid === "system");
+  if (sharedRecord) return registerInstalledApp(sharedRecord);
   return null;
 });
 
@@ -870,41 +993,52 @@ async function persistDefaultApplication(role, appId) {
 }
 
 function createDesktopApi(callerSession) {
+  const activeUserUid = callerSession?.userUid || callerSession?.uid || "local";
+  const launchRecordForId = appId => findDesktopApp(buildDesktopAppInventory({
+    installedApps: installedAppRecords,
+    trustedSystemApps: registeredSystemUiRecords,
+    userUid: activeUserUid
+  }), appId);
+
   return Object.freeze({
     async listApps() {
-      const systemApps = registeredSystemUiRecords
-        .filter(record => record.desktop !== false && record.system?.desktopProvider !== true)
-        .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: true, icon: record.icon || null }));
-      const userApps = installedAppRecords
-        .filter(record => record.desktop !== false && record.systemPackage !== true && record.baseImage !== true)
-        .map(record => ({ id: record.id, name: record.name, version: record.version, desktop: true, systemPackage: false, icon: record.icon || null }));
-      const seen = new Set();
-      return [...systemApps, ...userApps].filter(app => !seen.has(app.id) && seen.add(app.id));
+      const inventory = buildDesktopAppInventory({
+        installedApps: installedAppRecords,
+        trustedSystemApps: registeredSystemUiRecords,
+        userUid: activeUserUid
+      });
+      return inventory;
     },
     async launch(appId) {
       if (typeof appId !== "string") throw new TypeError("Application ID is required");
-      const systemRecord = systemUiById.get(appId);
-      if (systemRecord && systemRecord.desktop !== false && systemRecord.system?.desktopProvider !== true) {
-        return launchSystemApp(systemRecord, callerSession);
+      const record = launchRecordForId(appId);
+      if (!record) throw Object.assign(new Error("Приложение не содержит активность main и не может быть запущено с рабочего стола"), { code: "ENOENT" });
+      if (record.systemPackage === true) {
+        const trustedRecord = systemUiById.get(appId);
+        if (trustedRecord) return launchSystemApp(trustedRecord, callerSession);
       }
-      const record = installedAppRecords.find(item => item.id === appId && item.desktop !== false);
-      if (!record) throw Object.assign(new Error("Приложение отсутствует или не имеет ярлыка рабочего стола"), { code: "ENOENT" });
       try {
-        return await activityManager.startActivity(resolveDesktopLauncherSession(callerSession), {
+        return await activityManager.startActivity(await resolveDesktopLauncherSession(callerSession), {
           appId: record.id,
-          activityId: "main"
+          activityId: "main",
+          distribution: record.distribution,
+          ownerUid: record.ownerUid
         });
       } catch (error) {
         showLaunchError(record, error);
         throw error;
       }
     },
-    async getLayout() { return systemServices.readDesktopState("local"); },
-    async saveLayout(iconPositions) { return systemServices.writeDesktopState("local", { iconPositions }); },
-    async readIcon(appId) {
-      const record = appRegistry.get(appId);
-      if (!record?.icon || typeof record.icon !== "string") return null;
-      return systemServices.readInstalledAsset(appId, record.icon);
+    async getLayout() { return systemServices.readDesktopState(activeUserUid); },
+    async saveLayout(iconPositions) { return systemServices.writeDesktopState(activeUserUid, { iconPositions }); },
+    async readIcon(app) {
+      if (!app || typeof app.id !== "string" || typeof app.icon !== "string") return null;
+      const record = app.distribution === "system"
+        ? systemUiById.get(app.id) || installedAppRecords.find(item => item.id === app.id && item.distribution === "system")
+        : installedAppRecords.find(item => item.id === app.id && item.distribution === "user" && item.ownerUid === app.ownerUid);
+      if (!record?.icon) return null;
+      const uid = record.distribution === "system" ? "system" : record.ownerUid;
+      return systemServices.readInstalledAsset(record.id, record.icon, uid, record.distribution);
     },
     getSystemIcon: appId => getSystemAppIcon(appId),
     subscribeApps(listener) {
@@ -958,7 +1092,10 @@ async function activateDesktop(appId) {
       if (!session) throw Object.assign(new Error("Пакет обновляется; повторите выбор рабочего стола"), { code: "ESTALE" });
     }
     const screen = await activityManager.mountScreen(appId, desktopActivity.id, mount, {
-      uid: isSystemProvider ? "system" : session.uid
+      uid: session.uid,
+      userUid: session.userUid || session.uid,
+      distribution: session.packageDistribution,
+      ownerUid: session.packageOwnerUid
     });
     dispose = () => screen.dispose();
 
@@ -970,7 +1107,10 @@ async function activateDesktop(appId) {
       try { await previous.dispose?.(); } catch (error) { console.warn("Previous desktop cleanup failed", error); }
       previous.mount.remove();
       if (!previous.ordinaryRecord) {
-        activityManager.unregisterPackage(previous.id);
+        activityManager.unregisterPackage({ appId: previous.id,
+          distribution: previous.session?.packageDistribution || "system",
+          ownerUid: previous.session?.packageOwnerUid || "system",
+          userUid: previous.session?.userUid || previous.session?.uid || "local" });
         systemActivityRegistrations.delete(previous.id);
         try { systemAppProcesses.terminate(previous.id, "desktop_provider_replaced"); }
         catch (error) { console.warn("Previous desktop process cleanup failed", error); }
@@ -984,7 +1124,8 @@ async function activateDesktop(appId) {
     try { await dispose?.(); } catch {}
     mount.remove();
     if (isSystemProvider && (!activeDesktop || activeDesktop.id !== appId)) {
-      activityManager.unregisterPackage(appId);
+      activityManager.unregisterPackage({ appId, distribution: "system", ownerUid: "system",
+        userUid: session?.userUid || session?.uid || "local" });
       systemActivityRegistrations.delete(appId);
       try { systemAppProcesses.terminate(appId, "desktop_provider_mount_failed"); } catch {}
     }
@@ -1187,9 +1328,12 @@ function scheduleInstalledPackageWarmup() {
 function unloadIdleInstalledApps() {
   const openAppIds = new Set(windows.list().map(item => item.appId));
   for (const [appId, instance] of [...installedAppInstances]) {
-    const hasOpenWindow = [...openAppIds].some(id => id === appId || id.startsWith(appId + "::activity::"));
-    if (hasOpenWindow || activityManager.hasMountedScreen?.(appId)) continue;
-    activityManager.unregisterPackage(appId);
+    const distribution = instance.session.packageDistribution;
+    const ownerUid = instance.session.packageOwnerUid;
+    const windowPrefix = distribution + "::" + ownerUid + "::" + appId + "::";
+    const hasOpenWindow = [...openAppIds].some(id => typeof id === "string" && id.startsWith(windowPrefix));
+    if (hasOpenWindow || activityManager.hasMountedScreen?.(appId, { distribution, ownerUid })) continue;
+    activityManager.unregisterPackage({ appId, distribution, ownerUid });
     try { systemServices.processTerminate(instance.session, "memory_pressure"); } catch {}
     installedAppInstances.delete(appId);
     appSessions.delete(appId);

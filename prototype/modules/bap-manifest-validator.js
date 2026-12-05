@@ -1,5 +1,5 @@
 import { KernelError } from "./contracts.js";
-import { REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js";
+import { findAppPermission, REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js";
 import { normalizeBapPath } from "./bap-archive.js";
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -244,7 +244,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
   for (const item of declared) {
     if (!item || typeof item !== "object" || Array.isArray(item) ||
         Object.keys(item).some(key => ![
-          "id", "entry", "exported", "embeddable", "embeddableTo", "screen", "defaultRoles",
+          "id", "entry", "exported", "embeddable", "embeddableTo", "screen", "background", "defaultRoles",
           "actions", "mimeTypes", "launchMode", "inputSchema"
         ].includes(key))) {
       fail("EINVAL", "Activity descriptor is malformed or contains unknown fields");
@@ -261,7 +261,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
         !(entries.get(entry) instanceof Uint8Array)) {
       fail("EINVAL", "Activity entry must reference an existing package code module: " + id);
     }
-    for (const flag of ["exported", "embeddable", "screen"]) {
+    for (const flag of ["exported", "embeddable", "screen", "background"]) {
       if (item[flag] !== undefined && typeof item[flag] !== "boolean") {
         fail("EINVAL", "Activity " + flag + " must be boolean: " + id);
       }
@@ -280,6 +280,9 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
         activityDefaultRoles.some(role => typeof role !== "string" ||
           !/^[a-z][a-z0-9._-]{0,31}$/.test(role) || !applicationDefaultRoles.includes(role))) {
       fail("EINVAL", "Activity defaultRoles must be a unique subset of application defaultRoles: " + id);
+    }
+    if (item.background === true && (item.screen !== true || item.exported === true)) {
+      fail("EINVAL", "A background activity must be a non-exported screen activity: " + id);
     }
     if (activityDefaultRoles.length && item.screen !== true) {
       fail("EINVAL", "An activity that provides a default application role must be marked screen=true: " + id);
@@ -302,6 +305,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
       id, entry, exported: item.exported ?? id === "main",
       embeddable, embeddableTo: Object.freeze([...embeddableTo]),
       screen: item.screen === true,
+      ...(item.background === true ? { background: true } : {}),
       defaultRoles: Object.freeze([...activityDefaultRoles]),
       actions: Object.freeze([...actions]), mimeTypes: Object.freeze([...mimeTypes]),
       launchMode, inputSchema: validateActivityInputSchema(item.inputSchema)
@@ -385,7 +389,7 @@ export function compareBapVersions(left, right) {
   return 0;
 }
 
-function validateLocales(declaration, entries) {
+function validateLocales(declaration, entries, { verifyContents = true } = {}) {
   if (declaration === undefined) return null;
   if (!declaration || typeof declaration !== "object" || Array.isArray(declaration) ||
       Object.keys(declaration).some(key => !["default", "available", "path"].includes(key)) ||
@@ -401,16 +405,18 @@ function validateLocales(declaration, entries) {
     const path = "locales/" + locale + ".json";
     const bytes = entries.get(path);
     if (!(bytes instanceof Uint8Array)) fail("EINVAL", "Declared locale catalog is missing: " + path);
-    let catalog;
-    try {
-      catalog = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    } catch {
-      fail("EINVAL", "Locale catalog must be valid UTF-8 JSON: " + path);
+    if (verifyContents) {
+      let catalog;
+      try {
+        catalog = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      } catch {
+        fail("EINVAL", "Locale catalog must be valid UTF-8 JSON: " + path);
+      }
+      if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
+        fail("EINVAL", "Locale catalog root must be a JSON object: " + path);
+      }
+      assertSafeJson(catalog, { nodes: 0 });
     }
-    if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
-      fail("EINVAL", "Locale catalog root must be a JSON object: " + path);
-    }
-    assertSafeJson(catalog, { nodes: 0 });
   }
   return Object.freeze({
     default: declaration.default,
@@ -423,7 +429,7 @@ function validateLocales(declaration, entries) {
  * Validate the complete untrusted .bap manifest against the signed archive file map.
  * The same function is used at install time and during Kernel recovery.
  */
-export function validateBapManifest(manifest, entries, { expectedId = null } = {}) {
+export function validateBapManifest(manifest, entries, { expectedId = null, verifyLocaleContents = true } = {}) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) ||
       !entries || typeof entries.get !== "function" || !entries.has("manifest.json")) {
     fail("EINVAL", "Application manifest and file map are required");
@@ -449,10 +455,24 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
   if (manifest.requested !== undefined && !Array.isArray(manifest.requested)) {
     fail("EINVAL", "manifest.requested must be an array");
   }
-  if (!Array.isArray(manifest.requested) || manifest.requested.length > REQUESTABLE_PERMISSION_IDS.length ||
-      manifest.requested.some(capability => typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability)) ||
-      new Set(manifest.requested).size !== manifest.requested.length) {
-    fail("EACCES", "Manifest requests an unknown, duplicate or unsupported application permission");
+  if (!Array.isArray(manifest.requested) || manifest.requested.length > REQUESTABLE_PERMISSION_IDS.length) {
+    fail("EACCES", "manifest.requested must be a bounded list of application capabilities");
+  }
+  const duplicateCapability = manifest.requested.find((capability, index) =>
+    manifest.requested.indexOf(capability) !== index);
+  if (duplicateCapability !== undefined) {
+    fail("EACCES", "Manifest declares duplicate capability: " + String(duplicateCapability));
+  }
+  const unsupportedCapability = manifest.requested.find(capability =>
+    typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability));
+  if (unsupportedCapability !== undefined) {
+    const capability = String(unsupportedCapability);
+    const permission = findAppPermission(capability);
+    if (permission?.systemOnly === true) {
+      fail("EACCES", "Capability " + capability +
+        " is system-only and cannot be requested by a User or Privileged app");
+    }
+    fail("EACCES", "Manifest requests an unknown or unsupported capability: " + capability);
   }
   if (manifest.desktop !== undefined && typeof manifest.desktop !== "boolean") {
     fail("EINVAL", "manifest.desktop must be a boolean when provided");
@@ -473,7 +493,7 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
     fail("EINVAL", "Application entry must reference an existing file under code/");
   }
   const provides = validateProvides(manifest.provides);
-  const locales = validateLocales(manifest.locales, entries);
+  const locales = validateLocales(manifest.locales, entries, { verifyContents: verifyLocaleContents });
   const defaultRoles = manifest.defaultRoles ?? [];
   if (!Array.isArray(defaultRoles) || defaultRoles.length > 12 ||
       new Set(defaultRoles).size !== defaultRoles.length ||
@@ -482,7 +502,7 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
   }
   const system = validateSystemPackage(manifest.system, manifest.requested);
   const activities = validateActivities(manifest.activities, entry, entries, defaultRoles, {
-    implicitMain: system?.role !== "service"
+    implicitMain: false
   });
   const dataMigration = validateDataMigration(manifest.dataMigration);
   for (const role of defaultRoles) {

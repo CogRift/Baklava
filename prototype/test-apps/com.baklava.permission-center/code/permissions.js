@@ -2,7 +2,11 @@ export const APP_PERMISSIONS = Object.freeze([
   { id:"device.location", label:"Геолокация" },
   { id:"device.camera", label:"Камера" },
   { id:"process.memory.grow", label:"Дополнительная память" },
+  { id:"process.detached.multiple", label:"Несколько независимых процессов" },
   { id:"audio.out.speaker", label:"Вывод звука" },
+  { id:"audio.out.notification", label:"Звуковые уведомления" },
+  { id:"audio.out.alarm", label:"Звуковые будильники" },
+  { id:"audio.fx.process", label:"Обработка аудиосигнала" },
   { id:"files.user.read", label:"Собственные данные приложения (совместимость)" },
   { id:"files.user.write", label:"Собственные данные приложения (совместимость)" },
   { id:"files.home.read", label:"Чтение личных файлов" },
@@ -28,27 +32,30 @@ export const SYSTEM_ONLY_PERMISSIONS = Object.freeze([
 ]);
 const fail = message => { throw Object.assign(new Error(message), { code:"EINVAL" }); };
 export function createPermissionScope(id, options = {}) {
-  if (id === "audio.out.speaker") return { path:id };
+  if (id === "audio.out.speaker" || id === "audio.out.notification" || id === "audio.out.alarm") return { path:id };
   if (id === "files.user.read") return { path:"app-data", mode:"read" };
   if (id === "files.user.write") return { path:"app-data", mode:"write" };
   if (id === "files.home.read" || id === "files.home.write") {
     return { path:"home", mode:id.endsWith(".read") ? "read" : "write" };
   }
-  if (id === "files.app.read" || id === "files.app.write") {
+  if (id === "files.app.read" || id === "files.app.write" || id === "application.screen.embed") {
     const targetAppId = options.targetAppId || "";
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId)) {
-      fail("Cross-app filesystem permission requires one exact target app ID");
-    }
-    return { targetAppId, mode:id.endsWith(".read") ? "read" : "write" };
-  }
-  if (id === "application.screen.embed") {
-    const targetAppId = options.targetAppId || "";
+    const targetDistribution = options.targetDistribution || "";
+    const targetOwnerUid = options.targetOwnerUid || "";
     const activityId = options.activityId || "";
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId) ||
-        !/^[a-z][a-z0-9._-]{0,63}$/.test(activityId)) {
-      fail("Screen embedding permission requires an exact target app ID and activity ID");
+        !["system", "user"].includes(targetDistribution) ||
+        !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetOwnerUid) ||
+        (targetDistribution === "system" && targetOwnerUid !== "system") ||
+        (targetDistribution === "user" && targetOwnerUid === "system") ||
+        (id === "application.screen.embed" && !/^[a-z][a-z0-9._-]{0,63}$/.test(activityId))) {
+      fail("Scoped permission requires exact target package identity");
     }
-    return { targetAppId, activityId };
+    if (id === "application.screen.embed") {
+      return { targetAppId, targetDistribution, targetOwnerUid, activityId };
+    }
+    return { targetAppId, targetDistribution, targetOwnerUid,
+      mode:id.endsWith(".read") ? "read" : "write" };
   }
   if (id === "network.egress") {
     const origin = options.origin || "https://example.com";

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createVisualGraph } from "../modules/graph-model.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
@@ -215,7 +216,8 @@ test("Router executes an attached service through the compiled graph and fails c
     }
   }, "payload");
   assert.equal(transformed, "payload-through-graph");
-  await env.core.router.attach(session, "audio.out.speaker", {
+  const providerSession = await createAudioProviderSession(env);
+  await env.core.router.attach(providerSession, "audio.out.speaker", {
     stateless: true,
     async process(frame) {
       return { samples: frame.samples.length, dispatchedBy: "registered-service" };

@@ -1,7 +1,7 @@
 {
   "id": "com.system.app-manager",
   "name": "Application Manager Service",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "execution_model": "main",
   "trusted_role": "system-service",
   "requested": [
@@ -12,7 +12,8 @@
       "app-manager.install",
       "app-manager.uninstall",
       "app-manager.list",
-      "app-manager.move"
+      "app-manager.move",
+      "app-inventory.list"
     ]
   },
   "entry": "service.js",

@@ -1,0 +1,30 @@
+{
+  "id": "com.baklava.audio-nodes",
+  "name": "Ноды аудиообработки",
+  "version": "1.0.4",
+  "execution_model": "main",
+  "description": "Фоновая активность запрашивает разрешение и регистрирует ноды обработки звуковых сигналов в Toolbox.",
+  "requested": [
+    "system-api.dynarouter.node.register"
+  ],
+  "entry": "code/main.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  },
+  "activities": [
+    {
+      "id": "main",
+      "entry": "code/main.js",
+      "exported": false,
+      "screen": true,
+      "background": true,
+      "launchMode": "singleTask"
+    }
+  ],
+  "desktop": false
+}

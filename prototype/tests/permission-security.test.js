@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { mountPermissionPrompts } from "../modules/permission-prompts.js";
@@ -163,21 +164,25 @@ test("permission queue deduplicates identical requests, caps per app, and expire
   }
 });
 
-test("Router handler replacement must revalidate the exact scoped grant", async () => {
+test("Router dispatch revalidates the client's exact scoped grant after provider registration", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   try {
     const { session } = await installApp(env, {
       id: "redteam.permission.scope",
       requested: ["audio.out.speaker"]
     });
+    const providerSession = await createAudioProviderSession(env);
+    await env.core.router.attach(providerSession, "audio.out.speaker", {
+      stateless: true,
+      process: async frame => ({ samples: frame.samples.length })
+    });
     const first = env.core.policy.request(session, "audio.out.speaker", {
       path: "audio.out.speaker"
     });
     await env.permissionsUI.decide(first.requestId, true);
-    await env.core.router.attach(session, "audio.out.speaker", {
-      stateless: true,
-      process: async frame => frame
-    });
+    assert.deepEqual(await env.core.router.process(session, "audio.out.speaker", {
+      samples: new Float32Array(64), sampleRate: 48000
+    }), { samples: 64 });
 
     await env.core.policy.revoke(session, "audio.out.speaker");
     const narrower = env.core.policy.request(session, "audio.out.speaker", {
@@ -186,16 +191,15 @@ test("Router handler replacement must revalidate the exact scoped grant", async 
     await env.permissionsUI.decide(narrower.requestId, true);
 
     await assert.rejects(
-      env.core.router.replaceStateless(session, "audio.out.speaker", {
-        stateless: true,
-        process: async frame => frame
+      env.core.router.process(session, "audio.out.speaker", {
+        samples: new Float32Array(64), sampleRate: 48000
       }),
       error => error.code === "EACCES"
     );
     assert.ok(env.kernel.audit.some(entry =>
       entry.type === "authorization.denied" &&
-      entry.detail.operation === "router.replace" &&
-      entry.detail.reason === "capability_missing_or_scope_mismatch"
+      entry.detail.operation === "router.process" &&
+      entry.detail.reason === "capability_missing"
     ));
   } finally {
     await env.ready;
@@ -355,7 +359,7 @@ test("uninstall cancels pending consent and reinstall cannot resurrect its grant
 
     await assert.rejects(
       env.permissionsUI.decide(request.requestId, true),
-      error => error.code === "ESTALE"
+      error => error.code === "ENOENT"
     );
     const next = await installApp(env, {
       id: app.id,

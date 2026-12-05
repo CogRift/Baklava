@@ -29,6 +29,22 @@ test("Memory durable store commits multiple records atomically and returns detac
   assert.equal(await store.get("missing"), null);
 });
 
+test("durable store counts a key prefix without materializing record values", async () => {
+  const store = new MemoryDurableStateStore();
+  await store.commit([
+    { type: "put", key: "security/audit/records/0001", value: { payload: "large one" } },
+    { type: "put", key: "security/audit/records/0002", value: { payload: "large two" } },
+    { type: "put", key: "security/audit/head", value: { sequence: 2 } },
+    { type: "put", key: "security/grants/app/capability", value: { enabled: true } }
+  ]);
+  assert.equal(await store.count("security/audit/records/"), 2);
+  assert.equal(await store.count("security/missing/"), 0);
+  assert.equal(await store.count(""), 4);
+  await store.commit([{ type: "delete", key: "security/audit/records/0001" }]);
+  assert.equal(await store.count("security/audit/records/"), 1);
+  await assert.rejects(store.count("x".repeat(257)), error => error.code === "EINVAL");
+});
+
 test("Memory durable store validates operation batches before mutating state", async () => {
   const store = new MemoryDurableStateStore();
   await store.commit([{ type: "put", key: "kernel.modules/existing", value: { version: 1 } }]);

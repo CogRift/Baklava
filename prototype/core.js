@@ -2,7 +2,7 @@ const CONTRACTS = Object.freeze({
   process: [
     "status", "reserveMemory", "releaseMemory",
     "storeRenderObject", "readRenderObject", "releaseRenderObject",
-    "beginCpuWork", "finishCpuWork", "spawn", "signal", "send", "on", "exit",
+    "beginCpuWork", "finishCpuWork", "spawn", "startIndependent", "signal", "send", "on", "exit",
     "heapAllocate", "heapWrite", "heapRead", "heapStoreObject",
     "heapLoadObject", "heapRelease", "accountExecution"
   ],
@@ -15,7 +15,7 @@ const CONTRACTS = Object.freeze({
     "list", "attach", "detach", "process", "attachMapBranch", "replaceMapBranch",
     "processMap", "replaceStateless", "attachPipelineNode", "detachPipelineNode",
     "status", "visualGraphRead", "visualGraphCommit", "subscribeVisualGraph",
-    "toolboxNodes", "registerToolboxNodes",
+    "toolboxNodes", "registerToolboxNodes", "unregisterToolboxNode",
     "registerGraphHandler", "unregisterGraphHandler", "executeGraph"
   ],
   policy: ["request", "ensure", "check", "revoke"],
@@ -26,6 +26,7 @@ const CONTRACTS = Object.freeze({
     "list", "stat", "lstat", "mkdir", "rmdir", "symlink", "readlink", "mkfifo", "fsync"],
   design: [
     "render", "openPopup", "openDialog", "updatePopup", "closePopup",
+    "createEditorField", "attachEditorField", "releaseEditorField",
     "release", "releaseSession", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"
   ],
   i18n: ["getLocale", "setLocale", "subscribe"],
@@ -93,7 +94,7 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
   const kernelApi = Object.freeze({ router, objects });
 
   const publicCore = {
-    version: "0.8.0",
+    version: "0.8.1",
     services,
     kernel: kernelApi,
     process: processApi,
@@ -119,7 +120,7 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
   publicCore.rootConsole = Object.freeze({
     async execute(session, source) {
       if (!session || session.appId !== "com.system.root-console" || session.uid !== "system" ||
-          session.isPrivApp !== true || session.sandboxMode !== "strict" ||
+          session.packagePrivilegeLevel !== "root" || session.sandboxMode !== "strict" ||
           !kernel.hasGrant(session, "system-api.root.console")) {
         const error = new Error("Privileged JavaScript console is not authorized for this session");
         error.code = "EACCES";

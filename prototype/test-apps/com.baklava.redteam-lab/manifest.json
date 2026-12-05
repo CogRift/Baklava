@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.redteam-lab",
   "name": "Red-Team Lab",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "execution_model": "main",
   "requested": [
     "ui.design",
@@ -19,8 +19,9 @@
   "icon": "assets/icon.svg",
   "activities": [
     {
-      "id": "main",
       "entry": "code/main.js",
+      "id": "main",
+      "screen": true,
       "exported": true,
       "launchMode": "singleTask"
     }

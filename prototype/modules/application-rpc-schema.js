@@ -48,7 +48,11 @@ const vdomDescriptor = obj({
 }, ["tag"], false);
 const idPattern = "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$";
 const fsPath = str(512, 0,
-  "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*%(?:2f|5c))(?!.*\\\\).*$");
+  "^(?!.*//)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*%(?:2f|5c))(?!.*\\\\)(?:/|/?[^/]+(?:/[^/]+)*)?$");
+const appInventoryOptions = obj({
+  offset: optional(int(0, 100000)),
+  limit: optional(int(1, 48))
+}, [], false);
 const activityIntent = obj({
   appId: optional(str(64, 1, idPattern)),
   activityId: optional(str(64, 1, idPattern)),
@@ -82,7 +86,7 @@ const schemas = {
   "process.releaseRenderObject": [str(64, 5, "^render-[a-z0-9]+$")],
   "process.spawn": [obj({
     name: str(96, 1),
-    entryUrl: str(2048, 1),
+    entryPath: str(512, 1, "^code/[a-zA-Z0-9._/-]+\\.js$"),
     args: optional(cloneable),
     resourceLimits: optional(obj({
       memoryBytes: optional(int(1024 * 1024, 512 * 1024 * 1024)),
@@ -93,7 +97,7 @@ const schemas = {
   }, ["name", "entryUrl"], false)],
   "process.startIndependent": [obj({
     name: str(96, 1),
-    entryUrl: str(2048, 1),
+    entryPath: str(512, 1, "^code/[a-zA-Z0-9._/-]+\\.js$"),
     args: optional(cloneable),
     resourceLimits: optional(obj({
       memoryBytes: optional(int(1024 * 1024, 512 * 1024 * 1024)),
@@ -145,6 +149,8 @@ const schemas = {
   "cache.put": [str(256), union(str(1024 * 1024, 0), bytes)],
   "cache.get": [str(256)],
   "cache.status": [],
+
+  "apps.list": [optional(appInventoryOptions)],
 
   "router.list": [],
   "router.status": [],
@@ -245,6 +251,7 @@ export const APPLICATION_RPC_SCHEMAS = Object.freeze(
 );
 
 export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
+  "apps.list",
   "process.status", "process.reserveMemory", "process.releaseMemory",
   "process.storeRenderObject", "process.readRenderObject", "process.releaseRenderObject",
   "process.spawn", "process.startIndependent", "process.signal", "process.exit",

@@ -580,6 +580,29 @@ test("trusted Kernel processStart creates application roots and inherited child 
   assert.equal(child.processId !== root.processId, true);
   assert.equal(child.sandboxMode, "strict");
   assert.deepEqual(child.args, childArgs);
+
+  const inheritedChild = env.systemServices.processStart({
+    appId: root.appId,
+    uid: root.uid,
+    userUid: root.userUid,
+    packageDistribution: root.packageDistribution,
+    packageOwnerUid: root.packageOwnerUid,
+    privilegeLevel: root.packagePrivilegeLevel,
+    sandboxMode: "standard", // stale hint must not weaken the strict parent
+    parentSession: root,
+    processName: "Document Viewer · stale sandbox hint",
+    processKind: "application-window",
+    processRole: "app-instance"
+  });
+  assert.equal(inheritedChild.sandboxMode, "strict",
+    "Kernel always derives child isolation from the authenticated parent session");
+  assert.equal((await env.core.process.status(inheritedChild)).parentProcessId, root.processId);
+  assert.throws(() => env.systemServices.processStart({
+    appId: root.appId, uid: root.uid, userUid: root.userUid,
+    packageDistribution: "system", packageOwnerUid: "system",
+    parentSession: root
+  }), error => error.code === "EACCES",
+  "child process cannot switch package distribution or owner while keeping the same appId");
   assert.equal((await env.core.process.status(child)).parentProcessId, root.processId);
 
   assert.throws(() => env.systemServices.processStart({

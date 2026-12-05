@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readBapArchive } from "../modules/bap-archive.js";
 import { createSystemPackageRuntime } from "../modules/system-package-runtime.js";
+import { hasMainActivity } from "../modules/activity-eligibility.js";
 
 test("system package runtime resolves a side-effect CSS import without import.meta.url", async () => {
   const sources = new Map([
@@ -87,7 +88,7 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
   const ui = new TextDecoder().decode(archive.entries.get(uiPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.process-monitor");
-  assert.equal(manifest.version, "0.2.2");
+  assert.equal(manifest.version, "0.2.3");
   assert.equal(manifest.system.workerEntry, workerEntryPath);
   assert.ok(workerEntry.includes("runResourceMonitorWorker as run"));
   assert.ok(worker.includes("createResourceMonitorWorkerModel"));
@@ -99,25 +100,33 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
   assert.equal(ui.includes("innerHTML"), false, "the host adapter has no string-to-DOM rendering path");
 });
 
-test("signed Graph Editor system BAP contains the CSS dependency and no Blob-relative URL", async () => {
+test("signed Graph Editor BAP consumes the System Design EditorField API without bundling its camera", async () => {
   const path = new URL("../system-packages/com.system.dynarouter.ui.bap", import.meta.url);
   const bytes = await readFile(path);
   const archive = await readBapArchive(new Blob([bytes]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const entryPath = "code/priv-app/com.system.dynarouter.ui/entry.js";
+  const editorPath = "code/priv-app/com.system.dynarouter.ui/graph-editor.js";
   const cssPath = "code/priv-app/com.system.dynarouter.ui/graph-editor.css";
   const entry = new TextDecoder().decode(archive.entries.get(entryPath) || new Uint8Array());
+  const editor = new TextDecoder().decode(archive.entries.get(editorPath) || new Uint8Array());
   const css = new TextDecoder().decode(archive.entries.get(cssPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.dynarouter.ui");
-  assert.equal(manifest.version, "0.2.9");
-  assert.ok(archive.entries.has(cssPath), "stylesheet must be included in the signed package");
-  assert.ok(entry.includes('import "../../modules/editor-field.css"'));
-  assert.ok(archive.entries.has("code/modules/editor-field.js"));
-  assert.ok(archive.entries.has("code/modules/editor-field.css"));
+  assert.equal(manifest.version, "0.3.14");
+  assert.ok(archive.entries.has(cssPath), "Graph Editor skin remains in the signed package");
+  assert.ok(entry.includes("core.design.createEditorField(options, session)"));
+  assert.ok(entry.includes("core.design.attachEditorField(created?.element || created, options, session)"));
+  assert.ok(editor.includes("this.createEditorField({"));
+  assert.doesNotMatch(entry + editor, /(?:import|new)\s+.*(?:editor-field\.js|EditorFieldCamera)/);
+  assert.equal(archive.entries.has("code/modules/editor-field.js"), false,
+    "the app must not ship a private copy of the system camera");
+  assert.equal(archive.entries.has("code/modules/editor-field.css"), false,
+    "shared EditorField layout styles are provided by the system shell");
   assert.ok(entry.includes('import "./graph-editor.css"'));
   assert.equal(entry.includes("import.meta.url"), false);
   assert.ok(css.includes(".router-graph-editor"));
+  assert.ok(css.includes("--editor-field-grid-color"));
 });
 
 
@@ -133,7 +142,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.1");
+  assert.equal(manifest.version, "0.2.2");
   assert.ok(service.includes("kind: rendered.kind"), "service must return the typed DisplayFrame contract");
   assert.ok(service.includes("compositorBase(stage, graph)"), "Compositor must consume the graph-connected base constant");
   assert.ok(effects.includes("kind: \"DisplayFrame\""));
@@ -142,6 +151,36 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   assert.ok(runtime.includes("value?.kind !== \"DisplayFrame\""));
 });
 
+
+test("signed Volume system activity uses the horizontal channel layout and Design API vertical faders", async () => {
+  const path = new URL("../system-packages/com.system.volume.bap", import.meta.url);
+  const archive = await readBapArchive(new Blob([await readFile(path)]));
+  const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
+  const entry = new TextDecoder().decode(archive.entries.get(
+    "code/priv-app/com.system.volume/entry.js"
+  ) || new Uint8Array());
+  assert.equal(manifest.id, "com.system.volume");
+  assert.equal(manifest.version, "0.1.5");
+  assert.equal(manifest.desktop, true,
+    "the explicit desktop flag controls shortcut visibility independently from its icon asset");
+  assert.ok(manifest.activities?.some(activity => activity.id === "main"));
+  assert.equal(manifest.system?.role, "ui");
+  assert.equal(manifest.system?.uiExport, "mountVolumePanel");
+  assert.equal(manifest.activities?.[0]?.screen, true);
+  assert.equal(hasMainActivity(manifest), true, "the signed screen-bearing main activity is eligible for the desktop launcher");
+  assert.equal(manifest.defaultRoles?.includes("desktop") ?? false, false,
+    "a desktop shortcut must not claim the system desktop-provider role");
+  assert.equal(manifest.activities?.[0]?.defaultRoles?.includes("desktop") ?? false, false);
+  assert.ok(entry.includes("volume-panel-channels"));
+  assert.ok(entry.includes("VerticalSlider"));
+  assert.ok(entry.includes("audio-channel:"));
+  assert.ok(entry.includes("audio-app:"));
+  const styles = await readFile(new URL("../styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\.volume-panel > \.design-row\.volume-panel-channels\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.md3-vertical-slider-track/);
+  assert.match(styles, /\.md3-vertical-slider-fill/);
+  assert.match(styles, /\.md3-vertical-slider-thumb/);
+});
 
 test("service entry loads only its own dependency branch and not main or UI code", async () => {
   const sources = new Map([
@@ -282,7 +321,9 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.6");
+  assert.equal(manifest.version, "0.2.9");
+  assert.equal(manifest.desktop, true);
+  assert.equal(manifest.defaultRoles?.includes("desktop") ?? false, false);
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
   assert.ok(semantics.includes("export function AnchoredDialog"));
   assert.ok(semantics.includes("anchorId"));

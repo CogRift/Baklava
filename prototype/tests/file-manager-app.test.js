@@ -17,7 +17,7 @@ async function collectFiles(directory, base = directory) {
   return files;
 }
 
-test("Baklava Files is a normal BAP app and requests only protected user locations", async () => {
+test("Baklava Files requests explicit home, app-data, system browse/write and app-inventory capabilities", async () => {
   const files = await collectFiles(appRoot);
   const entries = new Map();
   for (const [name, path] of files) entries.set(name, new Uint8Array(await readFile(path)));
@@ -28,13 +28,17 @@ test("Baklava Files is a normal BAP app and requests only protected user locatio
   assert.equal(manifest.system, null);
   assert.equal(sourceManifest.privApp, undefined);
   assert.deepEqual([...manifest.requested].sort(), [
-    "files.app.read", "files.app.write", "files.home.read", "files.home.write", "ui.design"
+    "files.app.read", "files.app.write", "files.home.read", "files.home.write",
+    "files.system.read", "files.system.write", "system.app-inventory.read", "ui.design"
   ]);
   assert.equal(manifest.requested.some(capability => capability === "files.fs.read" || capability === "files.fs.write"), false);
   assert.equal(entries.has("code/main.js"), true);
   assert.equal(entries.has("code/editor.js"), true);
   assert.equal(entries.has("assets/style.css"), true);
   assert.equal(manifest.activities.length, 2);
+  const mainActivity = manifest.activities.find(activity => activity.id === "main");
+  assert.ok(mainActivity);
+  assert.equal(mainActivity.screen, true, "Baklava Files main activity is a desktop-launchable UI screen");
   const editorActivity = manifest.activities.find(activity => activity.id === "editor");
   assert.ok(editorActivity);
   assert.equal(editorActivity.screen, true);
@@ -42,14 +46,21 @@ test("Baklava Files is a normal BAP app and requests only protected user locatio
   assert.equal(editorActivity.exported, false);
   assert.deepEqual(editorActivity.embeddableTo, ["com.baklava.files"]);
   assert.deepEqual(editorActivity.inputSchema.required, ["path", "name", "size"]);
-  assert.equal(sourceManifest.version, "1.0.3");
+  assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
+  assert.equal(sourceManifest.version, "1.0.7");
 });
 
 test("Baklava Files asks for one exact other-app target and leaves own app-data implicit", async () => {
   const source = await readFile(join(appRoot, "code/main.js"), "utf8");
   assert.match(source, /const FILE_MANAGER_APP_ID = "com\.baklava\.files"/);
+  assert.match(source, /if \(path === "\/" \|\| path\.startsWith\("\/"\)\)/);
+  assert.match(source, /capability:mode === "write" \? "files.system.write" : "files.system.read"/);
+  assert.match(source, /core\.apps\.list\(/);
+  assert.match(source, /async function refreshSystemWritePermission\(/);
+  assert.match(source, /systemWriteGranted = await core\.policy\?\.check\?\.\("files\.system\.write"/);
+  assert.match(source, /system\.app-inventory\.read/);
   assert.match(source, /if \(path === "" \|\| !path\.startsWith\("app\/"\)\) return null/);
-  assert.match(source, /scope:\{ targetAppId, mode \}/);
+  assert.match(source, /scope:\{ targetAppId, targetDistribution, targetOwnerUid, mode \}/);
   assert.match(source, /core\.policy\.ensure\(request\.capability, request\.scope/);
   assert.match(source, /core\.fs\.list\(path\)/);
   assert.match(source, /core\.fs\.beginRead\(path\)/);
@@ -68,6 +79,10 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   const editorSource = await readFile(join(appRoot, "code/editor.js"), "utf8");
   assert.match(editorSource, /core\.process\?\.args\?\.intent\?\.data/);
   assert.match(editorSource, /core\.fs\.beginRead\(path\)/);
+  assert.match(editorSource, /const readOnly = args\?\.readOnly === true/);
+  assert.match(editorSource, /saveButton\.hidden = readOnly/);
+  assert.match(editorSource, /if \(readOnly \|\| busy \|\| !dirty/);
+  assert.match(source, /\.\.\.\(currentLocation === "system" && !systemRootWritable\(\) \? \{ readOnly:true \} : \{\}\)/);
   assert.match(editorSource, /core\.fs\.beginWrite\(path, data\.byteLength\)/);
   assert.doesNotMatch(editorSource, /core\.activities\.finishActivity\(/,
     "the parent Files activity exclusively owns the embedded editor lifecycle");
@@ -107,7 +122,7 @@ test("ordinary repository catalogue contains signed Baklava Files release", asyn
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.3");
+  assert.equal(item.version, "1.0.7");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.files-1.0.3.bap");
+  assert.equal(item.url, "/releases/com.baklava.files-1.0.7.bap");
 });

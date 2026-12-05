@@ -1,14 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MessageChannel } from "node:worker_threads";
+import { runInNewContext } from "node:vm";
 import {
   createApplicationApiShape,
   createApplicationRpcBroker,
-  prepareSandboxModules
+  prepareSandboxModules,
+  sandboxDocument
 } from "../modules/application-sandbox.js";
 import {
   APPLICATION_RPC_SCHEMAS, APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments
-} from "../modules/application-rpc-schema.js?v=0.9.8";
+} from "../modules/application-rpc-schema.js?v=0.9.9";
+import {
+  APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT,
+  applyApplicationWorkerCapabilityLockdown
+} from "../modules/application-capability-lockdown.js";
 import { createApplicationApi } from "../modules/application-api.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 
@@ -24,6 +30,134 @@ function rpc(port, request) {
     port.postMessage(request);
   });
 }
+
+test("application iframe disables browser-native I/O regardless of app security level", () => {
+  const navigator = {
+    mediaDevices: {}, geolocation: {}, bluetooth: {}, usb: {}, serial: {}, hid: {}, clipboard: {}
+  };
+  const realm = {
+    navigator,
+    AudioContext: function AudioContext() {},
+    webkitAudioContext: function WebkitAudioContext() {},
+    OfflineAudioContext: function OfflineAudioContext() {},
+    Audio: function Audio() {},
+    speechSynthesis: {}, SpeechSynthesisUtterance: function SpeechSynthesisUtterance() {},
+    fetch() {}, XMLHttpRequest: function XMLHttpRequest() {}, WebSocket: function WebSocket() {},
+    Worker: function Worker() {}, indexedDB: {}, caches: {},
+    showOpenFilePicker() {}, showSaveFilePicker() {}, showDirectoryPicker() {},
+    alert() {}, confirm() {}, prompt() {}, open() {},
+    eval() {}, Function() {}
+  };
+  realm.globalThis = realm;
+  runInNewContext(APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT, realm);
+  for (const name of [
+    "OfflineAudioContext", "AudioWorkletNode", "HTMLAudioElement", "speechSynthesis",
+    "SpeechSynthesisUtterance", "fetch", "XMLHttpRequest", "WebSocket", "Worker",
+    "indexedDB", "caches", "showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker",
+    "alert", "confirm", "prompt", "open", "eval", "Function"
+  ]) assert.equal(realm[name], undefined, name + " must not bypass a Kernel capability");
+  for (const name of ["mediaDevices", "geolocation", "bluetooth", "usb", "serial", "hid", "clipboard"]) {
+    assert.equal(navigator[name], undefined, "navigator." + name + " must be brokered by the Kernel");
+  }
+  assert.equal(typeof realm.AudioContext, "function", "the iframe replaces this global with a mediated AudioContext facade before importing app code");
+  assert.equal(typeof realm.Audio, "function", "the iframe replaces this global with a mediated WAV Audio facade before importing app code");
+
+  const html = sandboxDocument();
+  assert.match(html, /media-src 'none'/);
+  assert.match(html, /connect-src 'none'/);
+  assert.match(html, /Native capability is disabled/);
+  assert.doesNotMatch(html, /media-src data: blob:/);
+  assert.match(html, /installMediatedAudioApi/);
+  assert.match(html, /AudioContextFacade/);
+  assert.match(html, /type:"AUDIO_FRAME"/);
+});
+
+test("application Workers never receive the iframe's mediated audio globals or native output constructors", () => {
+  const realm = {
+    AudioContext: function NativeAudioContext() {},
+    webkitAudioContext: function NativeWebkitAudioContext() {},
+    Audio: function NativeAudio() {},
+    HTMLAudioElement: function NativeHTMLAudioElement() {},
+    fetch() {}, Worker() {}, eval() {}, Function() {}
+  };
+  realm.globalThis = realm;
+  applyApplicationWorkerCapabilityLockdown(realm);
+  for (const name of ["AudioContext", "webkitAudioContext", "Audio", "HTMLAudioElement"]) {
+    assert.equal(realm[name], undefined, name + " must remain unavailable in Workers");
+  }
+});
+
+test("application process launch accepts only package-relative entryPath and brands the Kernel call", async () => {
+  const calls = [];
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const session = Object.freeze({ appId: "com.test.worker-app", uid: "alice", processRole: "app-container" });
+  const core = {
+    ...env.core,
+    process: {
+      spawn: async (...args) => { calls.push(["spawn", ...args]); return { started: true }; },
+      startIndependent: async (...args) => { calls.push(["independent", ...args]); return { started: true }; }
+    }
+  };
+  const resolved = [];
+  const api = createApplicationApi(core, {
+    appId: session.appId,
+    resolveProcessEntry: async (caller, entryPath) => {
+      assert.equal(caller, session);
+      resolved.push(entryPath);
+      return "blob:https://baklava.test/package-worker-entry";
+    }
+  });
+  assert.deepEqual(await api.process.spawn(session, {
+    name: "worker", entryPath: "code/workers/index.js", args: { task: "scan" }
+  }), { started: true });
+  assert.deepEqual(await api.process.startIndependent(session, {
+    name: "detached", entryPath: "code/workers/detached.js"
+  }), { started: true });
+  assert.deepEqual(resolved, ["code/workers/index.js", "code/workers/detached.js"]);
+  assert.equal(calls.length, 2);
+  for (const [kind, caller, descriptor] of calls) {
+    assert.equal(caller, session);
+    assert.match(descriptor.entryUrl, /^blob:/);
+    assert.equal(descriptor.entryPath, undefined);
+    assert.equal(Object.keys(descriptor).includes("entryUrl"), true);
+    assert.equal(Object.getOwnPropertySymbols(descriptor).length, 1,
+      "the unforgeable Kernel authority is carried outside the RPC-serializable fields");
+  }
+  await assert.rejects(
+    api.process.spawn(session, { name: "escape", entryUrl: "https://baklava.test/kernel.js" }),
+    error => error.code === "EINVAL"
+  );
+  await assert.rejects(
+    api.process.spawn(session, { name: "escape", entryPath: "../kernel.js" }),
+    error => error.code === "EINVAL"
+  );
+});
+
+test("Kernel refuses arbitrary Worker URLs from application and application-worker principals", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const app = env.kernel.createSession({
+    appId: "com.test.untrusted-worker", uid: "alice", sandboxMode: "standard",
+    processRole: "app-container"
+  });
+  const child = env.kernel.createSession({
+    appId: "com.test.untrusted-worker", uid: "alice", sandboxMode: "standard",
+    processRole: "application-worker", parentSession: app
+  });
+  for (const session of [app, child]) {
+    await assert.rejects(
+      env.core.process.spawn(session, {
+        name: "escape", entryUrl: "https://127.0.0.1/prototype/modules/kernel-mock.js"
+      }),
+      error => error.code === "EACCES"
+    );
+    await assert.rejects(
+      env.core.process.startIndependent(session, {
+        name: "escape", entryUrl: "https://127.0.0.1/prototype/modules/kernel-mock.js"
+      }),
+      error => error.code === "EACCES"
+    );
+  }
+});
 
 test("every method in the real Application API has an RPC schema and session policy", () => {
   const router = {
@@ -59,6 +193,84 @@ test("every method in the real Application API has an RPC schema and session pol
     "router node registration must always receive the supervisor-bound session");
   assert.ok(APPLICATION_RPC_SCHEMAS["kernel.router.registerNode"]);
   assert.ok(APPLICATION_RPC_SESSION_METHODS.has("kernel.router.registerNode"));
+});
+
+test("apps.list is a session-bound, read-only inventory facade with bounded synthetic fixtures", async () => {
+  const calls = [];
+  const session = Object.freeze({ appId: "com.test.inventory", uid: "alice" });
+  const core = {
+    version: "0.9.0",
+    router: {
+      list: () => [],
+      status: () => ({ generation: 1, visualGraphGeneration: 1 })
+    },
+    kernel: {
+      router: {
+        async process(...args) {
+          calls.push(args);
+          return { items: [], total: 0, offset: args[2].offset, nextOffset: args[2].offset, limit: args[2].limit };
+        },
+        list: () => [],
+        status: () => ({ generation: 1, visualGraphGeneration: 1 })
+      },
+      objects: {}
+    },
+    cache: {
+      digest: async () => "digest",
+      get: async () => new Uint8Array(),
+      put: async () => ({ sha256: "digest", bytes: 0 }),
+      status: () => ({ usedBytes: 0, itemCount: 0 })
+    },
+    layout: {}, animation: {}, vdom: {}, policy: {},
+    network: {}, scopedStore: {}, fs: {}
+  };
+  const api = createApplicationApi(core, {
+    appId: session.appId, requestedCapabilities: ["system.app-inventory.read"]
+  });
+  const shape = createApplicationApiShape(api);
+  assert.deepEqual(shape.apps, ["list"]);
+  assert.ok(APPLICATION_RPC_SCHEMAS["apps.list"]);
+  assert.equal(APPLICATION_RPC_SESSION_METHODS.has("apps.list"), true);
+
+  const { port1, port2 } = new MessageChannel();
+  const close = createApplicationRpcBroker({ api, session, apiShape: shape, port: port1 });
+  try {
+    const response = await rpc(port2, {
+      type: "RPC_REQUEST", id: 7001, module: "apps", method: "list",
+      args: [{
+        offset: 0,
+        limit: 24,
+        includeSynthetic: true,
+        syntheticApps: [{ id: "mock.notes", name: "Mock Notes", version: "0.0.1" }]
+      }]
+    });
+    assert.equal(response.ok, true);
+    assert.deepEqual(calls, [[session, "system.app-inventory", {
+      action: "list", offset: 0, limit: 24,
+      synthetic: [{ id: "mock.notes", name: "Mock Notes", version: "0.0.1" }]
+    }]]);
+
+    const collision = await rpc(port2, {
+      type: "RPC_REQUEST", id: 7002, module: "apps", method: "list",
+      args: [{
+        includeSynthetic: true,
+        syntheticApps: [{ id: "real.application", name: "Shadow" }]
+      }]
+    });
+    assert.equal(collision.ok, false);
+    assert.equal(collision.error.code, "EINVAL");
+
+    const unknownOption = await rpc(port2, {
+      type: "RPC_REQUEST", id: 7003, module: "apps", method: "list",
+      args: [{ privileged: true }]
+    });
+    assert.equal(unknownOption.ok, false);
+    assert.equal(unknownOption.error.code, "EINVAL");
+    assert.equal(calls.length, 1, "invalid options must be rejected before reaching Kernel Router");
+  } finally {
+    close();
+    port2.close();
+  }
 });
 
 test("sandbox API shape exposes only approved modules and nested Kernel facades", () => {
@@ -339,7 +551,7 @@ test("RPC schema bounds nested data depth and rejects cyclic objects", () => {
 
 
 
-test("application RPC exposes only app-relative durable filesystem operations", () => {
+test("application RPC accepts normalized absolute paths but leaves authorization to the Kernel filesystem facade", () => {
   for (const [method, args] of [
     ["readFile", ["profiles/settings.json"]],
     ["writeFile", ["profiles/settings.json", "dark-theme"]],
@@ -350,8 +562,12 @@ test("application RPC exposes only app-relative durable filesystem operations", 
   ]) {
     assert.equal(validateApplicationRpcArguments("fs", method, args), true);
   }
-  for (const bad of ["/users/alice/scoped/app/data/key", "../outside", "a/../../b", "a%2fb", "a\\\\b"]) {
-    assert.throws(() => validateApplicationRpcArguments("fs", "readFile", [bad]), error => error.code === "EINVAL");
+  assert.equal(validateApplicationRpcArguments("fs", "readFile", ["/"]), true,
+    "absolute paths pass schema validation and are gated by the authenticated Kernel filesystem facade");
+  assert.equal(validateApplicationRpcArguments("fs", "readFile", ["/priv-app/com.system.files/manifest.json"]), true);
+  for (const bad of ["../outside", "a/../../b", "a%2fb", "a\\\\b"]) {
+    assert.throws(() => validateApplicationRpcArguments("fs", "readFile", [bad]),
+      error => error.code === "EINVAL");
   }
   assert.equal(APPLICATION_RPC_SESSION_METHODS.has("fs.writeFile"), true);
   for (const method of ["beginRead", "readChunk", "closeRead", "beginWrite", "writeChunk", "commitWrite", "abortWrite"]) {

@@ -29,6 +29,7 @@ export function createSystemAppProcessRegistry({
     const session = systemServices.processStart({
       appId: record.id,
       uid: "system",
+      userUid: parentSession?.userUid || "local",
       parentSession,
       sandboxMode: "strict",
       processName: record.name + " · app",

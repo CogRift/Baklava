@@ -1,3 +1,4 @@
+import { applyApplicationCapabilityLockdown, applyApplicationWorkerCapabilityLockdown } from "./application-capability-lockdown.js";
 import { KernelError } from "./contracts.js";
 
 const MAX_HANDLER_SOURCE_BYTES = 64 * 1024;
@@ -38,6 +39,8 @@ function safeContext(context = {}) {
 }
 
 function createWorkerSource(expression) {
+  const lockdownSource = "(" + applyApplicationWorkerCapabilityLockdown.toString() + ")";
+  const baseLockdownSource = "(" + applyApplicationCapabilityLockdown.toString() + ")";
   return `
 const isNodeWorker = typeof process === "object" && Boolean(process.versions && process.versions.node);
 let receive;
@@ -55,6 +58,7 @@ if (isNodeWorker) {
     catch {}
   }
 }
+${lockdownSource}(globalThis, ${baseLockdownSource});
 const run = ${expression};
 receive(async message => {
   try {

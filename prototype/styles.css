@@ -4561,3 +4561,183 @@ svg {
 .desktop-chooser-button:disabled{opacity:.55;cursor:progress}
 .desktop-chooser-button:hover:not(:disabled){filter:brightness(1.08)}
 @media(max-width:700px){.boot-degraded-notice{max-width:48vw;gap:6px;padding:4px 6px 4px 9px;font-size:9px}.boot-degraded-notice button{min-height:25px;padding:0 8px;font-size:9px}.desktop-chooser-dialog{border-radius:22px}.desktop-chooser-actions{flex-direction:column}.desktop-chooser-button{width:100%}}
+
+/* System Volume — horizontal channel desk and first-party vertical faders. */
+.volume-panel.design-column {
+  box-sizing: border-box;
+  gap: 14px;
+  padding: clamp(14px, 2vw, 22px);
+  background: var(--md-sys-color-background);
+}
+.volume-panel > .md3-top-app-bar { margin-bottom: 2px; }
+.volume-panel > .md3-text {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+  font-weight: 650;
+}
+.volume-panel > .design-row.volume-panel-channels {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+.volume-panel-channels > .md3-card {
+  min-width: 0;
+  min-height: 220px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-radius: var(--sys-shape-corner-xl, 24px);
+  background: var(--md-sys-color-surface-container);
+}
+.volume-panel-channels > .md3-card h3 {
+  width: 100%;
+  font-size: 14px;
+  text-align: left;
+}
+.volume-panel-channels > .md3-card > small {
+  width: 100%;
+  margin-top: -7px;
+  font-size: 10px;
+  text-align: left;
+}
+.volume-panel-channels > .md3-card > p:empty { display: none; }
+.volume-panel-apps {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+}
+.volume-panel-apps > .md3-card { min-width: 0; }
+.md3-vertical-slider-field {
+  position: relative;
+  display: inline-flex;
+  width: 48px;
+  height: 164px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+.md3-vertical-slider-control {
+  position: relative;
+  display: grid;
+  width: 48px;
+  height: 164px;
+  place-items: center;
+  pointer-events: none;
+}
+.md3-vertical-slider-track {
+  position: relative;
+  display: block;
+  width: 5px;
+  height: 144px;
+  overflow: visible;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline) 58%, transparent);
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--md-sys-color-shadow) 16%, transparent);
+}
+.md3-vertical-slider-fill {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  height: var(--slider-progress, 100%);
+  border: 1px solid var(--md-sys-color-primary);
+  border-radius: inherit;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--md-sys-color-primary) 88%, white 12%),
+    var(--md-sys-color-primary));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+  transition: height 45ms linear;
+}
+.md3-vertical-slider-thumb {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(var(--slider-progress, 100%) - 9px);
+  left: 50%;
+  width: 17px;
+  height: 17px;
+  border: 2px solid var(--md-sys-color-primary);
+  border-radius: 50%;
+  background: var(--md-sys-color-surface-container-highest, var(--md-sys-color-surface));
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--md-sys-color-shadow) 35%, transparent);
+  transform: translateX(-50%);
+  transition: bottom 45ms linear, box-shadow 140ms ease, scale 140ms ease;
+}
+.md3-vertical-slider {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 48px;
+  height: 164px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  background: transparent;
+  opacity: .001;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+.md3-vertical-slider::-webkit-slider-runnable-track {
+  width: 48px;
+  height: 164px;
+  border: 0;
+  background: transparent;
+}
+.md3-vertical-slider::-webkit-slider-thumb {
+  width: 34px;
+  height: 24px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+}
+.md3-vertical-slider::-moz-range-track {
+  width: 48px;
+  height: 164px;
+  border: 0;
+  background: transparent;
+}
+.md3-vertical-slider::-moz-range-thumb {
+  width: 34px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+}
+.md3-vertical-slider-field:has(.md3-vertical-slider:focus-visible) .md3-vertical-slider-thumb {
+  outline: 3px solid color-mix(in srgb, var(--md-sys-color-primary) 35%, transparent);
+  outline-offset: 3px;
+  scale: 1.08;
+}
+.md3-vertical-slider:disabled { cursor: not-allowed; }
+.md3-vertical-slider:disabled ~ .md3-vertical-slider-label { opacity: .45; }
+@media (max-width: 720px) {
+  .volume-panel.design-column { padding: 12px; }
+  .volume-panel > .design-row.volume-panel-channels {
+    grid-template-columns: repeat(3, minmax(170px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 5px;
+    scrollbar-width: thin;
+  }
+  .volume-panel-channels > .md3-card { min-height: 194px; padding: 13px; }
+  .md3-vertical-slider-field,
+  .md3-vertical-slider-control { height: 142px; }
+  .md3-vertical-slider-track { height: 124px; }
+  .md3-vertical-slider { height: 142px; }
+  .md3-vertical-slider::-webkit-slider-runnable-track,
+  .md3-vertical-slider::-moz-range-track { height: 142px; }
+}
+/* The native range remains the accessible input target; the visible geometry is
+   drawn by the System Design track/fill/thumb and is independent of UA styling. */
+.md3-vertical-slider { pointer-events: auto; }

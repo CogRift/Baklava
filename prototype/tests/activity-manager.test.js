@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { ActivityManager } from "../modules/activity-manager.js";
+import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createDemoBap } from "../modules/system-installer.js";
 
 function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false } = {}) {
   const registered = new Map();
   const launched = [];
   const childCleanups = new Map();
   const terminated = [];
+  const processDescriptors = [];
   let processSequence = 0;
   let now = 100;
   const activityLayer = {
@@ -51,10 +54,18 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
       return { processId: session.processId, state: "running" };
     },
     processStart(descriptor) {
+      processDescriptors.push(descriptor);
       processSequence++;
       return {
-        appId: descriptor.appId, uid: descriptor.uid,
-        processId: "child-" + processSequence, args: descriptor.args
+        appId: descriptor.appId,
+        uid: descriptor.uid,
+        userUid: descriptor.userUid || descriptor.parentSession?.userUid || descriptor.uid,
+        packageDistribution: descriptor.packageDistribution || descriptor.parentSession?.packageDistribution || "user",
+        packageOwnerUid: descriptor.packageOwnerUid || descriptor.parentSession?.packageOwnerUid || descriptor.uid,
+        packagePrivilegeLevel: descriptor.parentSession?.packagePrivilegeLevel || "normal",
+        sandboxMode: descriptor.sandboxMode || descriptor.parentSession?.sandboxMode || "standard",
+        processId: "child-" + processSequence,
+        args: descriptor.args
       };
     },
     processAttachRuntime() { return true; },
@@ -65,6 +76,7 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   const mounted = [];
   const localeUpdates = [];
   const loadedEntries = [];
+  let lastWindowClosed = 0;
   const manager = new ActivityManager({
     core, windows, systemServices,
     now: () => now,
@@ -110,11 +122,17 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
       ] : [])
     ]
   };
-  const targetSession = { appId: record.id, uid: "local", processId: "target-root" };
+  const targetSession = {
+    appId: record.id, uid: "local", userUid: "local",
+    packageDistribution: "user", packageOwnerUid: "local",
+    packagePrivilegeLevel: "normal", sandboxMode: "standard",
+    processId: "target-root"
+  };
   const packageOptions = {
     record, session: targetSession,
     getLocalization: async locale => ({ locale: locale || "ru" }),
-    windowProcessOptions: (session, args) => ({ session, args })
+    windowProcessOptions: (session, args) => ({ session, args }),
+    onLastWindowClosed: () => { lastWindowClosed += 1; }
   };
   if (lazyModules) {
     packageOptions.loadModules = async entry => {
@@ -127,6 +145,8 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   manager.registerPackage(packageOptions);
   return {
     manager, windows, registered, launched, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
+    processDescriptors, targetSession,
+    get lastWindowClosed() { return lastWindowClosed; },
     documentRef: activityLayer.ownerDocument,
     caller: { appId: "com.consumer", uid: "local", processId: "consumer-process" },
     advance(ms) { now += ms; }
@@ -184,12 +204,12 @@ test("system desktop icon launch dispatches ordinary apps through the Activity M
     "both system main Activity windows and desktop screen Activities must accept legacy uiExport-only packages");
   assert.match(source, /function resolveDesktopLauncherSession\(preferredSession = null\)/);
   assert.match(source, /async function launchSystemApp\(record, callerSession = null\)/);
-  assert.match(source, /return activityManager\.startActivity\(resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
+  assert.match(source, /return await activityManager\.startActivity\(await resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
   assert.match(source, /createDesktopApi\(callerSession\)\.launch\("com\.system\.installer"\)/);
   assert.match(source, /const callerSession = activeDesktop\?\.session \|\| serviceSessions\.get\("com\.system\.defaults"\)/);
   assert.doesNotMatch(source, /const desktopApi = createDesktopApi\(\)/,
     "no system launch API may exist without a bound caller session");
-  assert.match(source, /activityManager\.startActivity\(resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
+  assert.match(source, /activityManager\.startActivity\(await resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
   assert.doesNotMatch(source, /windows\.launch\(record\.id, await createInstalledWindowOptions/);
 });
 
@@ -241,12 +261,17 @@ test("embedded Activity mounts as a separate surface and updates geometry throug
   assert.equal(env.mounted[0].entry, "code/details.js");
   assert.equal(env.mounted[0].session.appId, "com.target");
   assert.deepEqual(env.mounted[0].session.args.origin, { appId: "com.consumer", uid: "local" });
+  assert.equal(env.processDescriptors[0].parentSession, env.targetSession,
+    "cross-app embedding starts under the target package root, not under the caller's different app identity");
+  assert.equal(env.processDescriptors[0].appId, "com.target");
+  assert.equal(env.processDescriptors[0].uid, "local");
+  assert.equal(env.processDescriptors[0].packageDistribution, "user");
 
   env.advance(50);
-  assert.deepEqual(env.manager.updateEmbeddedSurface(env.caller, result.surfaceId, {
+  assert.deepEqual(await env.manager.updateEmbeddedSurface(env.caller, result.surfaceId, {
     ...bounds, x: 100
   }), { surfaceId: result.surfaceId, updated: true });
-  assert.throws(() => env.manager.updateEmbeddedSurface(
+  await assert.rejects(env.manager.updateEmbeddedSurface(
     { ...env.caller, processId: "different-process" }, result.surfaceId, bounds
   ), error => error.code === "ESTALE");
 
@@ -309,6 +334,24 @@ test("lazy Activity package sources are loaded only for mounted windows and not 
   assert.ok(env.mounted[0].modules["code/details.js"]);
 });
 
+test("closing the last Activity window does not stop a package with a mounted desktop screen", async () => {
+  const env = fixture({ multipleScreens: true });
+  const root = env.documentRef.createElement("div");
+  const screen = await env.manager.mountScreen("com.target", "main", root);
+  assert.equal(env.manager.hasMountedScreen("com.target"), true);
+
+  await env.manager.startActivity(env.caller, { appId: "com.target", activityId: "details", data: { itemId: "x" } });
+  const windowOptions = env.launched[0].options;
+  windowOptions.onLastWindowClosed();
+  assert.equal(env.lastWindowClosed, 0,
+    "an active screen Activity is a live package reference even when no ordinary window remains");
+
+  await screen.dispose();
+  assert.equal(env.manager.hasMountedScreen("com.target"), false);
+  windowOptions.onLastWindowClosed();
+  assert.equal(env.lastWindowClosed, 1);
+});
+
 test("one application can declare multiple screen activities and embed sibling screens inside its main screen", async () => {
   const env = fixture({ multipleScreens: true, grant: false });
   assert.deepEqual(env.registered.has("com.target"), true);
@@ -333,6 +376,8 @@ test("one application can declare multiple screen activities and embed sibling s
   assert.equal(env.mounted[2].entry, "code/preferences.js");
   assert.equal(env.mounted[1].session.args.origin.appId, "com.target",
     "an app may embed its own screen activities inside its primary activity");
+  assert.equal(env.processDescriptors[1].parentSession, mainSession,
+    "same-package embedded activities remain normal identity-inheriting child processes");
 
   // An embedded screen can itself host another activity without replacing its own content.
   const help = await env.manager.embedActivity(env.mounted[1].session,
@@ -347,4 +392,233 @@ test("one application can declare multiple screen activities and embed sibling s
   assert.equal(env.terminated.length, 4,
     "disposing the main screen recursively disposes its two children and the nested help activity");
   assert.equal(env.mounted.every(item => item && typeof item.entry === "string"), true);
+});
+
+
+test("Kernel permits cross-app embedding as a separate target-identity process", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const callerId = "com.consumer.embed-check";
+  const targetId = "com.target.embed-check";
+  await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: callerId,
+    name: "Embedding Consumer",
+    requested: ["application.screen.embed"]
+  }), true, { distribution: "user", ownerUid: "alice", mode: "isolation" });
+  await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: targetId,
+    name: "Embedded Target",
+    requested: [],
+    activities: [
+      { id: "main", entry: "code/main.js", exported: true, launchMode: "singleTask" },
+      { id: "details", entry: "code/main.js", exported: true,
+        embeddable: true, embeddableTo: [callerId] }
+    ]
+  }), true, { distribution: "user", ownerUid: "alice", mode: "isolation" });
+
+  const caller = env.kernel.createSession({ appId: callerId, uid: "alice" });
+  const target = env.kernel.createSession({ appId: targetId, uid: "alice" });
+  await env.systemServices.setAppPermission(callerId, "application.screen.embed", true,
+    { targetAppId: targetId, targetDistribution: "user", targetOwnerUid: "alice",
+      activityId: "details" }, "alice");
+
+  const mounted = [];
+  const terminated = [];
+  const processDescriptors = [];
+  const children = new Map();
+  const ownerDocument = {
+    createElement() {
+      return {
+        style: {}, dataset: {}, ownerDocument: this, children: [], removed: false,
+        append(...items) { this.children.push(...items); },
+        remove() { this.removed = true; }
+      };
+    }
+  };
+  const activityLayer = {
+    ownerDocument, clientWidth: 800, clientHeight: 600,
+    append(element) { element.parentElement = this; }
+  };
+  const windows = {
+    registerApp() {}, unregisterApp() {}, launch() { return "window-1"; },
+    getActivityHost(processId) { return processId === caller.processId ? { activityLayer } : null; },
+    registerChildCleanup(processId, cleanup) {
+      children.set(processId, cleanup);
+      return () => children.delete(processId);
+    },
+    async closeProcess() { return true; }
+  };
+  const manager = new ActivityManager({
+    core: env.core,
+    windows,
+    systemServices: {
+      processStatus: session => env.systemServices.processStatus(session),
+      processStart: descriptor => {
+        processDescriptors.push(descriptor);
+        return env.systemServices.processStart(descriptor);
+      },
+      processAttachRuntime: (session, runtime) => env.systemServices.processAttachRuntime(session, runtime),
+      processAccountExecution: (session, duration) => env.systemServices.processAccountExecution(session, duration),
+      processTerminate: (session, reason) => {
+        terminated.push({ session, reason });
+        return env.systemServices.processTerminate(session, reason);
+      }
+    },
+    createApplicationApi: (_core, options) => ({ appId: options.appId }),
+    createApplicationApiShape: () => ({}),
+    mountSandboxedApplication: async options => {
+      mounted.push(options);
+      return () => {};
+    }
+  });
+  const targetRecord = env.core.installer.listPackages("alice")
+    .find(item => item.id === targetId && item.distribution === "user");
+  manager.registerPackage({
+    record: targetRecord,
+    session: target,
+    modules: { "code/main.js": "" },
+    getLocalization: async () => ({ locale: "en" }),
+    windowProcessOptions: () => ({})
+  });
+
+  const result = await manager.embedActivity(caller,
+    { appId: targetId, activityId: "details" }, "cross-app-slot",
+    { x: 0, y: 0, width: 320, height: 240, viewportWidth: 800, viewportHeight: 600 });
+  assert.equal(result.appId, targetId);
+  assert.equal(mounted.length, 1);
+  const embeddedSession = mounted[0].session;
+  assert.equal(embeddedSession.appId, targetId);
+  assert.equal(embeddedSession.uid, "alice");
+  assert.equal(embeddedSession.packageDistribution, "user");
+  assert.equal(embeddedSession.packageOwnerUid, "alice");
+  assert.equal(embeddedSession.packagePrivilegeLevel, target.packagePrivilegeLevel);
+  assert.equal(processDescriptors[0].parentSession, target,
+    "Kernel child identity is inherited from the target app runtime, not the embedding caller");
+
+  await manager.unembedActivity(caller, result.surfaceId);
+  assert.equal(terminated.length, 1);
+  assert.equal(terminated[0].session, embeddedSession);
+});
+
+test("mounted screen child keeps the registered package identity rather than a caller-supplied UID", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const file = await createDemoBap(env.systemServices, {
+    id: "com.example.user-screen",
+    name: "User Screen",
+    requested: [],
+    defaultRoles: ["desktop"],
+    activities: [{
+      id: "main", entry: "code/main.js", exported: true,
+      screen: true, defaultRoles: ["desktop"], launchMode: "singleTask"
+    }]
+  });
+  const record = await env.core.installer.install(file, true, {
+    distribution: "user", ownerUid: "alice"
+  });
+  const packageSession = env.kernel.createSession({ appId: record.id, uid: "alice" });
+  let mountedSession = null;
+  const windows = {
+    registerApp() {}, unregisterApp() {}, launch() { return "window-screen"; },
+    getActivityHost() { return null; }, list() { return []; }
+  };
+  const manager = new ActivityManager({
+    core: env.core, windows, systemServices: env.systemServices,
+    mountSandboxedApplication: async () => () => {},
+    createApplicationApi: () => ({}),
+    createApplicationApiShape: () => ({})
+  });
+  manager.registerPackage({
+    record,
+    session: packageSession,
+    loadActivity: async () => ({ module: {}, release() {} }),
+    mountScreen: async context => { mountedSession = context.session; return () => {}; },
+    getLocalization: async () => ({}),
+    windowProcessOptions: () => ({})
+  });
+  const documentRef = {
+    createElement() {
+      return {
+        style: {}, dataset: {}, children: [],
+        append(item) { this.children.push(item); },
+        remove() {}, querySelector() { return null; }
+      };
+    }
+  };
+  const root = {
+    ownerDocument: documentRef, style: {}, dataset: {}, children: [],
+    append(item) { this.children.push(item); }
+  };
+
+  const mounted = await manager.mountScreen(record.id, "main", root, {
+    uid: "system", userUid: "alice", distribution: "user", ownerUid: "alice"
+  });
+  assert.equal(mounted.appId, record.id);
+  assert.equal(mountedSession.uid, "alice");
+  assert.equal(mountedSession.userUid, "alice");
+  assert.equal(mountedSession.packageDistribution, "user");
+  assert.equal(mountedSession.packageOwnerUid, "alice");
+  await mounted.dispose();
+});
+
+test("shared system desktop screen resolves technical system UID and active user UID separately", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null, privilegedAppManifests: [] });
+  await env.ready;
+  const id = "com.system.desktop.grid";
+  const bytes = await readFile(new URL("../system-packages/" + id + ".bap", import.meta.url));
+  const record = await env.core.installer.installSystemPackage(new Blob([bytes]));
+  const packageSession = env.kernel.createSession({
+    appId: id, uid: "system", userUid: "local",
+    packageDistribution: "system", packageOwnerUid: "system"
+  });
+  assert.equal(packageSession.uid, "system");
+  assert.equal(packageSession.userUid, "local");
+  assert.equal(packageSession.packageDistribution, "system");
+  assert.equal(packageSession.packageOwnerUid, "system");
+
+  const windows = {
+    registerApp() {}, unregisterApp() {}, launch() { return "window-system-desktop"; },
+    getActivityHost() { return null; }, list() { return []; }
+  };
+  const manager = new ActivityManager({
+    core: env.core, windows, systemServices: env.systemServices,
+    mountSandboxedApplication: async () => () => {},
+    createApplicationApi: () => ({}),
+    createApplicationApiShape: () => ({})
+  });
+  let screenSession = null;
+  manager.registerPackage({
+    record, session: packageSession,
+    loadActivity: async () => ({ module: {}, release() {} }),
+    mountScreen: async context => { screenSession = context.session; return () => {}; },
+    getLocalization: async () => ({}),
+    windowProcessOptions: () => ({})
+  });
+  const documentRef = {
+    createElement() {
+      return { style: {}, dataset: {}, children: [], append(item) { this.children.push(item); },
+        remove() {}, querySelector() { return null; } };
+    }
+  };
+  const root = { ownerDocument: documentRef, style: {}, dataset: {}, children: [],
+    append(item) { this.children.push(item); } };
+
+  const screen = await manager.mountScreen(id, "main", root, {
+    uid: packageSession.uid,
+    userUid: packageSession.userUid,
+    distribution: packageSession.packageDistribution,
+    ownerUid: packageSession.packageOwnerUid
+  });
+  assert.equal(screen.appId, id);
+  assert.equal(screenSession.uid, "system");
+  assert.equal(screenSession.userUid, "local");
+  assert.equal(screenSession.packageDistribution, "system");
+  assert.equal(screenSession.packageOwnerUid, "system");
+  assert.equal(manager.hasMountedScreen(id, {
+    distribution: "system", ownerUid: "system", userUid: "local"
+  }), true);
+  assert.equal(manager.hasMountedScreen(id, {
+    distribution: "system", ownerUid: "system", userUid: "alice"
+  }), false);
+  await screen.dispose();
 });

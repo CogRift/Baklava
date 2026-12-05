@@ -1,6 +1,7 @@
 import { KernelError } from "./contracts.js";
 import { readBapArchive, createStoredZip } from "./bap-archive.js";
-import { validateBapManifest } from "./bap-manifest-validator.js";
+import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.1";
+import { normalizeInstallProfileOptions } from "./package-identity.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -41,9 +42,10 @@ export class SystemInstaller {
   // Install only after a separate, explicit user confirmation.
   async install(file, userConfirmed, options = {}) {
     if (userConfirmed !== true) throw new KernelError("EACCES", "Explicit user confirmation is required");
-    const mode = options?.mode || "quarantine";
-    if (["elevated", "root", "system"].includes(mode) && options.privilegeConfirmed !== true) {
-      throw new KernelError("EACCES", "This installation mode requires acknowledging the privilege warning");
+    const { mode, target, privilegeLevel, distribution } = normalizeInstallProfileOptions(options);
+    if ((["elevated", "root", "system"].includes(mode) || privilegeLevel !== "normal") &&
+        options.privilegeConfirmed !== true) {
+      throw new KernelError("EACCES", "Privileged installation requires acknowledging the privilege warning");
     }
     if (!file?.name?.toLowerCase().endsWith(".bap")) {
       throw new KernelError("EINVAL", "Application package must use the .bap extension");
@@ -52,7 +54,15 @@ export class SystemInstaller {
     if (!preview.signaturePresent || !preview.signature) {
       throw new KernelError("E_INTEGRITY", "signature.sig is missing");
     }
-    return this.#appManager.install(file, preview.signature, options);
+    return this.#appManager.install(file, preview.signature, {
+      mode,
+      target,
+      distribution,
+      privilegeLevel,
+      privilegeConfirmed: options.privilegeConfirmed === true,
+      ...(distribution === "system" ? { ownerUid: "system" } :
+        typeof options.ownerUid === "string" ? { ownerUid: options.ownerUid } : {})
+    });
   }
 
   // First-boot system image installation is a separate supervisor-only
@@ -66,7 +76,7 @@ export class SystemInstaller {
   }
 
   // Update a signed package only after explicit confirmation and full shared manifest/signature validation.
-  async update(file, userConfirmed) {
+  async update(file, userConfirmed, uid = "local", distribution = null) {
     if (userConfirmed !== true) throw new KernelError("EACCES", "Explicit user confirmation is required");
     if (!file?.name?.toLowerCase().endsWith(".bap")) {
       throw new KernelError("EINVAL", "Application package must use the .bap extension");
@@ -75,27 +85,28 @@ export class SystemInstaller {
     if (!preview.signaturePresent || !preview.signature) {
       throw new KernelError("E_INTEGRITY", "signature.sig is missing");
     }
-    return this.#appManager.update(preview.id, file, preview.signature);
+    return this.#appManager.update(preview.id, file, preview.signature, uid, distribution);
   }
 
   // List installed packages from the Kernel app-manager registry.
-  list() {
-    return this.#appManager.list();
+  list(uid = "local") {
+    return this.#appManager.list(uid);
   }
 
   // Return complete package inventory independently from launcher visibility.
-  listPackages() {
-    return this.#appManager.listPackages();
+  listPackages(uid = "local") {
+    return this.#appManager.listPackages(uid);
   }
 
   // Remove an installed package and all per-user scoped data through Kernel app-manager.
-  uninstall(appId) {
-    return this.#appManager.uninstall(appId);
+  uninstall(appId, uid = "local", distribution = null, maintenanceConfirmed = false) {
+    return this.#appManager.uninstall(appId, uid, distribution, maintenanceConfirmed);
   }
 
-  // Move a package between /apps and /priv-app after explicit confirmation.
-  move(appId, target, confirmed = false) {
-    return this.#appManager.move(appId, target, confirmed);
+  // Distribution changes never alter appId or the package's privilege profile.
+  move(appId, targetDistribution, confirmed = false, uid = "local", targetOwnerUid = undefined,
+      sourceDistribution = "user") {
+    return this.#appManager.move(appId, targetDistribution, confirmed, uid, targetOwnerUid, sourceDistribution);
   }
 }
 
@@ -109,20 +120,21 @@ export async function createDemoBap(systemServices, {
   name = "Speaker Demo",
   version = "1.0.0",
   requested = ["audio.out.speaker", "files.user.read", "files.user.write"],
-  desktop = true,
   defaultRoles = undefined,
   dataMigration = undefined,
-  activities = undefined
+  activities = undefined,
+  desktop = undefined
 } = {}) {
   const entries = new Map([
     ["manifest.json", JSON.stringify({
-      id, name, version, requested, provides: [], desktop,
+      id, name, version, requested, provides: [],
       description: "A small signed demo application package",
       ...(defaultRoles === undefined ? {} : { defaultRoles }),
       locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" },
       ...(dataMigration === undefined ? {} : { dataMigration }),
+      ...(desktop === undefined ? {} : { desktop }),
       activities: activities === undefined ? [{
-        id: "main", entry: "code/main.js", exported: true, launchMode: "singleTask"
+        id: "main", entry: "code/main.js", exported: true, screen: true, launchMode: "singleTask"
       }] : activities
     }, null, 2)],
     ["locales/ru.json", JSON.stringify({ appName: "Пример приложения", hello: "Привет" })],

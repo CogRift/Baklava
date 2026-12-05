@@ -165,7 +165,7 @@ export async function mountDesktopProvider(root, desktop, { variant = "grid" } =
   async function loadIcon(app) {
     if (safeSvgIcons.has(app.id)) return safeSvgIcons.get(app.id);
     let source = null;
-    try { source = await desktop.readIcon?.(app.id); } catch { source = null; }
+    try { source = await desktop.readIcon?.(app); } catch { source = null; }
     const safe = typeof source === "string" ? cleanSvg(source, documentRef) : null;
     if (safe) safeSvgIcons.set(app.id, safe);
     else safeSvgIcons.set(app.id, null);
@@ -330,7 +330,7 @@ export async function mountDesktopProvider(root, desktop, { variant = "grid" } =
       ]);
       if (disposed) return;
       if (appsResult.status === "fulfilled" && Array.isArray(appsResult.value)) {
-        apps = appsResult.value.filter(app => app && APP_ID.test(app.id) && app.desktop !== false)
+        apps = appsResult.value.filter(app => app && APP_ID.test(app.id))
           .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       } else {
         apps = [];

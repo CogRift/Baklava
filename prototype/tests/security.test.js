@@ -17,7 +17,7 @@ test("SEC-01 MUST_FAIL: protected /security root is hidden", async () => {
 test("SEC-02 MUST_FAIL: traversal outside namespace is rejected", async () => {
   const env = createPrototypeEnvironment();
   const session = makeSession(env);
-  await assert.rejects(env.kernel.readFile(session, "/tmp/scoped/alice/secure.demo/../../sys/boot.json"), e => e.code === "EACCES");
+  await assert.rejects(env.kernel.readFile(session, "/tmp/scoped/alice/user/alice/secure.demo/../../sys/boot.json"), e => e.code === "EACCES");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fs.authorization_denied"));
 });
 
@@ -25,8 +25,8 @@ test("SEC-03 MUST_FAIL: one UID cannot read another user's scoped files", async 
   const env = createPrototypeEnvironment();
   const alice = makeSession(env, "secure.demo", "alice");
   const bob = makeSession(env, "secure.demo", "bob");
-  await env.kernel.writeFile(alice, "/tmp/scoped/alice/secure.demo/private.txt", "secret");
-  await assert.rejects(env.kernel.readFile(bob, "/tmp/scoped/alice/secure.demo/private.txt"), e => e.code === "ENOENT");
+  await env.kernel.writeFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt", "secret");
+  await assert.rejects(env.kernel.readFile(bob, "/tmp/scoped/alice/user/alice/secure.demo/private.txt"), e => e.code === "ENOENT");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fs.authorization_denied" && entry.uid === "bob"));
 });
 
@@ -44,8 +44,8 @@ test("SEC-05 MUST_FAIL: another session cannot use a victim-owned FD", async () 
   const env = createPrototypeEnvironment();
   const alice = makeSession(env, "secure.demo", "alice");
   const bob = makeSession(env, "secure.demo", "bob");
-  await env.kernel.writeFile(alice, "/tmp/scoped/alice/secure.demo/private.txt", "secret");
-  const fd = env.kernel.openFile(alice, "/tmp/scoped/alice/secure.demo/private.txt");
+  await env.kernel.writeFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt", "secret");
+  const fd = env.kernel.openFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt");
   await assert.rejects(env.kernel.readFd(bob, fd), e => e.code === "ESTALE");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fd.access_denied" && entry.uid === "bob"));
 });
@@ -139,7 +139,10 @@ test("SEC-11 MUST_FAIL: revocation before transform commit blocks result", async
 test("SEC-12 MUST_FAIL: unknown capability and isolation:off without privilege are denied", () => {
   const env = createPrototypeEnvironment();
   const session = makeSession(env);
-  assert.throws(() => env.core.policy.request(session, "root"), e => e.code === "EACCES");
+  assert.throws(() => env.core.policy.request(session, "root"), e =>
+    e.code === "EACCES" && /Unknown or unsupported capability: root/.test(e.message));
+  assert.throws(() => env.kernel.requestGrant(session, "system-api.kernel.modules.manage"), e =>
+    e.code === "EACCES" && /system-api\.kernel\.modules\.manage/.test(e.message) && /system-only/.test(e.message));
   assert.ok(env.kernel.audit.some(entry => entry.type === "permission.reject"));
   assert.throws(() => env.kernel.createSession({
     appId: "untrusted.off", uid: "alice", sandboxMode: "off"

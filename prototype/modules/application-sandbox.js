@@ -1,12 +1,14 @@
+import { APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT } from "./application-capability-lockdown.js";
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PACKAGE_MODULES = 128;
 const MAX_STYLE_BYTES = 256 * 1024;
+
 const MAX_RPC_BYTES = 1024 * 1024;
 const MAX_RPC_CALLS_PER_SECOND = 120;
 
 const ALLOWED_APPLICATION_MODULES = new Set([
-  "process", "layout", "animation", "vdom", "cache", "router", "policy",
+  "process", "layout", "animation", "vdom", "cache", "router", "apps", "policy",
   "network", "scopedStore", "fs", "activities", "design"
 ]);
 const APPLICATION_API_SURFACE_BINDER = Symbol.for("baklava.application.surface-binder");
@@ -14,7 +16,7 @@ import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.9.8";
+} from "./application-rpc-schema.js?v=0.9.9";
 
 function errorRecord(error) {
   return {
@@ -178,11 +180,28 @@ export function createApplicationRpcBroker({
   };
 }
 
-function sandboxDocument(styles = "", themeVariables = "", unsandboxed = false) {
+/** Build a serializable system EditorField node for the sandboxed Design API. */
+export function createApplicationEditorField(props = {}, children = []) {
+  if (!props || typeof props !== "object" || Array.isArray(props)) {
+    throw new TypeError("EditorField props must be an object");
+  }
+  const prototype = Object.getPrototypeOf(props);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("EditorField props must be a plain object");
+  }
+  if (!Array.isArray(children)) throw new TypeError("EditorField children must be an array");
+  return {
+    kind: "component",
+    component: "EditorField",
+    props: { ...props },
+    children: [...children]
+  };
+}
+
+export function sandboxDocument(styles = "", themeVariables = "") {
   const safeStyles = String(styles).replace(/<\/style/gi, "<\\/style");
   const safeTheme = String(themeVariables).replace(/[{}]/g, "");
-  const cspMeta = unsandboxed ? "" :
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' blob: \'wasm-unsafe-eval\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; child-src \'none\'; worker-src \'none\'; form-action \'none\'; base-uri \'none\'">';
+  const cspMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; navigate-to 'none'; prefetch-src 'none'; base-uri 'none'\">";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -199,6 +218,7 @@ body{box-sizing:border-box}
 </head>
 <body>
 <div id="baklava-app-root"></div>
+<script>${APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT}</script>
 <script>
 let activePort=null;
 let moduleUrls=[];
@@ -429,6 +449,98 @@ function extractCallSignal(args){
   values[values.length-1]=clean;
   return {args:values,signal};
 }
+function createApplicationEditorField(props = {}, children = []) {
+  if (!props || typeof props !== "object" || Array.isArray(props)) {
+    throw new TypeError("EditorField props must be an object");
+  }
+  const prototype = Object.getPrototypeOf(props);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("EditorField props must be a plain object");
+  }
+  if (!Array.isArray(children)) throw new TypeError("EditorField children must be an array");
+  return {
+    kind: "component",
+    component: "EditorField",
+    props: { ...props },
+    children: [...children]
+  };
+}
+
+/**
+ * App-side Design facade. EditorField is represented as a semantic tree and
+ * rendered by the host Design service; no DOM node or camera object crosses RPC.
+ */
+function createApplicationDesignFacade(remoteDesign) {
+  if (!remoteDesign || typeof remoteDesign.openPopup !== "function" ||
+      typeof remoteDesign.openDialog !== "function" ||
+      typeof remoteDesign.updatePopup !== "function" ||
+      typeof remoteDesign.closePopup !== "function") {
+    throw new TypeError("Remote Design API is incomplete");
+  }
+  const listeners = new Set();
+  const handles = new Map();
+  const handleParents = new Map();
+  const resolveId = handle => typeof handle === "string" ? handle : String(handle?.id || "");
+  const closeHandle = async id => {
+    const handle = handles.get(id);
+    if (!handle) return false;
+    for (const [childId, parentId] of [...handleParents]) {
+      if (parentId === id) await closeHandle(childId);
+    }
+    handles.delete(id);
+    handleParents.delete(id);
+    return remoteDesign.closePopup(id);
+  };
+  const open = async (method, tree, options = {}) => {
+    const result = await remoteDesign[method](tree, options);
+    const id = String(result?.id || "");
+    if (!id) throw Object.assign(new Error("System Design returned an invalid popup handle"), { code: "EIO" });
+    const handle = Object.freeze({
+      id,
+      async update(nextTree) {
+        if (!handles.has(id)) throw Object.assign(new Error("Design popup is closed"), { code: "ESTALE" });
+        return remoteDesign.updatePopup(id, nextTree);
+      },
+      close() { return closeHandle(id); }
+    });
+    handles.set(id, handle);
+    if (options?.parentId) handleParents.set(id, String(options.parentId));
+    return handle;
+  };
+  const dispatchDesignEvent = event => {
+    for (const handler of [...listeners]) {
+      try { handler(event); }
+      catch (error) { console.error("Application Design event handler failed", error); }
+    }
+  };
+  const api = Object.freeze({
+    openPopup: (tree, options) => open("openPopup", tree, options),
+    openDialog: (tree, options) => open("openDialog", tree, options),
+    updatePopup: (handle, tree) => {
+      const id = resolveId(handle);
+      if (!handles.has(id)) return Promise.reject(Object.assign(new Error("Design popup is closed"), { code: "ESTALE" }));
+      return remoteDesign.updatePopup(id, tree);
+    },
+    closePopup: handle => closeHandle(resolveId(handle)),
+    editorField: createApplicationEditorField,
+    openEditorField: (props = {}, children = [], options = {}) => {
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new TypeError("EditorField popup options must be an object");
+      }
+      return open("openPopup", createApplicationEditorField(props, children), {
+        modal: false,
+        ...options
+      });
+    },
+    onEvent(handler) {
+      if (typeof handler !== "function") throw new TypeError("Design event subscriber must be a function");
+      listeners.add(handler);
+      return () => listeners.delete(handler);
+    }
+  });
+  return Object.freeze({ api, dispatchDesignEvent });
+}
+
 function makeApi(shape,session,version,localeConfiguration){
   const api={version:String(version||"")};
   for(const [moduleName,methods] of Object.entries(shape)){
@@ -473,60 +585,120 @@ function makeApi(shape,session,version,localeConfiguration){
   api.i18n=localizer.api;
   if(api.activities)api.activities=createActivityDomFacade(api.activities);
   if(api.design){
-    const remoteDesign=api.design;
-    const listeners=new Set();
-    const handles=new Map();
-    const handleParents=new Map();
-    const resolveId=handle=>typeof handle==="string"?handle:String(handle?.id||"");
-    const closeHandle=async id=>{
-      const handle=handles.get(id);
-      if(!handle)return false;
-      for(const [childId,parentId] of [...handleParents]){
-        if(parentId===id)await closeHandle(childId);
-      }
-      handles.delete(id);
-      handleParents.delete(id);
-      return remoteDesign.closePopup(id);
-    };
-    const open=async(method,tree,options={})=>{
-      const result=await remoteDesign[method](tree,options);
-      const id=String(result?.id||"");
-      if(!id)throw Object.assign(new Error("System Design returned an invalid popup handle"),{code:"EIO"});
-      const handle=Object.freeze({
-        id,
-        async update(nextTree){
-          if(!handles.has(id))throw Object.assign(new Error("Design popup is closed"),{code:"ESTALE"});
-          return remoteDesign.updatePopup(id,nextTree);
-        },
-        close(){return closeHandle(id);}
-      });
-      handles.set(id,handle);
-      if(options?.parentId)handleParents.set(id,String(options.parentId));
-      return handle;
-    };
-    dispatchDesignEvent=event=>{
-      for(const handler of [...listeners]){
-        try{handler(event)}catch(error){console.error("Application Design event handler failed",error)}
-      }
-    };
-    api.design=Object.freeze({
-      openPopup:(tree,options)=>open("openPopup",tree,options),
-      openDialog:(tree,options)=>open("openDialog",tree,options),
-      updatePopup:(handle,tree)=>{
-        const id=resolveId(handle);
-        if(!handles.has(id))return Promise.reject(Object.assign(new Error("Design popup is closed"),{code:"ESTALE"}));
-        return remoteDesign.updatePopup(id,tree);
-      },
-      closePopup:handle=>closeHandle(resolveId(handle)),
-      onEvent(handler){
-        if(typeof handler!=="function")throw new TypeError("Design event subscriber must be a function");
-        listeners.add(handler);
-        return ()=>listeners.delete(handler);
-      }
-    });
+    const facade=createApplicationDesignFacade(api.design);
+    api.design=facade.api;
+    dispatchDesignEvent=facade.dispatchDesignEvent;
   }
   updateAppLocale=localizer.update;
   return Object.freeze({api:Object.freeze(api),dispatchDesignEvent});
+}
+function installMediatedAudioApi(){
+  const sampleRate=48000, blockSize=1024;
+  const contexts=new Set();
+  class AudioParamFacade{
+    constructor(value){this.value=Number(value)||0}
+    setValueAtTime(value){this.value=Number(value);return this}
+    linearRampToValueAtTime(value){this.value=Number(value);return this}
+    exponentialRampToValueAtTime(value){this.value=Math.max(0.0001,Number(value));return this}
+    cancelScheduledValues(){return this}
+    setTargetAtTime(value){this.value=Number(value);return this}
+  }
+  class AudioBufferFacade{
+    constructor(channels,length,rate){
+      if(!Number.isInteger(channels)||channels<1||channels>2||!Number.isInteger(length)||length<1||length>sampleRate*30)throw new RangeError("AudioBuffer dimensions are outside the mediated audio limits");
+      this.numberOfChannels=channels;this.length=length;this.sampleRate=rate;this.duration=length/rate;
+      this._data=Array.from({length:channels},()=>new Float32Array(length));
+    }
+    getChannelData(channel){if(!Number.isInteger(channel)||!this._data[channel])throw new RangeError("Invalid AudioBuffer channel");return this._data[channel]}
+    copyToChannel(source,channel,start=0){this.getChannelData(channel).set(source.subarray(0,Math.max(0,this.length-start)),start)}
+    copyFromChannel(destination,channel,start=0){destination.set(this.getChannelData(channel).subarray(start,start+destination.length))}
+  }
+  class NodeFacade{
+    constructor(context,type){this.context=context;this.type=type;this.connections=[];this.gain=new AudioParamFacade(1);this.frequency=new AudioParamFacade(440);this.detune=new AudioParamFacade(0);this.playbackRate=new AudioParamFacade(1);this.buffer=null;this.started=false;this.stopped=false;this.startAt=0;this.offset=0;this.loop=false;this.waveType="sine"}
+    connect(destination){if(destination?.context!==this.context)throw new TypeError("Audio nodes must belong to the same mediated context");this.connections.push(destination);return destination}
+    disconnect(){this.connections=[]}
+    start(when=0,offset=0){if(this.started)throw new Error("Audio source can only be started once");this.started=true;this.startAt=Math.max(0,Number(when)||0);this.offset=Math.max(0,Number(offset)||0);this.context._ensurePump()}
+    stop(){this.stopped=true}
+    set type(value){this.waveType=String(value)}
+    get type(){return this.waveType}
+  }
+  class AudioContextFacade{
+    constructor(options={}){
+      this.sampleRate=sampleRate;this.state="running";this.currentTime=0;this.baseLatency=blockSize/sampleRate;
+      this.category=options?.category||"media";
+      if(!["media","notification","alarm"].includes(this.category))throw new TypeError("Unknown audio category");
+      this._nodes=[];this._timer=null;this._phase=0;this._closed=false;
+      this.destination=new NodeFacade(this,"destination");contexts.add(this);
+    }
+    createGain(){const node=new NodeFacade(this,"gain");this._nodes.push(node);return node}
+    createOscillator(){const node=new NodeFacade(this,"oscillator");this._nodes.push(node);return node}
+    createBuffer(channels,length,rate=sampleRate){return new AudioBufferFacade(channels,length,rate)}
+    createBufferSource(){const node=new NodeFacade(this,"buffer-source");this._nodes.push(node);return node}
+    createMediaElementSource(){throw new DOMException("HTML media elements are not a direct output path; decode audio and use a mediated AudioBufferSourceNode","NotSupportedError")}
+    createScriptProcessor(){throw new DOMException("ScriptProcessorNode is unavailable; use AudioBufferSourceNode","NotSupportedError")}
+    createAnalyser(){throw new DOMException("AnalyserNode is unavailable in the mediated audio facade","NotSupportedError")}
+    async decodeAudioData(data){
+      const bytes=new Uint8Array(data);
+      if(bytes.length<44||String.fromCharCode(...bytes.subarray(0,4))!=="RIFF"||String.fromCharCode(...bytes.subarray(8,12))!=="WAVE")throw new DOMException("Only PCM WAV audio can be decoded by the mediated facade","NotSupportedError");
+      const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      let offset=12,format=0,channels=0,rate=0,bits=0,dataOffset=-1,dataLength=0;
+      while(offset+8<=bytes.length){const id=String.fromCharCode(...bytes.subarray(offset,offset+4));const size=view.getUint32(offset+4,true);const start=offset+8;if(id==="fmt "){format=view.getUint16(start,true);channels=view.getUint16(start+2,true);rate=view.getUint32(start+4,true);bits=view.getUint16(start+14,true)}else if(id==="data"){dataOffset=start;dataLength=Math.min(size,bytes.length-start);break}offset=start+size+(size&1)}
+      if(format!==1||![1,2].includes(channels)||![8,16,24,32].includes(bits)||dataOffset<0||!rate)throw new DOMException("Unsupported WAV encoding","NotSupportedError");
+      const bytesPerSample=bits/8,length=Math.floor(dataLength/(bytesPerSample*channels));const buffer=this.createBuffer(channels,length,rate);
+      for(let channel=0;channel<channels;channel++){const output=buffer.getChannelData(channel);for(let i=0;i<length;i++){const pos=dataOffset+(i*channels+channel)*bytesPerSample;let value;if(bits===8)value=(view.getUint8(pos)-128)/128;else if(bits===16)value=view.getInt16(pos,true)/32768;else if(bits===24){let n=view.getUint8(pos)|(view.getUint8(pos+1)<<8)|(view.getUint8(pos+2)<<16);if(n&0x800000)n|=0xff000000;value=n/8388608}else value=view.getInt32(pos,true)/2147483648;output[i]=value}}
+      return buffer;
+    }
+    _connected(node,seen=new Set()){if(node===this.destination)return true;if(seen.has(node))return false;seen.add(node);return node.connections.some(next=>this._connected(next,seen))}
+    _gain(node,seen=new Set()){if(node===this.destination||seen.has(node))return 1;seen.add(node);return node.type==="gain"?node.gain.value*node.connections.reduce((sum,next)=>sum+this._gain(next,new Set(seen)),0):node.connections.reduce((sum,next)=>sum+this._gain(next,new Set(seen)),0)}
+    _ensurePump(){if(this._timer||this._closed)return;this._timer=setInterval(()=>this._renderBlock(),Math.round(blockSize/sampleRate*1000))}
+    _renderBlock(){
+      if(this.state!=="running"||this._closed)return;
+      const output=new Float32Array(blockSize);let active=false;
+      for(const node of this._nodes){
+        if(!node.started||node.stopped||!this._connected(node))continue;
+        const startSample=Math.max(0,Math.floor((node.startAt-this.currentTime)*sampleRate));
+        const gain=this._gain(node);
+        if(node.type==="oscillator"){
+          active=true;const frequency=Math.max(0,Math.min(20000,node.frequency.value));const phaseStep=frequency/sampleRate;
+          for(let i=startSample;i<blockSize;i++){let wave=node.waveType==="square"?(Math.sin(2*Math.PI*this._phase)>=0?1:-1):node.waveType==="sawtooth"?2*(this._phase-Math.floor(this._phase+0.5)):node.waveType==="triangle"?2*Math.abs(2*(this._phase-Math.floor(this._phase+0.5)))-1:Math.sin(2*Math.PI*this._phase);output[i]+=wave*gain;this._phase=(this._phase+phaseStep)%1}
+        }else if(node.type==="buffer-source"&&node.buffer){
+          active=true;const source=node.buffer.getChannelData(0);const ratio=node.buffer.sampleRate/sampleRate*Math.max(0.01,node.playbackRate.value);
+          for(let i=startSample;i<blockSize;i++){let pos=Math.floor((this.currentTime+i/sampleRate-node.startAt)*sampleRate*ratio+node.offset*node.buffer.sampleRate);if(node.loop&&source.length)pos%=source.length;if(pos>=0&&pos<source.length)output[i]+=source[pos]*gain}
+        }
+      }
+      this.currentTime+=blockSize/sampleRate;
+      if(active){for(let i=0;i<output.length;i++)output[i]=Math.max(-1,Math.min(1,output[i]));try{activePort.postMessage({type:"AUDIO_FRAME",samples:output,sampleRate,category:this.category})}catch{}}
+      if(!active&&this._nodes.every(node=>node.stopped||!node.started)){clearInterval(this._timer);this._timer=null}
+    }
+    async resume(){if(this._closed)throw new DOMException("AudioContext is closed","InvalidStateError");this.state="running";this._ensurePump()}
+    async suspend(){this.state="suspended"}
+    async close(){if(this._closed)return;this._closed=true;this.state="closed";if(this._timer)clearInterval(this._timer);this._timer=null;this._nodes.length=0;contexts.delete(this)}
+  }
+  class AudioFacade {
+    constructor(source="") {
+      this.src=String(source||"");this.volume=1;this.loop=false;this.preload="auto";
+      this._context=new AudioContextFacade({category:"media"});this._gain=this._context.createGain();
+      this._gain.connect(this._context.destination);this._source=null;this.currentTime=0;
+    }
+    async play(){
+      if(!this.src.startsWith("data:audio/wav;base64,"))throw new DOMException("Mediated Audio supports PCM WAV data URLs; use AudioContext for decoded buffers","NotSupportedError");
+      const raw=atob(this.src.slice(this.src.indexOf(",")+1));const bytes=new Uint8Array(raw.length);
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      const buffer=await this._context.decodeAudioData(bytes.buffer);
+      this._source=this._context.createBufferSource();this._source.buffer=buffer;this._source.loop=this.loop;
+      this._source.connect(this._gain);this._gain.gain.value=Math.max(0,Math.min(1,Number(this.volume)||0));this._source.start();
+      return undefined;
+    }
+    pause(){try{this._source?.stop()}catch{}this._source=null}
+    load(){}
+  }
+  Object.defineProperty(globalThis,"AudioContext",{value:AudioContextFacade,writable:false,configurable:false});
+  Object.defineProperty(globalThis,"webkitAudioContext",{value:AudioContextFacade,writable:false,configurable:false});
+  Object.defineProperty(globalThis,"Audio",{value:AudioFacade,writable:false,configurable:false});
+  Object.defineProperty(globalThis,"__baklavaStopMediatedAudio",{value:()=>{
+    for(const context of [...contexts]){if(context._timer)clearInterval(context._timer);context._timer=null;context.state="suspended"}
+  },writable:false,configurable:false});
+  window.addEventListener("pagehide",()=>{for(const context of [...contexts])void context.close()},{once:true});
 }
 window.addEventListener("message",async event=>{
   if(event.source!==parent)return;
@@ -547,9 +719,14 @@ window.addEventListener("message",async event=>{
   if(event.data?.type!=="BAKLAVA_SANDBOX_BOOT"||!event.ports?.[0]||activePort)return;
   const payload=event.data.payload||{};
   activePort=event.ports[0];
+  installMediatedAudioApi();
   let dispatchDesignEvent=()=>{};
   activePort.onmessage=messageEvent=>{
     const message=messageEvent.data;
+    if(message?.type==="AUDIO_FRAME_REJECTED"){
+      try{globalThis.__baklavaStopMediatedAudio?.()}catch{}
+      return;
+    }
     if(message?.type==="RPC_FATAL"){
       rejectPending(Object.assign(new Error(message.error?.message||"Application API transport failed"),{code:message.error?.code||"EIO"}));
       return;
@@ -738,12 +915,14 @@ export async function mountSandboxedApplication({
   const activityLayer = documentRef.createElement("div");
   activityLayer.className = "baklava-activity-layer";
   activityLayer.dataset.baklavaActivityLayer = "true";
-  const unsandboxed = session.sandboxMode === "off";
-  frame.title = unsandboxed ? "Unrestricted system application surface" : "Isolated application surface";
-  if (!unsandboxed) frame.setAttribute("sandbox", "allow-scripts");
+  // Security profile levels alter Kernel grants, never the isolation boundary.
+  // Even Root/System apps use the same opaque-origin iframe and capability broker.
+  frame.title = "Isolated application surface";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("allow", "autoplay 'none'; camera 'none'; microphone 'none'; geolocation 'none'; midi 'none'; usb 'none'; serial 'none'; bluetooth 'none'; hid 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; screen-wake-lock 'none'; speaker-selection 'none'; web-share 'none'");
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.setAttribute("loading", "eager");
-  frame.srcdoc = sandboxDocument(css, collectThemeVariables(root, documentRef), unsandboxed);
+  frame.srcdoc = sandboxDocument(css, collectThemeVariables(root, documentRef));
   frame.dataset.sandboxState = "created";
 
   const channel = new MessageChannel();
@@ -832,6 +1011,9 @@ export async function mountSandboxedApplication({
     } catch { return false; }
   };
 
+  let audioRateWindow = Date.now();
+  let audioFrameCount = 0;
+  let audioFramesInFlight = 0;
   return await new Promise((resolve, reject) => {
     const finishError = error => {
       if (settled) return;
@@ -840,6 +1022,31 @@ export async function mountSandboxedApplication({
       reject(error);
     };
     handleControlMessage = message => {
+      if (message?.type === "AUDIO_FRAME") {
+        const samples = message.samples;
+        const category = message.category ?? "media";
+        const now = Date.now();
+        if (now - audioRateWindow >= 1000 || now < audioRateWindow) {
+          audioRateWindow = now;
+          audioFrameCount = 0;
+        }
+        if (!(samples instanceof Float32Array) || samples.length < 1 || samples.length > 4096 ||
+            message.sampleRate !== 48000 || !["media", "notification", "alarm"].includes(category) ||
+            ++audioFrameCount > 60 || audioFramesInFlight >= 4 ||
+            samples.some(value => !Number.isFinite(value) || Math.abs(value) > 1)) {
+          try { channel.port1.postMessage({ type: "AUDIO_FRAME_REJECTED", code: "EACCES" }); } catch {}
+          return;
+        }
+        audioFramesInFlight += 1;
+        const audioFrame = { samples: new Float32Array(samples), sampleRate: 48000, category };
+        Promise.resolve(boundApi.router.process(session, "audio.out.speaker", audioFrame))
+          .catch(error => {
+            try { channel.port1.postMessage({ type: "AUDIO_FRAME_REJECTED", code: String(error?.code || "EACCES") }); } catch {}
+            if (error?.code !== "EACCES" && error?.code !== "ENOTCONN") onError(error);
+          })
+          .finally(() => { audioFramesInFlight = Math.max(0, audioFramesInFlight - 1); });
+        return;
+      }
       if (message?.type === "EXECUTION_SAMPLE") {
         const durationMs = Number(message.durationMs);
         if (typeof accountExecution === "function" &&

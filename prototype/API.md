@@ -42,7 +42,7 @@ The installed .bap runtime exposes the following host-controlled API inside the 
 | surface.dispose() | Remove the embedded surface, terminate its child process and release observers/parent ownership. | await surface.dispose() |
 
 An activity may be declared in `manifest.activities` with `id`, `entry`, `exported`, `screen`, activity-level `defaultRoles`, `embeddable`, `embeddableTo`, `actions`, `mimeTypes`, `launchMode` and `inputSchema`. A package may declare up to 64 activities and may have many `screen: true` activities. The implicit main activity uses `manifest.entry` when no explicit `main` descriptor exists. `inputSchema` supports bounded primitive object properties only; additional properties are rejected. Cross-app launch requires `exported: true`.
-The trusted desktop launcher dispatches an ordinary installed-app icon click through `ActivityManager.startActivity({appId, activityId: "main"})`; it does not call Window Manager directly. The desktop provider's live Kernel process session is captured by the Host API at mount time, never accepted from application input. When `manifest.activities` omits `main`, the validator synthesizes it from `manifest.entry` with `launchMode: "singleTask"`; a repeated launcher click therefore focuses the existing main Activity window. Activity Manager still validates caller/target liveness, cross-app `exported` policy and typed intent data. Trusted base-image system UI uses its separately supervised system-UI lifecycle.
+An ordinary package appears in the desktop launcher only when `manifest.desktop !== false` and it declares `activities[]` with `id: "main"` and `screen: true`. The optional `manifest.desktop` boolean defaults to `true`; setting it to `false` hides only the desktop shortcut and does not disable the package, its background Activities, Package Manager visibility or other launch mechanisms. The `screen` property describes that Activity and remains an independent requirement: `desktop: true` cannot turn a process-only main Activity into a screen. Icon asset metadata is also independent; a missing icon image uses the desktop's fallback artwork. The trusted desktop launcher dispatches an ordinary installed-app icon click through `ActivityManager.startActivity({appId, activityId: "main"})`; it does not call Window Manager directly. The desktop provider's live Kernel process session is captured by the Host API at mount time, never accepted from application input. Activity Manager validates caller/target liveness, cross-app `exported` policy and typed intent data. Trusted base-image system UI uses its separately supervised system-UI lifecycle.
 
 Applications declare the array of roles they can provide in `manifest.defaultRoles`. Each role must be assigned to exactly one screen activity through that activity's `defaultRoles` array. For example, an app can set `manifest.defaultRoles: ["desktop"]` and declare a `home` activity with `screen: true, defaultRoles: ["desktop"]`, plus any number of other screen activities for its panels and subviews. The host mounts only the designated `home` activity as the desktop; it does not treat every screen activity as a separate desktop candidate.
 
@@ -68,15 +68,19 @@ repeat-container with multiplicity:"each" expands an inner graph per input item 
 
 | API | Contract | Example |
 |---|---|---|
-| core.installer.install(file, userConfirmed, options?) | Доверенный System Installer устанавливает подписанный .bap после отдельного подтверждения; options = {mode, target, privilegeConfirmed}. | await core.installer.install(file, true, {mode:"quarantine", target:"apps"}) |
-| core.installer.list() | Список установленных пользовательских .bap; base-image службы в этот список не входят. | core.installer.list() |
-| core.installer.listPackages() | Полный инвентарь Package Manager: .bap из /apps и /priv-app плюс неизменяемые base-image priv-app. Не фильтрует по наличию ярлыка. | core.installer.listPackages() |
-| core.installer.move(appId, target, confirmed) | Перемещение пакета между apps и priv-app. Для перехода в priv-app требуется confirmed=true; при перемещении старые сессии приложения инвалидируются. Флаг desktop остаётся неизменным. | await core.installer.move("example.app", "priv-app", true) |
+| core.installer.install(file, userConfirmed, options?) | Доверенный System Installer устанавливает подписанный .bap после подтверждения; options = {mode, distribution, ownerUid, privilegeLevel, privilegeConfirmed}. Старый `target:"priv-app"` поддерживается как alias для подтверждённого Privileged-профиля. | await core.installer.install(file, true, {mode:"isolation", privilegeLevel:"privileged", privilegeConfirmed:true}) |
+| core.installer.list() | Список запускаемых пользовательских .bap с учётом активного UID; base-image службы в этот список не входят. | core.installer.list() |
+| core.installer.listPackages() | Полный инвентарь Package Manager для активного пользователя и общей System distribution. Не фильтрует по наличию ярлыка. | core.installer.listPackages() |
+| core.installer.move(appId, targetDistribution, confirmed) | Перемещение пакета между User и System distribution. При перемещении старые сессии и grants отзываются; целевая identity и владелец проверяются Kernel. | await core.installer.move("example.app", "system", true) |
 | core.installer.uninstall(appId) | Удаление пакета, его scope-данных и грантов с инвалидированием активных сессий. | await core.installer.uninstall("example.app") |
+| `system.app-manager` action `security-profile` | Доверенный Installer может изменить `installMode` и `privilegeLevel` уже установленного пакета активного пользователя без удаления пакета/данных. Повышение привилегий требует `privilegeConfirmed:true`; Kernel атомарно обновляет sealed profile/grants и инвалидирует старые сессии. | `router.process(session, "system.app-manager", {action:"security-profile", appId:"example.app", distribution:"user", installMode:"isolation", privilegeLevel:"privileged", privilegeConfirmed:true})` |
+| `system.app-manager` action `update` | Может обновить код и manifest, а при явном `installMode`/`privilegeLevel` также применить новый профиль после публикации BAP. Без этих полей действующий профиль сохраняется. | `router.process(session, "system.app-manager", {action:"update", file, confirmed:true, distribution:"user", installMode:"isolation", privilegeLevel:"privileged", privilegeConfirmed:true})` |
 
-Поле manifest.desktop — необязательный boolean, по умолчанию true. false скрывает только ярлык рабочего стола и не скрывает приложение из Package Manager или из программного запуска. Оно независимо от поля icon и namespace, в том числе сохраняется при переносе между /apps и /priv-app.
+Поле `manifest.desktop` — необязательный boolean, по умолчанию true. `false` скрывает только ярлык рабочего стола. Для ярлыка также нужна экранная `main` Activity (`activities[].screen: true`); это независимые проверки. Флаг не отключает фоновые Activity, программный запуск или видимость пакета в Package Manager. Наличие файла `icon` не определяет доступность ярлыка: без него используется fallback-иконка.
 
-Перенос в /priv-app меняет namespace пакета и создаёт новую сессию с isPrivApp=true. Сам перенос **не выдаёт root или системные capabilities и не меняет install mode**. Только подписанные доверенные base-image манифесты могут задавать bootstrapCapabilities: для service/Permissions Manager и фиксированный безопасный набор для критического UI (Router read, Toolbox registration до 10 нод, UI design, localization). Graph edit, bulk Toolbox registration, root console и unsandboxed execution не выдаются через UI bootstrap.
+В текущей модели package distribution (`user`/`system`) и privilege level (`normal`/`privileged`/`root`) независимы. Исторический `target:"priv-app"` принимается только как compatibility alias: он просит Privileged level, требует `privilegeConfirmed:true`, не переносит приложение в System distribution и сам по себе не выдаёт ни одной capability. В Root/System mode alias выбирает Root level; System mode дополнительно требует System distribution и тот же отдельный confirmation. `target:"apps"` без явного privilege level означает Normal. Новые клиенты должны передавать `distribution` и `privilegeLevel` явно.
+
+Privileged level позволяет запрашивать только catalogued `privAppOnly` capabilities из подписанного manifest через обычный Permissions UI. Само расположение пакета, подпись, privilege level или manifest не заменяют grant. Root/system console и системные изменения сохраняют дополнительные ограничения installMode и точной runtime session. Только подписанные доверенные base-image манифесты могут задавать bootstrapCapabilities: для service/Permissions Manager и фиксированный безопасный набор для критического UI. Graph edit, bulk Toolbox registration, root console и unsandboxed execution не выдаются обычному UI bootstrap.
 
 ### .bap installation profiles
 
@@ -92,6 +96,10 @@ Target `session` is volatile to the current runtime and cannot be moved into per
 System Installer is a trusted base-image UI. It alone receives system.app-manager through an identity-bound critical bootstrap grant before its first render; it does not wait for a user permission prompt to construct its package picker and installed-package inventory.
 
 The system.app-manager list action returns a metadata-only package inventory (id, name, version, lifecycle state, namespace/install target, install mode when present, desktop visibility, base-image flag, package file/byte counts and requested capabilities). Kernel-private quarantineProfile snapshots, copied Router descriptors, locale catalogs and provider internals are intentionally excluded from this RTOS response. Full records remain inside the trusted Kernel registry; the route response must fit the fixed 32 KiB IPC budget.
+
+Sandboxed applications use `core.apps.list({offset, limit, includeSynthetic, syntheticApps})` to request installed-app pages. The RPC broker injects the authenticated app session; the facade dispatches only to `system.app-inventory`, a delegated read-only route. Each caller must hold `system.app-inventory.read`; the response is a bounded page of `{id,name,version,state,namespace,installTarget,desktop,baseImage,synthetic}` records. It exposes no package-management actions and does not require the consumer to hold `system.app-manager`. Optional test records are limited to 64 unused `mock.*` IDs and carry `synthetic:true`; they never become installed packages or VFS mounts.
+
+`files.system.read` is priv-app-only and authorizes `core.fs` reads on normalized absolute system paths. `files.system.write` authorizes file writes, directory creation/removal, unlink and rename only when the exact caller session is in confirmed Root mode (`installMode=root`, `sandboxMode=root`) and holds both `system-api.root.console` and `files.system.write`; Root installation auto-grants the latter only when declared in the signed manifest. Elevated and System profiles cannot use this permission. Root can mutate ordinary system mounts such as `/boot`, `/sys`, `/modules`, `/priv-app`, `/state`, `/patches`, `/apps`, `/tmp` and `/cache`. The Kernel still excludes `/security`, `/users` as a global mount, VDOM internals, process-scoped temporary/cache mounts and package staging. User-home and other-app data continue to require their original exact UID/path grants even in Root mode.
 
 Router endpoint system.permissions предназначен для встроенного приложения Permissions. Действия snapshot и set доступны только сессии com.system.permissions / system:
 - snapshot возвращает список установленных приложений, grants текущего пользователя и журнал активности;
@@ -379,12 +387,12 @@ process.ui.onEvent(event => {
 
 ### Starting a process with parameters
 
-The application Core facade exposes `process.spawn(descriptor)`. The descriptor requires `name` and a same-origin `entryUrl`; `args` and `resourceLimits` are optional.
+The application Core facade exposes process.spawn(descriptor) and process.startIndependent(descriptor). The descriptor requires name and an app-relative entryPath such as code/workers/indexer.js; args and resourceLimits are optional. The Kernel resolves the entry exclusively from that application's installed BAP, rewrites every relative static/literal dynamic import to a package-owned Blob module, and rejects arbitrary URLs, bare/external imports and computed dynamic imports. The Worker receives the same native-capability lockdown as the UI iframe before any application code is imported.
 
 ```js
 const child = await core.process.spawn({
   name: "image-indexer",
-  entryUrl: "/apps/com.example.viewer/workers/indexer.js",
+  entryPath: "code/workers/indexer.js",
   args: {
     jobId: "job-42",
     mode: "incremental",
@@ -455,12 +463,14 @@ For work that must outlive the calling Activity/window, use the separate `core.p
 ```js
 const worker = await core.process.startIndependent({
   name: "background-indexer",
-  entryUrl: new URL("./background.js", import.meta.url).href,
+  entryUrl: workerEntryUrl, // same-origin or Kernel-compatible Blob URL
   args: { mode: "incremental" }
 });
 // Later, any live process of this same app/user can stop it:
 await core.process.signal(worker.processId, "SIGTERM");
 ```
+
+`entryUrl` must be a URL accepted by the Kernel Worker runtime (same-origin HTTP(S) or a compatible Blob URL); the process API does not treat an app-relative package path as a URL.
 
 `processStart` applies the same argument cloning and process identity checks as `createSession`: a child must inherit app ID, UID and isolation mode from its parent; a non-Kernel caller cannot create a `kernel` PID. The Kernel PID is created only by Kernel bootstrap. The supervisor uses the returned session to bind the child runtime and its `process.args`.
 
@@ -577,3 +587,33 @@ const unsubscribe = core.design.onEvent(event => {
 The sandbox API exposes `openPopup(tree, options?)`, `openDialog(dialogTree, options?)`, `updatePopup(handleOrId, tree)`, `closePopup(handleOrId)`, and `onEvent(listener)`. Open methods return an opaque `{ id, update(tree), close() }` handle. `options.parentId` may name another popup handle owned by the same app to create an embedded/nested popup; the host resolves that ID to a real system handle, rejects stale/foreign handles, and recursively closes descendants. Placement/size/parent targets cannot be supplied as DOM selectors. Each application is limited to 32 live popup handles.
 
 The event sideband forwards only bounded scalar fields (`action`, `appId`, `fieldKey`, `value`, `popupId`, `reason`) plus `trusted`. It does not forward the original DOM event, a DOM reference, or arbitrary event properties across the sandbox MessagePort. A `trusted` UI event is evidence of a real browser interaction, not an authorization grant: the app/service must still validate permissions and operation scope independently. Popup handles are owned by the app session and are cleaned up when the owning window closes.
+
+
+## Ordinary BAP background Activity
+
+An ordinary installed BAP may opt in one hidden, non-exported screen Activity with the manifest declaration screen: true, exported: false, background: true. The desktop supervisor mounts only explicitly opted-in activities after installation and during startup recovery, in a hidden host under the app's normal sandbox and grant set. Update, move and uninstall dispose the Activity and its descendants. This is not a system-service role and does not create a desktop icon.
+
+
+### System Design EditorField (system and sandboxed applications)
+
+`EditorField` is a reusable system Design component. A trusted system application with the `ui.design` grant can create and attach host-owned fields through `core.design.createEditorField(options, session)`, `core.design.attachEditorField(field, options, session)` and `core.design.releaseEditorField(field, session)`. The returned trusted handle contains the host DOM slots and camera; it is scoped to the exact Kernel process session and must not be passed across an application RPC boundary.
+
+An ordinary signed BAP requesting `ui.design` uses the serializable semantic form instead:
+
+```js
+const field = core.design.editorField(
+  { label: "Dataflow", minZoom: 0.1, maxZoom: 4, gridSize: 18 },
+  [ /* semantic EditorField children */ ]
+);
+const handle = await core.design.openEditorField(
+  { label: "Dataflow", minZoom: 0.1, maxZoom: 4 },
+  [ /* semantic EditorField children */ ],
+  { placement: "center" }
+);
+// Update the same host-owned surface; no DOM or camera object crosses RPC.
+await handle.update(core.design.editorField({ label: "Dataflow" }, []));
+await handle.close();
+```
+
+`editorField(props, children)` returns a serializable semantic `EditorField` tree. `openEditorField(props, children, options?)` mounts it in a non-modal, system-owned Design popup and returns the same opaque `{ id, update(tree), close() }` handle as the popup API. The host Design renderer owns the camera, viewport, nested-field isolation, scroll gestures and cleanup; an ordinary app receives no DOM element, camera instance, or arbitrary host mount target. Use this API when a sandboxed application needs a standalone graph workspace; trusted system apps that need direct graph/SVG slots use the session-bound host handle.
+The viewport grid remains aligned to graph coordinates and increases its world-space interval by powers of two while zooming out, keeping visible dots separated instead of collapsing into sub-pixel noise. Graph clients that render SVG connections should update their paths in the same animation frame as the host camera transform.

@@ -10,7 +10,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 const bytesOf = value => value instanceof Uint8Array ? value :
   value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value || 0);
-const joinPath = (base, name) => base ? base + "/" + name : name;
+const joinPath = (base, name) => base === "/" ? "/" + name : base ? base + "/" + name : name;
 const formatSize = value => {
   const size = Number(value) || 0;
   if (size < 1024) return size + " B";
@@ -23,6 +23,8 @@ export async function mount(root, { core }) {
   let currentLocation = "home";
   let currentPath = "home";
   let currentTargetAppId = "";
+  let appInventory = [];
+  let inventoryLoaded = false;
   let entries = [];
   let selectedPath = "";
   let selectedItem = null;
@@ -76,11 +78,15 @@ export async function mount(root, { core }) {
           <div class="files-side-label" data-ui="locationsLabel"></div>
           <button class="files-location is-active" data-location="home"><span class="files-location-icon">⌂</span><span data-ui="homeLocation"></span></button>
           <button class="files-location" data-location="own"><span class="files-location-icon">▣</span><span data-ui="ownLocation"></span></button>
+          <button class="files-location" data-location="system"><span class="files-location-icon">/</span><span data-ui="systemLocation"></span></button>
           <div class="files-side-divider"></div>
           <div class="files-side-label" data-ui="otherLocation"></div>
           <form class="files-target-form" data-action="target-form">
-            <input data-ui="targetInput" type="text" maxlength="64" autocomplete="off" spellcheck="false">
-            <button type="submit" data-ui="targetOpen"></button>
+            <select data-ui="targetSelect" aria-label="Installed applications"><option value=""></option></select>
+            <div class="files-target-actions">
+              <button type="button" data-action="load-apps" data-ui="appsReload"></button>
+              <button type="submit" data-ui="targetOpen"></button>
+            </div>
           </form>
           <div class="files-sidebar-note" data-ui="isolationNote"></div>
         </aside>
@@ -137,8 +143,9 @@ export async function mount(root, { core }) {
     isolationNote:'[data-ui="isolationNote"]', columnName:'[data-ui="columnName"]',
     columnType:'[data-ui="columnType"]', columnSize:'[data-ui="columnSize"]',
     homeLocation:'[data-ui="homeLocation"]',
-    ownLocation:'[data-ui="ownLocation"]', otherLocation:'[data-ui="otherLocation"]',
-    targetInput:'[data-ui="targetInput"]', targetOpen:'[data-ui="targetOpen"]',
+    ownLocation:'[data-ui="ownLocation"]', systemLocation:'[data-ui="systemLocation"]',
+    otherLocation:'[data-ui="otherLocation"]', targetSelect:'[data-ui="targetSelect"]',
+    appsReload:'[data-ui="appsReload"]', targetOpen:'[data-ui="targetOpen"]',
     newFolder:'[data-ui="newFolder"]', newFile:'[data-ui="newFile"]', upload:'[data-ui="upload"]',
     search:'[data-ui="search"]', sort:'[data-ui="sort"]', breadcrumbs:'[data-ui="breadcrumbs"]',
     entries:'[data-ui="entries"]', empty:'[data-ui="empty"]', preview:'[data-ui="preview"]',
@@ -158,9 +165,18 @@ export async function mount(root, { core }) {
     ui.columnSize.textContent = t("columns.size");
     ui.homeLocation.textContent = t("location.home");
     ui.ownLocation.textContent = t("location.own");
+    ui.systemLocation.textContent = t("location.system");
     ui.otherLocation.textContent = t("location.other");
-    ui.targetInput.placeholder = t("other.placeholder");
+    ui.appsReload.textContent = t("other.reload");
     ui.targetOpen.textContent = t("other.open");
+    if (!ui.targetSelect.options.length) {
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = t("other.chooseApp");
+      ui.targetSelect.append(placeholder);
+    } else {
+      ui.targetSelect.options[0].textContent = t("other.chooseApp");
+    }
     ui.newFolder.textContent = t("toolbar.newFolder");
     ui.newFile.textContent = t("toolbar.newFile");
     ui.upload.textContent = t("toolbar.upload");
@@ -183,6 +199,7 @@ export async function mount(root, { core }) {
   function locationRoot(location, targetAppId = currentTargetAppId) {
     if (location === "home") return "home";
     if (location === "own") return "";
+    if (location === "system") return "/";
     if (location === "other" && targetAppId) return "app/" + targetAppId;
     throw Object.assign(new Error(t("error.invalidName")), { code:"EINVAL" });
   }
@@ -304,15 +321,52 @@ export async function mount(root, { core }) {
     }
   }
 
+  let systemWriteGranted = false;
+
+  function systemRootWritable() {
+    return systemWriteGranted;
+  }
+
+  async function refreshSystemWritePermission() {
+    try {
+      systemWriteGranted = await core.policy?.check?.("files.system.write", {}) === true;
+    } catch {
+      systemWriteGranted = false;
+    }
+    if (!disposed) {
+      updateActions();
+      setBusy(busy);
+    }
+  }
+
   function permissionFor(path, mode) {
+    if (path === "/" || path.startsWith("/")) {
+      if (mode === "write" && !systemRootWritable()) {
+        throw Object.assign(new Error(t("error.systemRootRequired")), { code:"EACCES" });
+      }
+      return { capability:mode === "write" ? "files.system.write" : "files.system.read", scope:{} };
+    }
     if (path === "home" || path.startsWith("home/")) {
       return { capability:"files.home." + mode, scope:{ path:"home", mode } };
     }
     if (path === "" || !path.startsWith("app/")) return null;
-    const targetAppId = path.split("/")[1] || "";
-    if (!APP_ID_PATTERN.test(targetAppId)) throw Object.assign(new Error(t("error.invalidName")), { code:"EINVAL" });
-    if (targetAppId === FILE_MANAGER_APP_ID) return null;
-    return { capability:"files.app." + mode, scope:{ targetAppId, mode } };
+    const parts = path.split("/");
+    let targetDistribution = "user";
+    let targetOwnerUid = core.session?.userUid || core.session?.uid || "local";
+    let targetAppId = parts[1] || "";
+    if (["system", "user"].includes(parts[1])) {
+      targetDistribution = parts[1];
+      targetOwnerUid = parts[2] || "";
+      targetAppId = parts[3] || "";
+    }
+    if (!APP_ID_PATTERN.test(targetAppId) || !APP_ID_PATTERN.test(targetOwnerUid) ||
+        (targetDistribution === "system" && targetOwnerUid !== "system") ||
+        (targetDistribution === "user" && targetOwnerUid === "system")) {
+      throw Object.assign(new Error(t("error.invalidName")), { code:"EINVAL" });
+    }
+    if (targetAppId === FILE_MANAGER_APP_ID && targetDistribution === "system" && targetOwnerUid === "system") return null;
+    return { capability:"files.app." + mode,
+      scope:{ targetAppId, targetDistribution, targetOwnerUid, mode } };
   }
 
   async function authorize(path, mode) {
@@ -345,7 +399,9 @@ export async function mount(root, { core }) {
     root.classList.toggle("is-busy",busy);
     for (const button of root.querySelectorAll("button[data-action]")) {
       if (!sessionInvalidated && (button.dataset.action === "view-list" || button.dataset.action === "view-grid")) continue;
-      button.disabled = busy || sessionInvalidated || button.dataset.keepDisabled === "true" || button.dataset.requiresSelection === "true" && !selectedItem;
+      const readOnlyAction = currentLocation === "system" && !systemRootWritable() &&
+        ["new-folder", "new-file", "upload", "rename", "copy", "cut", "paste", "delete"].includes(button.dataset.action);
+      button.disabled = busy || sessionInvalidated || readOnlyAction || button.dataset.keepDisabled === "true" || button.dataset.requiresSelection === "true" && !selectedItem;
     }
     if (!busy) flushQueuedNavigation();
   }
@@ -392,28 +448,31 @@ export async function mount(root, { core }) {
   function updateActions() {
     const has = Boolean(selectedItem);
     const locked = busy || sessionInvalidated;
+    const readOnly = currentLocation === "system" && !systemRootWritable();
     for (const action of ["download","rename","copy","cut","delete"]) {
       const button = q('[data-action="'+action+'"]');
-      button.disabled = locked || !has || (action === "download" && selectedItem.type === "directory");
+      button.disabled = locked || (readOnly && action !== "download") || !has || (action === "download" && selectedItem.type === "directory");
     }
-    q('[data-action="paste"]').disabled = locked || !clipboard;
-    q('[data-action="new-folder"]').disabled = locked;
-    q('[data-action="new-file"]').disabled = locked;
-    q('[data-action="upload"]').disabled = locked;
+    q('[data-action="paste"]').disabled = locked || readOnly || !clipboard;
+    q('[data-action="new-folder"]').disabled = locked || readOnly;
+    q('[data-action="new-file"]').disabled = locked || readOnly;
+    q('[data-action="upload"]').disabled = locked || readOnly;
   }
 
   function drawBreadcrumbs() {
     ui.breadcrumbs.replaceChildren();
     const parts = currentPath ? currentPath.split("/").filter(Boolean) : [];
     const rootLabel = currentLocation === "home" ? t("location.home") :
-      currentLocation === "own" ? t("location.own") : t("location.other") + " · " + currentTargetAppId;
+      currentLocation === "own" ? t("location.own") :
+      currentLocation === "system" ? t("location.system") : t("location.other") + " · " + currentTargetAppId;
     const rootButton = document.createElement("button");
     rootButton.type="button"; rootButton.textContent=rootLabel;
     rootButton.addEventListener("click",()=>navigate(locationRoot(currentLocation),false));
     ui.breadcrumbs.append(rootButton);
-    let accumulated = currentLocation === "home" ? "home" : currentLocation === "own" ? "" : "app/" + currentTargetAppId;
+    let accumulated = currentLocation === "home" ? "home" : currentLocation === "own" ? "" :
+      currentLocation === "system" ? "/" : "app/" + currentTargetAppId;
     const pathParts = currentLocation === "home" ? parts.slice(1) :
-      currentLocation === "own" ? parts : parts.slice(2);
+      currentLocation === "own" ? parts : currentLocation === "system" ? parts : parts.slice(2);
     for (const part of pathParts) {
       accumulated = joinPath(accumulated,part);
       const separator = document.createElement("span"); separator.className="files-crumb-separator"; separator.textContent="/";
@@ -464,7 +523,8 @@ export async function mount(root, { core }) {
     if (!items.length) ui.empty.textContent = lastError || t("status.empty");
     ui.statusCount.textContent = t("status.showing") + ": " + items.length + (filterValue ? " / " + entries.length : "");
     ui.statusLocation.textContent = currentLocation === "home" ? t("location.homeShort") :
-      currentLocation === "own" ? t("location.ownShort") : t("location.otherShort") + " / " + currentTargetAppId;
+      currentLocation === "own" ? t("location.ownShort") :
+      currentLocation === "system" ? t("location.systemShort") : t("location.otherShort") + " / " + currentTargetAppId;
     drawBreadcrumbs();
     updateActions();
   }
@@ -546,12 +606,17 @@ export async function mount(root, { core }) {
       queuedNavigation = { path, changeLocation };
       return;
     }
+    if (typeof path === "string" && path.startsWith("/")) {
+      await refreshSystemWritePermission();
+      assertUsable();
+    }
     if (!await confirmEmbeddedEditorClose()) return;
     assertUsable();
     if (changeLocation) {
       if (path === "home") currentLocation="home";
       else if (path === "") currentLocation="own";
-      else if (path.startsWith("app/")) { currentLocation="other"; currentTargetAppId=path.split("/")[1]||""; }
+      else if (path === "/") currentLocation="system";
+      else if (path.startsWith("app/")) { currentLocation="other"; currentTargetAppId=path.split("/").slice(1,4).join("/"); }
     }
     currentPath=path;
     syncLocationButtons();
@@ -740,7 +805,7 @@ export async function mount(root, { core }) {
         activeEditorActivity = await core.activities.embedActivity({
           appId: FILE_MANAGER_APP_ID,
           activityId: "editor",
-          data: { path:item.path, name:item.name, size:stat.size }
+          data: { path:item.path, name:item.name, size:stat.size, ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}) }
         }, editorHost);
         if (editorHost.isConnected) editorHost.dataset.editorActivity="mounted";
       }
@@ -930,14 +995,86 @@ export async function mount(root, { core }) {
     if(action==="view-list"||action==="view-grid"){
       viewMode=action==="view-grid"?"grid":"list"; drawEntries(); return;
     }
+    if(action==="load-apps") { void loadAppInventory().catch(showError); return; }
     if(action) void runAction(action);
   });
 
+  async function loadAppInventory() {
+    assertUsable();
+    const permission = await core.policy.ensure("system.app-inventory.read", {}, {
+      timeoutMs: 300000, pollMs: 250
+    });
+    assertUsable();
+    if (permission?.status !== "granted") {
+      throw Object.assign(new Error(t("error.inventoryPermission")), { code: permission?.status || "EACCES" });
+    }
+    const items = [];
+    let offset = 0;
+    let total = null;
+    do {
+      const page = await core.apps.list({ offset, limit: 48 });
+      if (!page || !Array.isArray(page.items) || page.offset !== offset ||
+          !Number.isSafeInteger(page.nextOffset) || page.nextOffset < offset ||
+          page.nextOffset > page.total || page.nextOffset === offset && page.total > offset) {
+        throw Object.assign(new Error(t("error.inventoryInvalid")), { code:"EIO" });
+      }
+      if (!Number.isSafeInteger(page.total) || page.total < 0 || (total !== null && page.total !== total)) {
+        throw Object.assign(new Error(t("error.inventoryInvalid")), { code:"EIO" });
+      }
+      total = page.total;
+      items.push(...page.items);
+      offset = page.nextOffset;
+      if (offset > total || items.length > 4096 || (offset < total && page.items.length < 1)) {
+        throw Object.assign(new Error(t("error.inventoryInvalid")), { code:"EIO" });
+      }
+    } while (offset < total);
+    appInventory = items.filter(item => {
+      if (!item || !APP_ID_PATTERN.test(item.id) || typeof item.name !== "string" ||
+          typeof item.synthetic !== "boolean") return false;
+      if (item.synthetic) {
+        return /^mock\.[a-z0-9][a-z0-9._-]{0,55}$/i.test(item.id) &&
+          item.distribution === "synthetic" && item.ownerUid === null;
+      }
+      return ["system", "user"].includes(item.distribution) && APP_ID_PATTERN.test(item.ownerUid || "");
+    });
+    ui.targetSelect.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = t("other.chooseApp");
+    ui.targetSelect.append(placeholder);
+    for (const item of appInventory) {
+      const option = document.createElement("option");
+      option.value = item.synthetic
+        ? "synthetic/mock/" + item.id
+        : item.distribution + "/" + item.ownerUid + "/" + item.id;
+      option.textContent = item.name + " · " + item.id + " · " +
+        (item.synthetic ? t("other.syntheticTag") :
+          item.distribution === "system" ? t("location.systemShort") : item.ownerUid);
+      option.dataset.synthetic = item.synthetic ? "true" : "false";
+      option.disabled = item.synthetic;
+      ui.targetSelect.append(option);
+    }
+    inventoryLoaded = true;
+    notify(t("other.loaded") + ": " + appInventory.length);
+  }
+
   q('[data-action="target-form"]').addEventListener("submit",event=>{
     event.preventDefault();
-    const appId=ui.targetInput.value.trim();
-    if(!APP_ID_PATTERN.test(appId)){showError(Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"}));return;}
-    void navigate("app/"+appId,true);
+    const option = ui.targetSelect.selectedOptions?.[0] || ui.targetSelect.options[ui.targetSelect.selectedIndex];
+    if (option?.dataset?.synthetic === "true") {
+      notify(t("other.syntheticOnly"), true);
+      return;
+    }
+    const packageRef = String(ui.targetSelect.value || "").trim();
+    const refParts = packageRef.split("/");
+    if (refParts.length !== 3 || !["system", "user"].includes(refParts[0]) ||
+        !APP_ID_PATTERN.test(refParts[1]) || !APP_ID_PATTERN.test(refParts[2]) ||
+        (refParts[0] === "system" && refParts[1] !== "system") ||
+        (refParts[0] === "user" && refParts[1] === "system")) {
+      showError(Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"}));
+      return;
+    }
+    void navigate("app/"+packageRef,true);
   });
   ui.search.addEventListener("input",()=>{filterValue=ui.search.value;drawEntries();});
   ui.sort.addEventListener("change",()=>{sortMode=ui.sort.value;drawEntries();});
@@ -991,8 +1128,10 @@ export async function mount(root, { core }) {
     if(event.key==="Backspace"){
       const parts=currentPath.split("/").filter(Boolean);
       if((currentLocation==="home"&&parts.length>1) || (currentLocation==="own"&&parts.length>0) ||
-          (currentLocation==="other"&&parts.length>2)){
-        event.preventDefault();void navigate(parts.slice(0,-1).join("/"),false);
+          (currentLocation==="other"&&parts.length>2) || (currentLocation==="system"&&parts.length>0)){
+        event.preventDefault();
+        const parent = parts.slice(0,-1).join("/");
+        void navigate(currentLocation === "system" ? (parent ? "/" + parent : "/") : parent,false);
       }
     }
   });

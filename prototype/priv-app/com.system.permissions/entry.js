@@ -53,8 +53,22 @@ export async function mountPermissions(root, { core, session }) {
   const securityModeLabel = mode => t("mode." + mode);
 
   function appGrants(app) {
-    const uid = app.uid || "local";
-    return snapshot.grants.filter(grant => grant.appId === app.id && grant.uid === uid);
+    const uid = app.ownerUid || "local";
+    return snapshot.grants.filter(grant => grant.appId === app.id && grant.uid === uid &&
+      (grant.distribution === null || grant.distribution === app.distribution));
+  }
+
+  function appLocationLabel(app) {
+    return app.distribution === "system"
+      ? t("systemDistribution")
+      : t("userDistribution", { uid: app.ownerUid || "local" });
+  }
+
+  function securityModeUnavailable(app, mode) {
+    if (mode === "elevated") return app.privilegeLevel === "normal";
+    if (mode === "root") return app.privilegeLevel !== "root";
+    if (mode === "system") return app.privilegeLevel !== "root" || app.distribution !== "system";
+    return false;
   }
 
   function permissionActivity(appId, capability) {
@@ -90,7 +104,7 @@ export async function mountPermissions(root, { core, session }) {
         children.push(Card(
           app.name,
           app.id + " · " + t("version") + " " + app.version,
-          (app.namespace === "priv-app" ? "/priv-app/" : "/apps/") + app.id,
+          appLocationLabel(app) + " · " + app.id,
           [Button(t("manage"), "select-app", app.id, "filled")]
         ));
       }
@@ -103,7 +117,7 @@ export async function mountPermissions(root, { core, session }) {
     children.push(Card(
       app.name,
       app.id + " · " + t("version") + " " + app.version,
-      (app.namespace === "priv-app" ? "/priv-app/" : "/apps/") + app.id,
+      appLocationLabel(app) + " · " + app.id,
       [
         Button(t("allApps"), "all-apps", "", "text"),
         Button(t("refresh"), "refresh", "", "tonal")
@@ -125,14 +139,17 @@ export async function mountPermissions(root, { core, session }) {
         options: SECURITY_MODES.map(mode => ({
           value: mode,
           label: securityModeLabel(mode),
-          disabled: ["root", "system"].includes(mode) && app.namespace !== "priv-app"
+          disabled: securityModeUnavailable(app, mode)
         }))
       })]
     ));
     if (statusMessage) children.push(node("Text", { value: statusMessage, tone: "success", size: "small" }));
 
     const grants = appGrants(app);
-    for (const permission of APP_PERMISSION_CATALOG) {
+    const visiblePermissions = APP_PERMISSION_CATALOG.filter(permission =>
+      permission.privAppOnly !== true || ["privileged", "root"].includes(app.privilegeLevel)
+    );
+    for (const permission of visiblePermissions) {
       const requested = app.requested.includes(permission.id);
       const matching = grants.filter(grant => grant.capability === permission.id);
       const enabled = matching.length > 0;
@@ -144,7 +161,7 @@ export async function mountPermissions(root, { core, session }) {
         : "";
       const subtitle = [
         permission.id,
-        permission.privAppOnly ? t("privAppOnly") : "",
+        permission.privAppOnly ? t("privilegedPermission") : "",
         app.bootstrapCapabilities?.includes(permission.id) ? t("bootstrap") : "",
         requested ? t("requested") : t("notRequested"),
         enabled ? t("enabled") : t("disabled")
@@ -166,12 +183,11 @@ export async function mountPermissions(root, { core, session }) {
       rowChildren.push(Switch(
         enabled ? t("allowed") : t("blocked"),
         app.id,
-        app.uid || "local",
+        app.ownerUid || "local",
         permission.id,
         enabled,
         busy || !requested || !permission.managed ||
-          app.bootstrapCapabilities?.includes(permission.id) ||
-          (permission.privAppOnly === true && app.namespace !== "priv-app")
+          app.bootstrapCapabilities?.includes(permission.id)
       ));
       children.push(Card(label, subtitle, body, rowChildren));
     }
@@ -213,6 +229,8 @@ export async function mountPermissions(root, { core, session }) {
       const result = await core.kernel.router.process(session, "system.permissions", {
         action: "security-mode",
         appId: app.id,
+        ownerUid: app.ownerUid || "local",
+        distribution: app.distribution || "user",
         installMode,
         privilegeConfirmed
       });
@@ -241,7 +259,7 @@ export async function mountPermissions(root, { core, session }) {
     if (busy || appId !== selectedAppId || !SECURITY_MODES.includes(installMode)) return;
     const app = snapshot.apps.find(item => item.id === appId);
     if (!app || app.baseImage === true || app.systemPackage === true ||
-        (["root", "system"].includes(installMode) && app.namespace !== "priv-app")) return;
+        securityModeUnavailable(app, installMode)) return;
     if (installMode === (app.installMode || "quarantine")) return;
     statusMessage = "";
     if (["elevated", "root", "system"].includes(installMode)) {

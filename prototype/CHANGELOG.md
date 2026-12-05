@@ -1,3 +1,121 @@
+## Unreleased — System UI applications appear on the desktop
+
+### Fixed
+- The signed system BAP builder now marks `main` as a screen Activity for every package with a UI entry point by default. Settings, Permissions, Graph Editor, Resource Monitor, Root Console and Window Manager UI are no longer silently filtered out of the desktop inventory.
+- Shortcut visibility (`desktop`), screen eligibility (`activities[].screen`) and the `desktop` default-provider role are independent manifest fields. Only the two actual desktop providers claim `defaultRoles: ["desktop"]`.
+- Desktop providers remain excluded from ordinary shortcuts; service-only packages still receive no synthetic screen Activity. Ordinary package visibility continues to honor `desktop: false` independently from screen eligibility.
+- Package replacement now awaits Kernel process termination and safely absorbs an already-invalidated session, avoiding an unhandled Promise rejection during signed system-image reconciliation.
+- Advanced the signed system UI packages so the existing bootstrap reconciles their manifest metadata: Graph Editor 0.3.14, Installer 0.2.9, Permissions 0.2.6, Resource Monitor 0.2.3, Root Console 0.2.2, Settings 0.1.5, Window Manager UI 0.1.3, Volume 0.1.5 and both desktop providers 1.0.3.
+- Advanced the system-image bootstrap marker from v7 to v8 so installations already at v7 perform one signed-catalogue reconciliation and receive the explicit `desktop` flags and screen Activities; unchanged v8 boots remain offline.
+
+### Verification
+- Added system-package assertions for all UI-bearing desktop shortcuts and provider exclusion.
+- Signed package bootstrap and launcher regression tests verify the expanded desktop inventory.
+
+## Unreleased — Starter app version reconciliation on boot
+
+### Fixed
+- Starter completion markers no longer suppress updates to starter packages that are still installed. A marker continues to prevent reinstalling an app explicitly removed by its user, while an older installed package is reconciled to the current signed release.
+- Existing Baklava Files 1.0.6 installations are upgraded to 1.0.7 on the next boot; 1.0.7 declares its `main` Activity as a screen and therefore qualifies for the desktop shortcut.
+
+### Verification
+- Added a regression test with a completed starter marker and an installed Files 1.0.6 package whose `main` Activity is not a screen; provisioning upgrades it to 1.0.7 and the desktop inventory includes it.
+- Preserved the regression that explicit uninstall is not silently undone by starter provisioning.
+
+## Unreleased — System Installer applies privilege changes to installed packages
+
+### Fixed
+- Fixed System Installer updates that silently ignored the selected `privilegeLevel`; the candidate BAP may now update its installed Kernel profile after a successful code/manifest update.
+- Added a profile-only App Manager action so an already installed package can move from Normal to Privileged/Root without uninstalling it, republishing the same BAP or deleting package data. Elevation still requires the separate anchored confirmation dialog.
+- Installer preview now loads the installed package's current `installMode` and `privilegeLevel`. Package ownership checks use `session.userUid`, not the system Installer process UID, so the active user's packages correctly expose Update.
+- Fixed missing anchor forwarding for the privilege-change confirmation dialog. Kernel profile changes still invalidate existing app sessions; the app must be relaunched to receive the new profile.
+- Advanced the signed Application Installer system package to `0.2.8`; its main activity is explicitly marked as a screen so the Installer remains visible and launchable from the desktop.
+- Bumped the durable system-image bootstrap marker to v6. Existing v5 images perform one version-aware signed-catalogue reconciliation and receive Installer 0.2.8; subsequent unchanged boots remain offline.
+- Advanced Application Manager Service to `0.2.4` and system-image bootstrap marker to v7. This ensures existing v6 images refresh the signed service package containing the new `security-profile` action instead of keeping a stale 0.2.3 provider.
+
+### Verification
+- Added a UI regression that selects an already installed same-version Normal package, confirms promotion to Privileged and verifies `system.app-inventory.read` reaches the trusted permission prompt without reinstalling package data.
+- Added App Manager Router coverage for privileged capability eligibility after profile promotion.
+
+## Unreleased — Capability rejection diagnostics for PRIV APP installs
+
+### Fixed
+- BAP manifest validation now identifies the exact unknown, duplicate or system-only capability instead of returning one ambiguous permission error for all three cases.
+- Runtime permission requests distinguish Kernel system-only capabilities from unknown identifiers. `PRIV APP` remains eligible for declared `privAppOnly` permissions but cannot turn Kernel/system-only management APIs into app permissions.
+- Corrected the legacy PRIV APP install regression assertion to match the explicit privilege-warning acknowledgement error.
+
+### Verification
+- Added validator assertions for unknown, duplicate and system-only capability IDs.
+- Re-ran the legacy PRIV APP Router installation regression and targeted permission/install checks.
+
+## Unreleased — Kernel audio mixer route and Desktop Shell startup recovery
+
+### Fixed
+- Registered the previously missing `system.audio-mixer` Kernel Router path. Desktop startup was attaching a handler to that path before it existed in the Router registry, which raised `ENOENT: Unknown route path` and degraded `desktop-shell`.
+- Added the route to the Kernel bootstrap capability allowlist and VisualGraph system route catalogue. The trusted Kernel owns the provider; the handler independently restricts mixer operations to the `com.system.volume` activity.
+- Advanced VisualGraph schema to v16 so persisted v15 graphs migrate the missing endpoint and its execution edge instead of remaining disconnected.
+
+### Verification
+- Audio mixer, Router graph and UI pipeline regression tests: 44/44 passed.
+- Files browser smoke: passed, including Root system-file save.
+- `npm run check`: passed. Browser migration smoke remains blocked by an unrelated stale test fixture using an application UID that no longer owns its package.
+
+## Unreleased — Graph Editor wire selection and connection hit-testing
+
+### Fixed
+- EditorField camera no longer captures pointer events on .graph-edge-hit paths as background pan gestures. Graph Editor receives wire pointer events and can select/delete connections.
+- When the wire overlay visually covers an output port, Graph Editor resolves the source node from the discovered port element rather than the SVG event target. This preserves output-to-input drag connections even when a wire is the topmost hit target.
+- Advanced the signed Graph Editor system BAP to 0.3.12.
+
+### Verification
+- 35 EditorField and Graph Editor interaction tests pass.
+- Live Chromium verification: wire selection, Inspector deletion (60 → 59), Undo (59 → 60), and creating a connection through an overlapping SVG hit path (60 → 61); the test connection was undone afterward.
+
+## Unreleased — Graph Editor wire synchronization and zoom-adaptive grid
+
+### Fixed
+- Recompute root and nested SVG wire paths synchronously with the EditorField camera transform. Camera animation no longer queues wire measurement one additional frame behind the node scene, preventing visible edge drift during zoom and pan.
+- Adapt the fixed-viewport dot grid to zoom-out using power-of-two world intervals. The grid retains the same graph-space origin while maintaining a legible on-screen pitch instead of collapsing into dense sub-pixel texture.
+- Advanced the signed Graph Editor package to `0.3.11`; wire hit paths are excluded from EditorField background pointer capture so selection and deletion receive their pointer events.
+
+### Verification
+- EditorField camera and Graph Editor interaction-contract tests cover adaptive grid intervals, world-origin phase, and same-frame wire refresh.
+- Full project validation: JavaScript syntax check passed; the regression suite passed 572/572 tests. The `0.3.11` Graph Editor BAP signature and both catalogue entries were verified.
+
+## Unreleased — Privileged Files system browse and installed-app inventory
+
+### Added
+- Added priv-app-only `files.system.read` and Root-only `files.system.write`. A privileged Files session can browse `/`; only a confirmed Root-profile session can write, create, rename and delete files/directories across ordinary system mounts. Kernel denies those mutations in every other profile.
+- Kept `/users` enumeration, `/security`, VDOM internals, process-scoped temporary/cache mounts and package staging outside the system browse/mutation view. Existing exact home and cross-app grants remain independently enforced even for Root.
+- Added the delegated `system.app-inventory` read-only route with a separate `system.app-inventory.read` capability. It returns bounded metadata pages without granting any `system.app-manager` install/update/move/uninstall powers.
+- Added opt-in synthetic inventory records under reserved `mock.*` IDs. They are marked synthetic, cannot shadow installed apps and never map to real VFS paths. Files 1.0.5 adds the system-root location, app picker and Root-aware editor: Save is enabled for system paths only while the confirmed Root write grant is active.
+
+### Verification
+- Privileged VFS and delegated app-inventory regression tests cover Root mutation, non-Root write denial, protected mount boundaries, fake-ID collisions and manager-action isolation.
+
+## Unreleased — System Design EditorField API and shared camera ownership
+
+### Fixed
+- Moved EditorField creation, camera ownership, virtual-world geometry and resource cleanup behind the system `core.design` API: `createEditorField`, `attachEditorField` and `releaseEditorField` are session-bound and require `ui.design`.
+- Semantic `EditorField` nodes now auto-attach the same camera during system rendering; nested children are rendered into the system-owned node layer. The component includes the unbounded grid surface and can be embedded by other applications, including in Design popups.
+- Graph Editor root and nested CodeSpaces now consume system Design field handles. Its signed BAP no longer bundles or imports the internal camera module; shared EditorField styles are loaded by the system shell.
+- Camera handles are disposed when explicitly destroyed, their surface is released/re-rendered, their popup closes, their process session is released, or the Design pipeline is disposed.
+
+### Verification
+- Updated Design pipeline coverage for semantic auto-camera attachment, graph-layer child slots, virtual scroll extent, shared API defaults, grid scale and session ownership.
+- Graph Editor camera/interactions remain covered by 21 targeted passing tests; signed BAP verification checks that the app consumes `core.design.createEditorField` and ships no private camera copy.
+
+## Unreleased — Virtually unbounded Graph Editor workspace
+
+### Fixed
+- Replaced the graph's content-sized pan boundary with a large virtual scroll window that automatically re-centres its world origin before browser scroll limits. Panning is effectively unbounded in all directions without moving graph nodes or wire coordinates.
+- Kept the point under the cursor stationary while zooming out, and preserved active mouse/touch pan references when a re-centre occurs.
+- Moved the graph grid from the finite node scene to the virtual world extent; the grid now fills empty space and remains aligned to graph coordinates through zoom and re-centre.
+- Applied the same virtual camera model independently to root VisualGraph and nested CodeSpaces. Graph Editor signed BAP advanced to 0.3.1.
+
+### Verification
+- EditorField camera and Graph Editor interaction contract suites: 21/21 passed, including zoom-out anchor, both-axis re-centering and active-drag continuity.
+
 ## Unreleased — Backward-compatible system Activity mount exports
 
 ### Fixed
@@ -831,3 +949,63 @@
 - Added `core.process.startIndependent()` for app-owned process roots that survive closure of their launcher. One active independent process per app/user is free; additional concurrent or subsequent starts require the on-demand `process.detached.multiple` permission.
 - The Kernel reserves independent-start slots before waiting for a permission decision, preventing concurrent launches from bypassing the first-process allowance. Independent processes remain bound to the app package and are terminated on uninstall/update.
 - Added independent-process anti-fork-bomb guards: 8 active/pending per app/user, maximum independent launch lineage depth 8 (inherited through ordinary descendant workers), and 8 independent start attempts per rolling minute. These do not limit ordinary descendants or Activities.
+
+
+## 1.0.3 — Baklava Files
+
+- Hardened application teardown: pending system dialogs are no longer closed through session-bound RPC after the Kernel process starts invalidating the app session; stale asynchronous work no longer updates a disposed view.
+- Added serialized latest-navigation handling so location changes made during a file operation are queued instead of silently dropped.
+- Switched file reads/writes, copies, downloads and uploads to explicit 12 KiB transfer handles; enforced the 16 MiB VFS file limit and bounded recursive folder operations.
+- Added list metadata actions, image/audio/video previews, drag-and-drop upload, localized status labels and keyboard shortcuts.
+- Added a second private editor screen Activity embedded into the main preview pane through Activity Manager; its strict input schema and same-app allowlist prevent other applications from embedding it. Switching files or directories now prompts before discarding unsaved editor changes.
+- Folder copy is supported; cross-namespace copies reject symlinks/FIFOs and clean partial destination trees on failure.
+- Verification includes stale-session teardown, bounded transfer usage and file-manager feature regression checks.
+
+
+## 2026-12-05 — User-installable audio apps, background Activities and Graph Editor wires
+
+- Added ordinary signed BAP com.baklava.tone-player (1.0.0): requests the exact audio.out.speaker capability and plays one 440 Hz sine tone for one second after consent and a user gesture.
+- Added ordinary signed BAP com.baklava.audio-nodes (1.0.2): no icon asset or desktop shortcut; a non-exported background screen Activity starts in an off-screen inert host, returns MOUNTED immediately, then waits for the user's registration permission asynchronously and registers six app-owned audio-processing Toolbox nodes. Update/uninstall removes only its registrations and Activity.
+- The bounded DSP implementation is a capability-gated built-in audio.fx.process Router primitive. Audio Nodes is not a system package or service.
+- Added the ordinary-BAP background Activity supervisor; it uses the app's normal sandbox, process identity and declared grants. The hidden host stays rendered off-screen (not display:none) so Chromium boots the sandbox iframe.
+- Graph Editor 0.3.8 refreshes contributed Toolbox definitions on focus/visibility return without recreating the graph or losing search/expanded-category state. It supports selecting connections, deleting with Delete/Backspace or Inspector, and draws wide wire hit targets above node surfaces while preserving port connections.
+- Kernel scoped temporary filesystem writes for /tmp/scoped, /cache/scoped and /tmp/dom remain owner-scoped and non-durable; the Root-profile system filesystem path handling remains separate from protected user/Kernel mounts.
+- Repository generation includes Tone Player 1.0.0, Audio Nodes 1.0.2 and Baklava Files 1.0.4 as ordinary signed packages; the base image remains at 16 system packages.
+
+## 2026-12-05 — System EditorField camera and gestures
+
+- Replaced the finite graph canvas with an effectively unbounded virtual camera window that recentres independently on both axes before browser scroll limits; graph coordinates and active pointer drags remain stable during rebasing.
+- Moved the dot grid to the fixed viewport and derives its phase from the graph-space coordinate at the visible origin, keeping it aligned during scrolling, proportional zoom and rebasing. Native scrollbars are hidden.
+- Standardized gestures for root and nested fields: wheel scrolls vertically, Shift + wheel scrolls horizontally, Ctrl/Meta + wheel performs interpolated multiplicative zoom anchored to the pointer, and primary-button drag on empty background pans the active camera. Middle-button drag and touch pan/pinch remain supported.
+- Kept EditorField camera ownership in the system Design runtime. Graph Editor uses system-owned camera handles; sandboxed BAPs can construct a serializable semantic EditorField and open it through the system Design surface without receiving DOM or camera objects over RPC.
+- Graph Editor signed system package `0.3.8` contains no private camera implementation. Live Chromium verification confirmed a ~2-million-pixel virtual workspace, hidden scrollbars, normal/Shift/Ctrl wheel behavior, pointer-anchored multiplicative zoom, blank-background drag, and graph-coordinate preservation during camera rebasing.
+
+
+## 2026-12-05 — Graph port hit-testing
+
+- Fixed node/port clicks being swallowed by the SVG overlay: the EditorField SVG root is now pointer-events:none; only edge hit paths opt back in with pointer-events:stroke.
+- Graph Editor advanced to 0.3.10. Wire paths stay on top visually, but output/input ports and node surfaces receive their own pointer events.
+
+
+### 2026-12-05 — strict application capability boundary and routed audio
+- BAP sandboxing is now invariant across profiles, including Root/System and legacy `sandboxMode: off` hints. Browser-native audio/media, network transports, device, Worker, notification, file-picker and storage APIs are denied before app code; CSP blocks media, network and worker resource channels.
+- Moved audio output and DSP behind distinct managed `audio.out.speaker` / `audio.fx.process` grants and Kernel-owned Router providers. Removed the early DSP fallback that bypassed the applied graph. A broken route now fails closed with `ENOTCONN`.
+- Tone Player now streams bounded sample frames through the session-bound Router instead of creating its own AudioContext. Audio Toolbox declarations separately require DSP/output permissions at execution time.\n
+## 2026-12-05 — System audio mixer and Volume activity
+
+- Added one Kernel-owned audio mixer on the existing speaker Router route, with media/notification/alarm categories, separate grants for notification and alarm, per-app media gain, and persistent system volume settings.
+- Added the signed Volume system activity 0.1.4 and the System Design API VerticalSlider component; desktop exposes the activity as a system app.
+- Application iframes receive mediated AudioContext/Audio facades for oscillator, gain, buffer-source and PCM WAV data URL playback. Frames are validated and forwarded through the authenticated speaker Router. Native destinations and direct media elements remain blocked; Worker audio globals remain absent.
+- Tone Player package advanced to 1.0.2 and labels its test output as media; Permission Center advanced to 1.0.7 and lists the separate audio permissions.
+
+- Volume layout refined: media, notifications and alarm are now three equal horizontal channel cards; narrow screens keep the channel row horizontally scrollable. VerticalSlider now uses a custom System Design track/fill/thumb with an invisible accessible native range input; value updates continuously while dragging.\n- Volume package 0.1.2 now declares its main screen as a desktop Activity, so it is launched through the ordinary Activity Manager contract rather than a bare system UI export.\n
+- Fixed the missing Desktop Host inventory imports; trusted system UI packages with a screen-bearing main Activity (including Volume) now appear as desktop shortcuts and resolve through the Activity Manager.
+
+
+## Unreleased — Independent desktop shortcut flag
+
+- Restored the optional signed BAP `manifest.desktop` boolean (default `true`) as a package-level desktop-shortcut visibility control.
+- Kept `activities[].screen` as an independent property of an Activity. A visible desktop shortcut requires both `desktop !== false` and a screen-bearing `main` Activity.
+- `desktop: false` hides only the shortcut; package installation, background Activities, Package Manager inventory and programmatic launch remain available.
+- Kernel desktop-layout validation and recovery now apply the same two independent checks as the desktop inventory.\n- Audit journal append now uses a prefix count and authenticated tail read instead of loading and cloning every historical audit record on each permission decision.\n
+- BAP data migrations now stage copied file blobs until the final package/data commit, clean up source blobs only when no migrated descriptor retains them, and avoid premature durable writes during legacy inline-record conversion. Rename/delete do not read file payloads; copy reads and verifies only its declared sources. Regression tests cover copy+delete, blob reclamation, owner isolation and failed multi-lease commit atomicity.

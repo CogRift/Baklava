@@ -31,3 +31,5 @@ prototype/certs/
 
 # Historical snapshots are retained locally; Git becomes the source history
 /backup/
+# Local debugging snapshots and generated scratch artifacts
+/prototype/artifacts/

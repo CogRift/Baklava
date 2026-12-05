@@ -1,6 +1,4 @@
 import { GraphEditor } from "./graph-editor.js";
-import { createEditorFieldElement } from "../../modules/editor-field.js";
-import "../../modules/editor-field.css";
 import "./graph-editor.css";
 import nodeCatalog from "../../modules/router-graph-nodes.json" with { type: "json" };
 import { createVisualGraph, mergeMissingRoutes } from "../../modules/graph-model.js";
@@ -40,12 +38,7 @@ export async function mountGraphEditor(root, { core, session }) {
   `;
   root.replaceChildren(shell);
   const fieldMount = shell.querySelector("[data-editor-field-mount]");
-  const graphField = createEditorFieldElement(document, {
-    label: "Dataflow graph canvas",
-    fieldClassName: "graph-editor-field"
-  });
-  graphField.element.id = "graph-canvas";
-  fieldMount.replaceChildren(graphField.element);
+  fieldMount.replaceChildren();
   const themeSource = document.createElement("div");
   themeSource.className = "router-graph-theme-source";
   themeSource.setAttribute("aria-hidden", "true");
@@ -80,7 +73,7 @@ export async function mountGraphEditor(root, { core, session }) {
   const redoButton = $('[data-action="redo"]');
   const toolboxHost = $("[data-toolbox]");
   const inspectorHost = $("[data-inspector]");
-  const canvas = graphField.element;
+  const canvas = fieldMount;
   const profile = session.schemaLevel || session.installProfile ||
     (session.uid === "system" ? "system" : "isolation");
   const controller = new AbortController();
@@ -89,6 +82,24 @@ export async function mountGraphEditor(root, { core, session }) {
   const graphApi = createRouterGraphAPI(core.kernel.router, session, core.fs);
   let editor = null;
   let definitions = [];
+  const composeToolboxDefinitions = customNodes => [
+    ...nodeCatalog.nodes,
+    ...(Array.isArray(customNodes) ? customNodes : []).map(item => ({
+      id: item.localId || item.id,
+      title: item.label,
+      category: item.category || "Application",
+      toolboxCategory: item.toolboxCategory || item.toolboxGroup || null,
+      schemaLevel: item.schemaLevel || "isolation",
+      inputs: item.inputs || [],
+      outputs: item.outputs || [],
+      hasInnerCanvas: item.hasInnerCanvas === true,
+      dynamicPorts: item.dynamicPorts || { enabled: false },
+      kind: item.kind || "registered",
+      systemApi: item.systemApi || null,
+      requiresCapabilities: item.requiresCapabilities || [],
+      capabilityCheck: item.capabilityCheck || null
+    }))
+  ];
 
   const updateSummary = graph => {
     count.textContent = graph.nodes.length + " узлов · " + graph.edges.length + " связей";
@@ -112,10 +123,40 @@ export async function mountGraphEditor(root, { core, session }) {
     updateSummary(graph);
   };
 
+  let refreshToolboxInFlight = false;
+  const refreshToolboxOnReturn = async () => {
+    if (state.disposed || refreshToolboxInFlight || !editor) return;
+    refreshToolboxInFlight = true;
+    try {
+      const latest = await core.kernel.router.toolboxNodes(session);
+      editor?.refreshToolboxDefinitions(composeToolboxDefinitions(latest));
+    } catch (error) {
+      console.warn("Graph Editor could not refresh application Toolbox nodes", error);
+    } finally {
+      refreshToolboxInFlight = false;
+    }
+  };
+  window.addEventListener("focus", refreshToolboxOnReturn, { signal: controller.signal });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void refreshToolboxOnReturn();
+  }, { signal: controller.signal });
+
   const installEditor = graph => {
     editor?.destroy();
     editor = new GraphEditor({
-      canvas,
+      fieldMount: canvas,
+      createEditorField: options => {
+        const created = core.design.createEditorField(options, session);
+        // Always bind the concrete field through the host's session-owned
+        // registry. This is idempotent for current handles and upgrades older
+        // raw EditorField parts to the current system camera implementation.
+        const handle = core.design.attachEditorField(created?.element || created, options, session);
+        if (created?.camera && created.camera !== handle.camera) created.camera.destroy?.();
+        if (!handle?.camera || typeof handle.camera.setContentSize !== "function") {
+          throw new Error("System Design did not attach an EditorField camera");
+        }
+        return handle;
+      },
       toolbox: toolboxHost,
       inspector: inspectorHost,
       graph,
@@ -127,8 +168,6 @@ export async function mountGraphEditor(root, { core, session }) {
         redoButton.disabled = !history.canRedo;
       }
     });
-    editor.rootContext.viewport.scrollLeft = 0;
-    editor.rootContext.viewport.scrollTop = 0;
     const exported = editor.exportGraph();
     updateSummary(exported);
     validateGraph(exported);
@@ -175,25 +214,7 @@ export async function mountGraphEditor(root, { core, session }) {
     }
 
     loadStage = "Router Toolbox discovery";
-    const customNodes = Array.isArray(toolboxResult) ? toolboxResult : [];
-    definitions = [
-      ...nodeCatalog.nodes,
-      ...customNodes.map(item => ({
-        id: item.localId || item.id,
-        title: item.label,
-        category: item.category || "Application",
-        toolboxCategory: item.toolboxCategory || item.toolboxGroup || null,
-        schemaLevel: item.schemaLevel || "isolation",
-        inputs: item.inputs || [],
-        outputs: item.outputs || [],
-        hasInnerCanvas: item.hasInnerCanvas === true,
-        dynamicPorts: item.dynamicPorts || { enabled: false },
-        kind: item.kind || "registered",
-        systemApi: item.systemApi || null,
-        requiresCapabilities: item.requiresCapabilities || [],
-        capabilityCheck: item.capabilityCheck || null
-      }))
-    ];
+    definitions = composeToolboxDefinitions(toolboxResult);
 
     loadStage = "Graph editor mount";
     installEditor(rootGraph);

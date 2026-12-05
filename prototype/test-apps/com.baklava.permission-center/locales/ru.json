@@ -35,5 +35,12 @@
   "permHomeWrite": "Изменение личных файлов",
   "permAppRead": "Чтение данных конкретного приложения",
   "permAppWrite": "Изменение данных конкретного приложения",
-  "targetAppId": "ID целевого приложения"
+  "targetAppId": "ID целевого приложения",
+  "permDetachedMultiple": "Несколько независимых процессов",
+  "targetActivityId": "ID целевой Activity",
+  "permScreenEmbed": "Встраивание экранов приложений",
+  "targetDistribution": "Область целевого пакета",
+  "targetOwnerUid": "UID владельца цели",
+  "distributionSystem": "Системная (общая)",
+  "distributionUser": "Пользовательская"
 }

@@ -13,6 +13,12 @@ async function grantAppFilesystem(env, appId, uid) {
     { path: "app-data", mode: "write" }, uid);
 }
 
+async function installForUid(env, file, confirmed = true, options = {}) {
+  return env.core.installer.install(file, confirmed, {
+    distribution: "user", ownerUid: "alice", ...options
+  });
+}
+
 function rpc(port, request) {
   return new Promise(resolve => {
     const listener = event => {
@@ -29,7 +35,7 @@ function rpc(port, request) {
 test("app-relative core.fs calls are session-bound by the RPC broker and survive reconstruction", async t => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.rpc", name: "Filesystem RPC"
   }), true);
   const session = env.kernel.createSession({ appId: "filesystem.rpc", uid: "alice" });
@@ -64,17 +70,17 @@ test("app-relative core.fs calls are session-bound by the RPC broker and survive
     args: ["/users/alice/scoped/filesystem.rpc/data/profile/settings.json"]
   });
   assert.equal(absolute.ok, false);
-  assert.equal(absolute.error.code, "EINVAL");
+  assert.equal(absolute.error.code, "EACCES", "ordinary apps cannot submit absolute VFS paths");
   const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: env.durableStore });
   await recovered.ready;
   const next = recovered.kernel.createSession({ appId: "filesystem.rpc", uid: "alice" });
   assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(next, "profile/settings.json")), "dark");
 });
 
-test("app filesystem facade rejects cross-namespace, encoded separator and symlink escape paths", async () => {
+test("app filesystem facade rejects cross-distribution, encoded separator and symlink escape paths", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.guard", name: "Filesystem Guard"
   }), true);
   const session = env.kernel.createSession({ appId: "filesystem.guard", uid: "alice" });
@@ -95,7 +101,7 @@ test("app filesystem facade rejects cross-namespace, encoded separator and symli
 test("application can read and write only its own private tree without user consent", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.private", name: "Filesystem Private"
   }), true);
   const session = env.kernel.createSession({ appId: "filesystem.private", uid: "alice" });
@@ -110,7 +116,7 @@ test("application can read and write only its own private tree without user cons
     error => error.code === "ENOENT" || error.code === "EACCES");
 });
 
-test("app filesystem API is explicitly exposed and contains no physical namespace escape methods", async () => {
+test("app filesystem API is explicitly exposed and contains no physical distribution escape methods", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const api = createApplicationApi(env.core, { appId: "filesystem.shape" });
@@ -132,7 +138,7 @@ test("a second Kernel runtime observes personal-home grant revocation and re-gra
   const storage = new MemoryDurableStateStore();
   const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await first.ready;
-  await first.core.installer.install(await createDemoBap(first.systemServices, {
+  await installForUid(first, await createDemoBap(first.systemServices, {
     id: "filesystem.grants", name: "Filesystem Grants", requested: ["files.home.read", "files.home.write"]
   }), true);
   await first.systemServices.setAppPermission("filesystem.grants", "files.home.read", true,
@@ -175,7 +181,7 @@ test("two Kernel runtimes serialize app filesystem writes with durable fencing a
   const storage = new MemoryDurableStateStore();
   const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await first.ready;
-  await first.core.installer.install(await createDemoBap(first.systemServices, {
+  await installForUid(first, await createDemoBap(first.systemServices, {
     id: "filesystem.multi", name: "Filesystem Multi"
   }), true);
 
@@ -192,7 +198,7 @@ test("two Kernel runtimes serialize app filesystem writes with durable fencing a
   assert.equal(new TextDecoder().decode(await second.core.fs.readFile(sessionB, "one/a.txt")), "from-runtime-a");
   await first.core.fs.rename(sessionA, "one", "renamed");
   assert.equal(new TextDecoder().decode(await second.core.fs.readFile(sessionB, "renamed/a.txt")), "from-runtime-a");
-  assert.equal((await storage.list("fs/users/alice/filesystem.multi/")).length, 4,
+  assert.equal((await storage.list("fs/users/alice/user/alice/filesystem.multi/")).length, 4,
     "three directories and two files are durable; no partial or duplicate keys appear");
 });
 
@@ -203,7 +209,7 @@ test("personal home is separate from application data and requires independent r
     "files.home.read", "files.home.write",
     "files.app.read", "files.app.write"
   ];
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.home", name: "Filesystem Home", requested
   }), true);
   const session = env.kernel.createSession({ appId: "filesystem.home", uid: "alice" });
@@ -244,7 +250,7 @@ test("cross-app filesystem grants are exact to one target application and revoca
     ["filesystem.owner.one", "Filesystem Owner One"],
     ["filesystem.owner.two", "Filesystem Owner Two"]
   ]) {
-    await env.core.installer.install(await createDemoBap(env.systemServices, { id, name, requested }), true);
+    await installForUid(env, await createDemoBap(env.systemServices, { id, name, requested }), true);
   }
   const viewer = env.kernel.createSession({ appId: "filesystem.viewer", uid: "alice" });
   const ownerOne = env.kernel.createSession({ appId: "filesystem.owner.one", uid: "alice" });
@@ -255,7 +261,7 @@ test("cross-app filesystem grants are exact to one target application and revoca
   await assert.rejects(env.core.fs.readFile(viewer, "app/filesystem.owner.one/secret.txt"),
     error => error.code === "EACCES");
   await env.systemServices.setAppPermission("filesystem.viewer", "files.app.read", true,
-    { targetAppId: "filesystem.owner.one", mode: "read" }, "alice");
+    { targetAppId: "filesystem.owner.one", targetDistribution: "user", targetOwnerUid: "alice", mode: "read" }, "alice");
   await assert.rejects(env.core.fs.writeFile(viewer, "app/filesystem.owner.one/secret.txt", "must-not-write"),
     error => error.code === "EACCES");
   assert.equal(new TextDecoder().decode(
@@ -264,22 +270,22 @@ test("cross-app filesystem grants are exact to one target application and revoca
   await assert.rejects(env.core.fs.readFile(viewer, "app/filesystem.owner.two/secret.txt"),
     error => error.code === "EACCES");
   await env.systemServices.setAppPermission("filesystem.viewer", "files.app.read", false,
-    { targetAppId: "filesystem.owner.one", mode: "read" }, "alice");
+    { targetAppId: "filesystem.owner.one", targetDistribution: "user", targetOwnerUid: "alice", mode: "read" }, "alice");
   await assert.rejects(env.core.fs.readFile(viewer, "app/filesystem.owner.one/secret.txt"),
     error => error.code === "EACCES");
 
   await env.systemServices.setAppPermission("filesystem.viewer", "files.app.write", true,
-    { targetAppId: "filesystem.owner.one", mode: "write" }, "alice");
+    { targetAppId: "filesystem.owner.one", targetDistribution: "user", targetOwnerUid: "alice", mode: "write" }, "alice");
   await env.core.fs.writeFile(viewer, "app/filesystem.owner.one/secret.txt", "changed");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(ownerOne, "secret.txt")), "changed");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(ownerTwo, "secret.txt")), "two");
 });
 
-test("home and app path aliases reject traversal, wrong UID and root namespace access", async () => {
+test("home and app path aliases reject traversal, wrong UID and root distribution access", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const requested = ["files.home.read", "files.home.write", "files.app.read", "files.app.write"];
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.alias-guard", name: "Filesystem Alias Guard", requested
   }), true);
   const session = env.kernel.createSession({ appId: "filesystem.alias-guard", uid: "alice" });
@@ -300,16 +306,16 @@ test("personal home records are not removed when an application is uninstalled",
   const storage = new MemoryDurableStateStore();
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.home.seed", name: "Home Seed", requested: ["files.home.write"]
   }), true);
   const writer = env.kernel.createSession({ appId: "filesystem.home.seed", uid: "alice" });
   await env.systemServices.setAppPermission("filesystem.home.seed", "files.home.write", true,
     { path: "home", mode: "write" }, "alice");
   await env.core.fs.writeFile(writer, "home/keep.txt", "personal data");
-  await env.core.apps.uninstall("filesystem.home.seed");
+  await env.core.apps.uninstall("filesystem.home.seed", "alice", "user");
 
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "filesystem.home.reader", name: "Home Reader", requested: ["files.home.read"]
   }), true);
   const reader = env.kernel.createSession({ appId: "filesystem.home.reader", uid: "alice" });
@@ -319,16 +325,16 @@ test("personal home records are not removed when an application is uninstalled",
   assert.equal((await storage.list("fs/home/alice/")).length, 1);
 });
 
-test("priv-app placement does not bypass home, cross-app or VFS-root filesystem boundaries", async () => {
+test("privileged user packages do not bypass home, cross-app or VFS-root filesystem boundaries", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "priv.files.owner", name: "Private Data Owner", requested: []
   }), true);
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  await installForUid(env, await createDemoBap(env.systemServices, {
     id: "priv.files.viewer", name: "Privileged Files Viewer",
-    requested: ["system-api.dynarouter.edit", "files.home.read", "files.app.read"]
-  }), true, { mode: "isolation", target: "priv-app" });
+    requested: ["system-api.dynarouter.edit", "files.home.read", "files.app.read", "files.system.read"]
+  }), true, { mode: "isolation", distribution: "user", privilegeLevel: "privileged", ownerUid: "alice" });
 
   const owner = env.kernel.createSession({ appId: "priv.files.owner", uid: "alice" });
   const viewer = env.kernel.createSession({ appId: "priv.files.viewer", uid: "alice" });
@@ -340,4 +346,225 @@ test("priv-app placement does not bypass home, cross-app or VFS-root filesystem 
   await assert.rejects(env.core.fs.list(viewer, "home"), error => error.code === "EACCES");
   await assert.rejects(env.core.fs.readFile(viewer, "app/priv.files.owner/secret.txt"),
     error => error.code === "EACCES");
+
+  await env.systemServices.setAppPermission("priv.files.viewer", "files.system.read", true, {}, "alice");
+  const appApi = createApplicationApi(env.core, { appId: viewer.appId });
+  const { port1, port2 } = new MessageChannel();
+  const closeBroker = createApplicationRpcBroker({
+    api: appApi, session: viewer, apiShape: createApplicationApiShape(appApi), port: port1
+  });
+  try {
+    const rootOverRpc = await rpc(port2, {
+      type: "RPC_REQUEST", id: 501, module: "fs", method: "list", args: ["/"]
+    });
+    assert.equal(rootOverRpc.ok, true, "priv-app absolute paths must survive RPC schema validation and reach Kernel");
+    assert.ok(Array.isArray(rootOverRpc.value));
+  } finally {
+    closeBroker();
+    port2.close();
+  }
+  const systemRoot = await env.core.fs.list(viewer, "/");
+  assert.ok(Array.isArray(systemRoot));
+  assert.equal(systemRoot.some(item => ["users", "security", "vdom"].includes(item.name)), false,
+    "system root must not enumerate personal, secret or VDOM mounts");
+  assert.equal((await env.core.fs.stat(viewer, "/")).type, "directory");
+  await assert.rejects(env.core.fs.list(viewer, "/security"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.list(viewer, "/users/bob/home"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.writeFile(viewer, "/users/local/apps/priv.files.owner/manifest.json", "tamper"),
+    error => ["ENOENT", "EROFS", "EACCES"].includes(error.code));
+  await assert.rejects(env.core.fs.readFile(viewer, "app/priv.files.owner/secret.txt"),
+    error => error.code === "EACCES", "system tree access must not imply consent to another app's data");
+});
+
+test("confirmed Root profile can mutate ordinary system mounts but cannot bypass protected user and Kernel mounts", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const requested = ["files.system.read", "files.system.write"];
+  const file = await createDemoBap(env.systemServices, {
+    id: "priv.files.root-writer", name: "Root Files Writer", requested
+  });
+  const installed = await installForUid(env, file, true, {
+    mode: "root", distribution: "user", privilegeLevel: "root", ownerUid: "local", privilegeConfirmed: true
+  });
+  const root = env.kernel.createSession({ appId: installed.id, uid: "local" });
+  assert.equal(root.installMode, "root");
+  assert.equal(root.sandboxMode, "root");
+  assert.equal(root.isPrivApp, true);
+  assert.equal(env.kernel.hasGrant(root, "system-api.root.console"), true);
+  assert.equal(env.kernel.hasGrant(root, "files.system.read"), true);
+  assert.equal(env.kernel.hasGrant(root, "files.system.write"), true);
+
+  for (const directory of ["/boot", "/modules", "/patches"]) {
+    try { await env.core.fs.mkdir(root, directory); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+  await env.core.fs.mkdir(root, "/patches/__root-test-empty");
+  await env.core.fs.writeFile(root, "/boot/__root-test-os.conf", "boot-config");
+  for (const directory of ["/priv-app", "/priv-app/priv.files.root-writer"]) {
+    try { await env.core.fs.mkdir(root, directory); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+  await env.core.fs.writeFile(root, "/priv-app/priv.files.root-writer/root-note.txt", "priv-app-edit");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/boot/__root-test-os.conf")), "boot-config");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/priv-app/priv.files.root-writer/root-note.txt")), "priv-app-edit");
+
+  const moved = await env.core.fs.rename(root, "/boot/__root-test-os.conf", "/modules/__root-test-os.conf");
+  assert.equal(moved.moved, 1);
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/modules/__root-test-os.conf")), "boot-config");
+  await env.core.fs.unlink(root, "/modules/__root-test-os.conf");
+  await env.core.fs.unlink(root, "/priv-app/priv.files.root-writer/root-note.txt");
+  assert.equal(await env.core.fs.stat(root, "/modules").then(value => value.type), "directory");
+  await env.core.fs.rmdir(root, "/patches/__root-test-empty");
+
+  const systemRoot = await env.core.fs.list(root, "/");
+  assert.ok(systemRoot.some(item => item.name === "boot"));
+  assert.ok(systemRoot.some(item => item.name === "patches"));
+  await assert.rejects(env.core.fs.list(root, "/security"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.list(root, "/users/bob/home"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.writeFile(root, "/users/local/home/root-must-not-bypass.txt", "private"),
+    error => error.code === "EACCES");
+  await assert.rejects(env.core.fs.writeFile(root, "/vdom/nodes/alice/priv.files.root-writer/item.json", "{}"),
+    error => error.code === "EACCES");
+});
+
+test("files.system.write cannot be used outside a confirmed Root-profile package", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const file = await createDemoBap(env.systemServices, {
+    id: "priv.files.no-root", name: "Non-root Files", requested: ["files.system.read", "files.system.write"]
+  });
+  const installed = await installForUid(env, file, true, {
+    mode: "isolation", distribution: "user", privilegeLevel: "root", ownerUid: "alice"
+  });
+  const session = env.kernel.createSession({ appId: installed.id, uid: "alice" });
+  assert.equal(session.isPrivApp, true);
+  assert.equal(env.kernel.hasGrant(session, "files.system.write"), false);
+  assert.throws(() => env.core.policy.request(session, "files.system.write"), error => error.code === "EACCES");
+  await assert.rejects(env.systemServices.setAppPermission(
+    installed.id, "files.system.write", true, {}, "alice"
+  ), error => error.code === "EACCES");
+  await assert.rejects(env.core.fs.mkdir(session, "/boot"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.writeFile(session, "/boot/os.conf", "blocked"), error => error.code === "ENOENT");
+});
+
+test("Root system filesystem overlay survives Kernel reconstruction, including cross-mount rename and tombstones", async () => {
+  const { MemoryDurableStateStore } = await import("../modules/durable-state-store.js");
+  const storage = new MemoryDurableStateStore();
+  const requested = ["files.system.read", "files.system.write"];
+  const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await first.ready;
+  const packageFile = await createDemoBap(first.systemServices, {
+    id: "priv.files.persist", name: "Persistent Root Files", requested
+  });
+  const installed = await installForUid(first, packageFile, true, {
+    mode: "root", distribution: "user", privilegeLevel: "root", ownerUid: "local", privilegeConfirmed: true
+  });
+  const rootA = first.kernel.createSession({ appId: installed.id, uid: "local" });
+  assert.equal(first.kernel.hasGrant(rootA, "files.system.write"), true);
+
+  for (const directory of ["/boot", "/modules"]) {
+    try { await first.core.fs.mkdir(rootA, directory); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+  await first.core.fs.mkdir(rootA, "/boot/__root-persist-test");
+  await first.core.fs.mkdir(rootA, "/boot/__root-persist-test/sub");
+  await first.core.fs.writeFile(rootA, "/boot/__root-persist-test/settings.ini", "mode=root\nrevision=4");
+  await first.core.fs.writeFile(rootA, "/boot/__root-persist-test/sub/nested.ini", "nested=preserved");
+  await first.core.fs.writeFile(rootA, "/boot/__root-persist-test/remove.ini", "remove-me");
+  await first.core.fs.unlink(rootA, "/boot/__root-persist-test/remove.ini");
+  await first.core.fs.mkdir(rootA, "/boot/__root-empty-test");
+  await first.core.fs.rmdir(rootA, "/boot/__root-empty-test");
+  const rename = await first.core.fs.rename(
+    rootA, "/boot/__root-persist-test", "/modules/__root-persist-test"
+  );
+  assert.ok(rename.moved >= 4);
+  assert.equal(await first.core.fs.fsync(rootA, "/modules/__root-persist-test/settings.ini").then(x => x.adapter), "memory");
+  const overlays = await storage.list("systemfs/overrides/");
+  assert.ok(overlays.length >= 10);
+  assert.ok(overlays.some(row => row.value?.path === "/boot/__root-persist-test" && row.value.kind === "deleted"));
+  assert.ok(overlays.some(row => row.value?.path === "/modules/__root-persist-test/settings.ini" && row.value.kind === "file"));
+  assert.ok(overlays.some(row => row.value?.path === "/boot/__root-empty-test" && row.value.kind === "deleted"));
+
+  const second = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await second.ready;
+  const rootB = second.kernel.createSession({ appId: installed.id, uid: "local" });
+  assert.equal(second.kernel.hasGrant(rootB, "files.system.write"), true,
+    "Root-profile write grant must recover for the same UID");
+  assert.equal(new TextDecoder().decode(await second.core.fs.readFile(
+    rootB, "/modules/__root-persist-test/settings.ini"
+  )), "mode=root\nrevision=4");
+  assert.equal(new TextDecoder().decode(await second.core.fs.readFile(
+    rootB, "/modules/__root-persist-test/sub/nested.ini"
+  )), "nested=preserved");
+  assert.equal((await second.core.fs.list(rootB, "/modules/__root-persist-test")).some(x => x.name === "remove.ini"), false);
+  assert.equal((await second.core.fs.list(rootB, "/boot")).some(x => x.name === "__root-persist-test"), false,
+    "renamed source paths must remain hidden after restart");
+  assert.equal((await second.core.fs.list(rootB, "/boot")).some(x => x.name === "__root-empty-test"), false,
+    "removed empty directories must remain deleted after restart");
+});
+
+test("Root system filesystem recovery quarantines an overlay with modified content or HMAC", async () => {
+  const { MemoryDurableStateStore } = await import("../modules/durable-state-store.js");
+  const storage = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await env.ready;
+  const installed = await installForUid(env, await createDemoBap(env.systemServices, {
+    id: "priv.files.integrity", name: "Root Overlay Integrity",
+    requested: ["files.system.read", "files.system.write"]
+  }), true, { mode: "root", distribution: "user", privilegeLevel: "root", ownerUid: "local", privilegeConfirmed: true });
+  const root = env.kernel.createSession({ appId: installed.id, uid: "local" });
+  try { await env.core.fs.mkdir(root, "/boot"); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  await env.core.fs.writeFile(root, "/boot/__root-integrity-test.txt", "trusted-content");
+  const rows = await storage.list("systemfs/overrides/");
+  const target = rows.find(row => row.value?.path === "/boot/__root-integrity-test.txt");
+  assert.ok(target, "system write must create a durable overlay record");
+  const corrupted = { ...target.value, content: new TextEncoder().encode("tampered-content") };
+  await storage.commit([{ type: "put", key: target.key, value: corrupted }]);
+
+  const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await recovered.ready;
+  const recoveredRoot = recovered.kernel.createSession({ appId: installed.id, uid: "local" });
+  await assert.rejects(recovered.core.fs.readFile(recoveredRoot, "/boot/__root-integrity-test.txt"),
+    error => error.code === "ENOENT");
+  const quarantine = await storage.list("security/quarantine/system-files/");
+  assert.ok(quarantine.some(row => row.value?.sourceKey === target.key &&
+    row.value?.path === "/boot/__root-integrity-test.txt"));
+  assert.equal((await storage.list("systemfs/overrides/")).some(row => row.key === target.key), false);
+});
+
+test("user home documents stay in durable storage and load only when the requested file is read", async () => {
+  const { MemoryDurableStateStore } = await import("../modules/durable-state-store.js");
+  class BlobReadTrackingStore extends MemoryDurableStateStore {
+    blobReads = [];
+    async get(key) {
+      if (typeof key === "string" && key.startsWith("fs/home/alice/blobs/")) this.blobReads.push(key);
+      return super.get(key);
+    }
+  }
+  const storage = new BlobReadTrackingStore();
+  const first = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await first.ready;
+  await installForUid(first, await createDemoBap(first.systemServices, {
+    id: "filesystem.home-lazy", name: "Home Lazy", requested: ["files.home.read", "files.home.write"]
+  }), true);
+  await first.systemServices.setAppPermission("filesystem.home-lazy", "files.home.read", true,
+    { path: "home", mode: "read" }, "alice");
+  await first.systemServices.setAppPermission("filesystem.home-lazy", "files.home.write", true,
+    { path: "home", mode: "write" }, "alice");
+  const session = first.kernel.createSession({ appId: "filesystem.home-lazy", uid: "alice" });
+  const document = new Uint8Array(512 * 1024);
+  document.fill(0x5a);
+  await first.core.fs.writeFile(session, "home/Documents/manual.bin", document);
+  assert.ok((await storage.listKeys("fs/home/alice/blobs/")).length > 0);
+
+  storage.blobReads.length = 0;
+  const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await recovered.ready;
+  assert.deepEqual(storage.blobReads, [], "boot must not load user document blobs into Kernel memory");
+  const recoveredSession = recovered.kernel.createSession({ appId: "filesystem.home-lazy", uid: "alice" });
+  const restored = await recovered.core.fs.readFile(recoveredSession, "home/Documents/manual.bin");
+  assert.equal(restored.byteLength, document.byteLength);
+  assert.equal(restored[0], 0x5a);
+  assert.equal(storage.blobReads.length, 1, "only the requested document blob is loaded and verified");
 });

@@ -21,8 +21,9 @@ test("quarantine is the default profile and persists its sealed emulated-FS isol
   const app = await env.core.installer.install(file, true);
 
   assert.equal(app.installMode, "quarantine");
-  assert.equal(app.installTarget, "apps");
-  assert.equal(app.namespace, "apps");
+  assert.equal(app.distribution, "user");
+  assert.equal(app.ownerUid, "local");
+  assert.equal(app.privilegeLevel, "normal");
   assert.deepEqual(app.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS]);
   assert.equal(app.quarantineProfile.schema, "quarantine-profile-v1");
   assert.equal(app.quarantineProfile.filesystem, "emulated-app-private");
@@ -35,27 +36,29 @@ test("quarantine is the default profile and persists its sealed emulated-FS isol
     assert.equal(env.kernel.hasGrant(session, capability), true, capability + " should be granted");
   }
 
-  const meta = await storage.get("apps/" + app.id + "/meta");
+  const meta = await storage.get("packages-v2/users/local/apps/" + app.id + "/meta");
   assert.equal(meta.installMode, "quarantine");
   assert.deepEqual(meta.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS]);
   assert.ok(meta.seal);
 });
 
-test("isolation does not auto-grant any default permission and session destination is temporary", async () => {
+test("isolation does not auto-grant defaults and persists in the ordinary User distribution", async () => {
   const storage = new MemoryDurableStateStore();
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await env.ready;
   const file = await packageFor(env, "profiles.session", [...DEFAULT_INSTALL_PERMISSION_IDS]);
   const app = await env.core.installer.install(file, true, {
     mode: "isolation",
-    target: "session"
+    distribution: "user",
+    ownerUid: "local",
+    privilegeLevel: "normal"
   });
 
   assert.equal(app.installMode, "isolation");
-  assert.equal(app.installTarget, "session");
+  assert.equal(app.distribution, "user");
+  assert.equal(app.ownerUid, "local");
   assert.deepEqual(app.autoGrantedCapabilities, []);
-  assert.equal(await storage.get("apps/" + app.id + "/meta"), null);
-  assert.equal((await storage.list("apps/" + app.id + "/files/")).length, 0);
+  assert.ok(await storage.get("packages-v2/users/local/apps/" + app.id + "/meta"));
 
   const session = env.kernel.createSession({ appId: app.id, uid: "local" });
   assert.equal(session.sandboxMode, "standard");
@@ -70,8 +73,8 @@ test("isolation does not auto-grant any default permission and session destinati
 
   const rebooted = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await rebooted.ready;
-  assert.equal(rebooted.core.apps.get(app.id), null,
-    "session-only packages must not be restored by a later Kernel instance");
+  assert.equal(rebooted.core.apps.get(app.id)?.distribution, "user",
+    "ordinary User packages must survive Kernel reconstruction");
 });
 
 test("elevated profile requires a warning acknowledgement and grants only manifest-requested capabilities", async () => {
@@ -81,12 +84,17 @@ test("elevated profile requires a warning acknowledgement and grants only manife
   const file = await packageFor(env, "profiles.elevated", requested);
 
   await assert.rejects(
-    env.core.installer.install(file, true, { mode: "elevated", target: "apps" }),
+    env.core.installer.install(file, true, {
+      mode: "elevated", distribution: "user", ownerUid: "local",
+      privilegeLevel: "privileged"
+    }),
     error => error.code === "EACCES"
   );
   const installed = await env.core.installer.install(file, true, {
     mode: "elevated",
-    target: "apps",
+    distribution: "user",
+    ownerUid: "local",
+    privilegeLevel: "privileged",
     privilegeConfirmed: true
   });
   assert.equal(installed.installMode, "elevated");
@@ -102,18 +110,32 @@ test("elevated profile requires a warning acknowledgement and grants only manife
   }), true);
 });
 
-test("root/system modes require /priv-app and keep privilege as an explicit install decision", async () => {
+test("Root mode is available in User distribution only with explicit Root privilege and confirmation", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const file = await packageFor(env, "profiles.root-location", []);
-  for (const mode of ["root", "system"]) {
-    await assert.rejects(
-      env.core.installer.install(file, true, {
-        mode,
-        target: "apps",
-        privilegeConfirmed: true
-      }),
-      error => error.code === "EACCES"
-    );
-  }
+  await assert.rejects(
+    env.core.installer.install(file, true, {
+      mode: "root", distribution: "user", ownerUid: "local",
+      privilegeLevel: "root", privilegeConfirmed: false
+    }),
+    error => error.code === "EACCES"
+  );
+  await assert.rejects(
+    env.core.installer.install(file, true, {
+      mode: "root", distribution: "user", ownerUid: "local", privilegeLevel: "normal",
+      privilegeConfirmed: true
+    }),
+    error => error.code === "EINVAL"
+  );
+  const installed = await env.core.installer.install(file, true, {
+    mode: "root", distribution: "user", ownerUid: "local",
+    privilegeLevel: "root", privilegeConfirmed: true
+  });
+  assert.equal(installed.distribution, "user");
+  assert.equal(installed.privilegeLevel, "root");
+  assert.equal(installed.installMode, "root");
+  const session = env.kernel.createSession({ appId: installed.id, uid: "local" });
+  assert.equal(session.sandboxMode, "root");
+  assert.equal(env.kernel.hasGrant(session, "system-api.root.console"), true);
 });

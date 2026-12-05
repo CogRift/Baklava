@@ -1,5 +1,4 @@
 import { GraphHistory } from "../../modules/graph-history.js";
-import { createEditorFieldElement, EditorFieldCamera } from "../../modules/editor-field.js";
 
 const EXECUTION = "execution";
 const clone = value => structuredClone(value);
@@ -29,6 +28,7 @@ export const TOOLBOX_CATEGORIES = Object.freeze([
   Object.freeze({ id: "devices", label: "Устройства", icon: "⌕", accent: "#80bd98" }),
   Object.freeze({ id: "storage", label: "Файловая система", icon: "▤", accent: "#d0a36d" }),
   Object.freeze({ id: "interface", label: "Интерфейс", icon: "▣", accent: "#d98ca5" }),
+  Object.freeze({ id: "audio", label: "Звук и обработка", icon: "♫", accent: "#75b8bd" }),
   Object.freeze({ id: "custom", label: "Пользовательские", icon: "⌘", accent: "#91a0b4" })
 ]);
 
@@ -48,6 +48,7 @@ export function resolveToolboxCategory(definition = {}) {
 
   if (/multi[-_. ]execution|codespace|repeat[-_. ]container|container/.test(signature)) return "containers";
   if (/filesystem|file-system|\.file\b|\bfile\b|directory|storage/.test(signature)) return "storage";
+  if (/audio|sound|speaker|tremolo|distortion|filter/.test(signature)) return "audio";
   if (/device\.|camera|location|sensor|hardware|bluetooth|usb/.test(signature)) return "devices";
   if (/network|http|internet|socket|request/.test(signature)) return "network";
   if (/compositor|renderobject|ui\.design|interface|window|surface|rendering/.test(signature)) return "interface";
@@ -181,13 +182,14 @@ function makeSvgElement(tag, attrs = {}) {
 
 export class GraphEditor {
   constructor({
-    canvas, toolbox, inspector, graph, definitions, profile = "system",
+    fieldMount, createEditorField, toolbox, inspector, graph, definitions, profile = "system",
     onChange = () => {}, onHistoryChange = () => {}, onDeleteNode = null
   }) {
-    if (!canvas || !toolbox || !inspector) {
-      throw new TypeError("GraphEditor requires canvas, toolbox and inspector");
+    if (!fieldMount || typeof createEditorField !== "function" || !toolbox || !inspector) {
+      throw new TypeError("GraphEditor requires the System Design EditorField factory, mount, toolbox and inspector");
     }
-    this.canvas = canvas;
+    this.fieldMount = fieldMount;
+    this.createEditorField = createEditorField;
     this.toolbox = toolbox;
     this.inspector = inspector;
     this.profile = PROFILE_ACCESS[profile] ? profile : "isolation";
@@ -205,17 +207,29 @@ export class GraphEditor {
     this.nodes = new Map();
     this.selectedId = null;
     this.selectedGraph = this.graph;
+    this.selectedEdge = null;
     this.drag = null;
     this.connection = null;
     this.frame = 0;
     this.abort = new AbortController();
-    const rootCamera = new EditorFieldCamera(this.canvas, {
-      onViewportChange: () => this.#scheduleWires(),
+    this.toolboxAbort = new AbortController();
+    this.rootField = this.createEditorField({
+      label: "Dataflow graph canvas",
+      fieldClassName: "graph-editor-field",
+      gridSize: 22,
+      minZoom: 0.1,
+      maxZoom: 4,
+      onViewportChange: () => this.#renderWires(),
       isSpacePressed: () => this.spacePressed
     });
+    this.canvas = this.rootField.element;
+    this.canvas.id = "graph-canvas";
+    this.fieldMount.replaceChildren(this.canvas);
+    const rootCamera = this.rootField.camera;
     this.rootContext = {
       graph: this.graph,
       field: this.canvas,
+      fieldHandle: this.rootField,
       camera: rootCamera,
       viewport: rootCamera.viewport,
       extent: rootCamera.extent,
@@ -236,7 +250,7 @@ export class GraphEditor {
     this.#notifyHistory();
   }
 
-  #renderToolbox() {
+  #renderToolbox({ searchQuery = "", expandedCategories = null } = {}) {
     const permitted = new Set(PROFILE_ACCESS[this.profile]);
     const available = this.definitions.filter(def => permitted.has(def.schemaLevel));
     const groups = new Map(TOOLBOX_CATEGORIES.map(category => [category.id, []]));
@@ -261,6 +275,7 @@ export class GraphEditor {
     const searchIcon = makeElement("span", "graph-toolbox-search-icon", "⌕");
     const search = makeElement("input", "graph-toolbox-search-input");
     search.type = "search";
+    search.value = searchQuery;
     search.placeholder = "Найти узел…";
     search.setAttribute("aria-label", "Найти узел");
     searchWrap.append(searchIcon, search);
@@ -284,7 +299,10 @@ export class GraphEditor {
 
       const toggle = makeElement("button", "graph-toolbox-category-toggle");
       toggle.type = "button";
-      toggle.setAttribute("aria-expanded", visibleCategoryIndex < 2 ? "true" : "false");
+      const initiallyExpanded = expandedCategories
+        ? expandedCategories.has(category.id)
+        : visibleCategoryIndex < 2;
+      toggle.setAttribute("aria-expanded", initiallyExpanded ? "true" : "false");
       const marker = makeElement("span", "graph-toolbox-category-marker", category.icon);
       const label = makeElement("span", "graph-toolbox-category-label", category.label);
       const count = makeElement("span", "graph-toolbox-category-count", String(entries.length));
@@ -350,18 +368,18 @@ export class GraphEditor {
             return;
           }
           this.addNode(definition);
-        }, { signal: this.abort.signal });
+        }, { signal: this.toolboxAbort.signal });
         button.addEventListener("dragstart", event => {
           event.dataTransfer?.setData("application/x-baklava-graph-node", definition.id);
           event.dataTransfer?.setData("text/plain", definition.id);
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
           button.dataset.wasDragged = "true";
           button.classList.add("is-dragging");
-        }, { signal: this.abort.signal });
+        }, { signal: this.toolboxAbort.signal });
         button.addEventListener("dragend", () => {
           button.classList.remove("is-dragging");
           setTimeout(() => { delete button.dataset.wasDragged; }, 0);
-        }, { signal: this.abort.signal });
+        }, { signal: this.toolboxAbort.signal });
         items.append(button);
       }
 
@@ -374,7 +392,7 @@ export class GraphEditor {
         toggle.setAttribute("aria-expanded", String(expanded));
         items.hidden = !expanded;
         if (expanded) ensurePreviews();
-      }, { signal: this.abort.signal });
+      }, { signal: this.toolboxAbort.signal });
 
       section.append(toggle, items);
       categoriesHost.append(section);
@@ -410,7 +428,7 @@ export class GraphEditor {
       }
       empty.hidden = totalMatches > 0;
     };
-    search.addEventListener("input", applySearch, { signal: this.abort.signal });
+    search.addEventListener("input", applySearch, { signal: this.toolboxAbort.signal });
 
     this.canvas.addEventListener("dragover", event => {
       const types = Array.from(event.dataTransfer?.types || []);
@@ -418,12 +436,12 @@ export class GraphEditor {
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       this.canvas.classList.add("is-drop-target");
-    }, { signal: this.abort.signal });
+    }, { signal: this.toolboxAbort.signal });
     this.canvas.addEventListener("dragleave", event => {
       if (!this.canvas.contains(event.relatedTarget)) {
         this.canvas.classList.remove("is-drop-target");
       }
-    }, { signal: this.abort.signal });
+    }, { signal: this.toolboxAbort.signal });
     this.canvas.addEventListener("drop", event => {
       const id = event.dataTransfer?.getData("application/x-baklava-graph-node") ||
         event.dataTransfer?.getData("text/plain");
@@ -441,7 +459,33 @@ export class GraphEditor {
         x: Math.max(0, point.x - 128),
         y: Math.max(0, point.y - 70)
       }, context.graph);
-    }, { signal: this.abort.signal });
+    }, { signal: this.toolboxAbort.signal });
+  }
+
+  refreshToolboxDefinitions(definitions) {
+    if (!Array.isArray(definitions)) throw new TypeError("Toolbox definitions must be an array");
+    const previousSearch = this.toolbox.querySelector(".graph-toolbox-search-input")?.value || "";
+    const expandedCategories = new Set(
+      [...this.toolbox.querySelectorAll(".graph-toolbox-category[data-category]")]
+        .filter(section =>
+          section.querySelector(".graph-toolbox-category-toggle")?.getAttribute("aria-expanded") === "true"
+        )
+        .map(section => section.dataset.category)
+    );
+    const fingerprint = values => values.map(item => [
+      item.id, item.localId, item.label, item.title, item.toolboxCategory, item.schemaLevel
+    ].join("\u001f")).sort().join("\u001e");
+    if (fingerprint(this.definitions) === fingerprint(definitions)) return false;
+
+    this.toolboxAbort.abort();
+    this.toolboxAbort = new AbortController();
+    this.definitions = definitions;
+    this.#renderToolbox({ searchQuery: previousSearch, expandedCategories });
+    if (previousSearch) {
+      this.toolbox.querySelector(".graph-toolbox-search-input")
+        ?.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return true;
   }
 
   #bindEvents() {
@@ -450,16 +494,6 @@ export class GraphEditor {
     this.canvas.addEventListener("pointermove", event => this.#pointerMove(event), { signal });
     this.canvas.addEventListener("pointerup", event => this.#pointerUp(event), { signal });
     this.canvas.addEventListener("pointercancel", () => this.#cancelInteraction(), { signal });
-    this.canvas.addEventListener("click", event => {
-      const path = event.target.closest?.("path[data-edge-index]");
-      if (!path) return;
-      const context = path.__graphContext;
-      const index = Number(path.dataset.edgeIndex);
-      if (!context || !Number.isInteger(index)) return;
-      context.graph.edges.splice(index, 1);
-      this.#changed();
-      this.#scheduleWires();
-    }, { signal });
     this.canvas.addEventListener("click", event => {
       const control = event.target.closest?.("[data-port-action]");
       if (!control) return;
@@ -495,10 +529,16 @@ export class GraphEditor {
       this.spacePressed = false;
     }, { signal });
     window.addEventListener("keydown", event => {
-      if (!(event.ctrlKey || event.metaKey) ||
-          ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) ||
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) ||
           event.target?.isContentEditable) return;
       const key = String(event.key || "").toLowerCase();
+      if ((key === "delete" || key === "backspace") && this.selectedEdge) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.removeSelectedEdge();
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey)) return;
       if (key === "z") {
         event.preventDefault();
         if (event.shiftKey) this.redo();
@@ -517,8 +557,10 @@ export class GraphEditor {
     const id = "node-" + globalThis.crypto.randomUUID();
     const context = [...this.contexts].find(item => item.graph === targetGraph) ||
       (targetGraph === this.graph ? this.rootContext : null);
-    const originX = context ? (context.viewport.scrollLeft + 48) / context.zoom : 48;
-    const originY = context ? (context.viewport.scrollTop + 48) / context.zoom : 48;
+    const originX = context
+      ? context.camera.originX + (context.viewport.scrollLeft + 48) / context.zoom : 48;
+    const originY = context
+      ? context.camera.originY + (context.viewport.scrollTop + 48) / context.zoom : 48;
     const width = definition.id === "Multi-Execution" ? 860 : 300;
     const height = definition.id === "Multi-Execution" ? 660 : 190;
     let nextPosition = position || { x: originX, y: originY };
@@ -573,9 +615,11 @@ export class GraphEditor {
       (targetGraph === this.graph ? this.rootContext : null);
     if (renderedContext) {
       renderedContext.viewport.scrollLeft = Math.max(0,
-        node.x * renderedContext.zoom - renderedContext.viewport.clientWidth * 0.25);
+        (node.x - renderedContext.camera.originX) * renderedContext.zoom -
+          renderedContext.viewport.clientWidth * 0.25);
       renderedContext.viewport.scrollTop = Math.max(0,
-        node.y * renderedContext.zoom - renderedContext.viewport.clientHeight * 0.2);
+        (node.y - renderedContext.camera.originY) * renderedContext.zoom -
+          renderedContext.viewport.clientHeight * 0.2);
     }
     this.selectNode(id, targetGraph);
     this.#scheduleWires();
@@ -587,6 +631,7 @@ export class GraphEditor {
     this.graph = normalizeGraph(graph);
     this.rootContext.graph = this.graph;
     this.selectedId = null;
+    this.selectedEdge = null;
     this.selectedGraph = this.graph;
     this.render();
     this.#changed();
@@ -620,6 +665,7 @@ export class GraphEditor {
     }
     this.graph = normalizeGraph(restored);
     this.selectedId = null;
+    this.selectedEdge = null;
     this.selectedGraph = this.graph;
     this.render();
     this.#changed(false);
@@ -635,6 +681,7 @@ export class GraphEditor {
     }
     this.graph = normalizeGraph(restored);
     this.selectedId = null;
+    this.selectedEdge = null;
     this.selectedGraph = this.graph;
     this.render();
     this.#changed(false);
@@ -643,7 +690,7 @@ export class GraphEditor {
 
   render() {
     for (const context of this.contexts) {
-      if (context !== this.rootContext) context.camera.destroy();
+      if (context !== this.rootContext) context.fieldHandle.destroy();
     }
     this.contexts.clear();
     this.nodeContexts = new WeakMap();
@@ -662,29 +709,42 @@ export class GraphEditor {
   }
 
   #createNestedContext(node, parentElement) {
-    const field = createEditorFieldElement(document, {
+    const viewState = this.fieldViewStates.get(node.childrenGraph.id);
+    const fieldHandle = this.createEditorField({
       label: "Вложенный граф " + node.childrenGraph.id,
       fieldClassName: "graph-node-inner-field",
       viewportClassName: "graph-node-inner-canvas",
-      sceneClassName: "graph-node-inner-surface"
-    }).element;
-    const viewState = this.fieldViewStates.get(node.childrenGraph.id);
-    const camera = new EditorFieldCamera(field, {
+      sceneClassName: "graph-node-inner-surface",
       initialZoom: viewState?.zoom || 1,
+      initialOriginX: viewState?.originX,
+      initialOriginY: viewState?.originY,
+      initialScrollLeft: Number.isFinite(viewState?.originX) ? viewState.scrollLeft : null,
+      initialScrollTop: Number.isFinite(viewState?.originY) ? viewState.scrollTop : null,
+      minZoom: 0.1,
+      maxZoom: 4,
+      gridSize: 18,
       onViewportChange: current => {
         this.fieldViewStates.set(node.childrenGraph.id, {
           zoom: current.zoom,
+          originX: current.originX,
+          originY: current.originY,
           scrollLeft: current.viewport.scrollLeft,
           scrollTop: current.viewport.scrollTop
         });
-        this.#scheduleWires();
+        // Camera transforms are applied in requestAnimationFrame. Rebuild
+        // paths synchronously in that same frame, otherwise SVG wires trail
+        // the scaled node layer by one rendered frame during zoom and pan.
+        this.#renderWires();
       },
       isSpacePressed: () => this.spacePressed
     });
+    const field = fieldHandle.element;
+    const camera = fieldHandle.camera;
     camera.viewport.dataset.graphId = node.childrenGraph.id;
     const context = {
       graph: node.childrenGraph,
       field,
+      fieldHandle,
       camera,
       viewport: camera.viewport,
       extent: camera.extent,
@@ -800,6 +860,25 @@ export class GraphEditor {
 
   #renderInspector() {
     this.inspector.replaceChildren();
+    if (this.selectedEdge) {
+      const { edge, graph } = this.selectedEdge;
+      const index = graph.edges.indexOf(edge);
+      const heading = makeElement("h3", "graph-inspector-title", "Соединение");
+      const metadata = makeElement("dl", "graph-inspector-meta");
+      for (const [label, value] of [
+        ["Источник", edge.from],
+        ["Приёмник", edge.to],
+        ["Канал", edge.channel || "data"],
+        ["Позиция", String(index + 1)]
+      ]) {
+        metadata.append(makeElement("dt", "", label), makeElement("dd", "", value));
+      }
+      const remove = makeElement("button", "graph-inspector-delete", "Удалить соединение");
+      remove.type = "button";
+      remove.addEventListener("click", () => this.removeSelectedEdge());
+      this.inspector.append(heading, metadata, remove);
+      return;
+    }
     const node = this.selectedGraph?.nodes?.find(item => item.id === this.selectedId);
     if (!node) {
       this.inspector.append(makeElement("p", "graph-inspector-empty", "Выбери узел"));
@@ -842,8 +921,12 @@ export class GraphEditor {
   }
 
   selectNode(id, graph = this.graph) {
+    this.selectedEdge = null;
     this.selectedId = id;
-    this.canvas.dispatchEvent(new CustomEvent("graph-selection",{bubbles:true,detail:{selected:Boolean(id),nodeId:id||null}}));
+    this.canvas.dispatchEvent(new CustomEvent("graph-selection", {
+      bubbles: true,
+      detail: { selected: Boolean(id), nodeId: id || null, edgeSelected: false }
+    }));
     this.selectedGraph = graph || this.graph;
     for (const context of this.contexts) {
       for (const [nodeId, element] of context.nodes) {
@@ -852,6 +935,36 @@ export class GraphEditor {
       }
     }
     this.#renderInspector();
+  }
+
+  selectEdge(edge, graph = this.graph) {
+    if (!edge || !graph?.edges?.includes(edge)) return false;
+    this.selectNode(null, graph);
+    this.selectedEdge = { edge, graph };
+    this.#renderInspector();
+    this.canvas.dispatchEvent(new CustomEvent("graph-selection", {
+      bubbles: true,
+      detail: { selected: true, edgeSelected: true, edgeIndex: graph.edges.indexOf(edge) }
+    }));
+    this.#scheduleWires();
+    return true;
+  }
+
+  removeSelectedEdge() {
+    const selection = this.selectedEdge;
+    if (!selection) return false;
+    const index = selection.graph.edges.indexOf(selection.edge);
+    if (index < 0) {
+      this.selectedEdge = null;
+      this.#scheduleWires();
+      return false;
+    }
+    selection.graph.edges.splice(index, 1);
+    this.selectedEdge = null;
+    this.selectNode(null, selection.graph);
+    this.#changed();
+    this.#scheduleWires();
+    return true;
   }
 
   removeNode(id, graph = this.selectedGraph || this.graph) {
@@ -914,9 +1027,29 @@ export class GraphEditor {
       return;
     }
 
-    const outputHandle = event.target.closest?.(".graph-port-output");
+    const pointTargets = typeof document.elementsFromPoint === "function"
+      ? document.elementsFromPoint(event.clientX, event.clientY) : [event.target];
+    const outputHandle = event.target.closest?.(".graph-port-output") ||
+      pointTargets.map(target => target.closest?.(".graph-port-output")).find(Boolean);
+    const edgeHit = event.target.closest?.("path.graph-edge-hit[data-edge-index]");
+    if (edgeHit && !outputHandle) {
+      const context = edgeHit.__graphContext;
+      const edge = edgeHit.__graphEdge;
+      if (context && edge && context.graph.edges.includes(edge)) {
+        this.selectEdge(edge, context.graph);
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+
     if (outputHandle) {
-      const context = this.nodeContexts.get(nodeElement);
+      // The SVG wire hit plane sits above the node layer. When a wire overlaps
+      // an output port, elementsFromPoint() still finds that port, but the
+      // original event target is the SVG path and has no graph-node ancestor.
+      // Resolve the source node from the discovered port, not event.target.
+      const outputNodeElement = outputHandle.closest?.(".graph-node") || nodeElement;
+      const context = this.nodeContexts.get(outputNodeElement);
       const node = context?.graph.nodes.find(item => item.id === outputHandle.dataset.nodeId);
       const index = Number(outputHandle.dataset.portIndex);
       const port = node?.outputs?.[index];
@@ -967,6 +1100,7 @@ export class GraphEditor {
       moved: false
     };
     nodeElement.classList.add("is-dragging");
+    context.nodeLayer.classList.add("has-dragging-node");
     try { this.canvas.setPointerCapture(event.pointerId); } catch {}
     event.preventDefault();
     event.stopPropagation();
@@ -1007,7 +1141,10 @@ export class GraphEditor {
   #pointerUp(event) {
     if (this.connection && this.connection.pointerId !== event.pointerId) return;
     if (this.connection) {
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".graph-port-input");
+      const pointTargets = typeof document.elementsFromPoint === "function"
+        ? document.elementsFromPoint(event.clientX, event.clientY)
+        : [document.elementFromPoint(event.clientX, event.clientY)].filter(Boolean);
+      const target = pointTargets.map(element => element.closest?.(".graph-port-input")).find(Boolean) || null;
       if (target) {
         const targetNode = target.closest(".graph-node");
         const context = this.nodeContexts.get(targetNode);
@@ -1051,6 +1188,7 @@ export class GraphEditor {
     if (this.drag && this.drag.pointerId === event.pointerId) {
       const { id, context, moved } = this.drag;
       context.nodes.get(id)?.classList.remove("is-dragging");
+      context.nodeLayer.classList.remove("has-dragging-node");
       this.drag = null;
       if (moved) this.#changed();
       this.#scheduleWires();
@@ -1060,6 +1198,7 @@ export class GraphEditor {
   #cancelInteraction() {
     if (this.drag) {
       this.drag.context.nodes.get(this.drag.id)?.classList.remove("is-dragging");
+      this.drag.context.nodeLayer.classList.remove("has-dragging-node");
       if (this.drag.moved) this.#changed();
     }
     this.drag = null;
@@ -1132,6 +1271,15 @@ export class GraphEditor {
     return result;
   }
 
+  #wirePathData(context, from, to) {
+    const edgeGap = 18 / Math.max(0.1, context.zoom || 1);
+    const startX = from.x + edgeGap;
+    const endX = to.x - edgeGap;
+    const bend = Math.max(48, Math.abs(endX - startX) * 0.45);
+    return "M " + startX + " " + from.y + " C " + (startX + bend) + " " + from.y +
+      ", " + (endX - bend) + " " + to.y + ", " + endX + " " + to.y;
+  }
+
   #renderWires() {
     for (const context of this.contexts) {
       const fragment = document.createDocumentFragment();
@@ -1140,24 +1288,39 @@ export class GraphEditor {
         const from = this.#portCenter(context, edge, "output", anchorCache);
         const to = this.#portCenter(context, edge, "input", anchorCache);
         if (!from || !to) return;
-        const bend = Math.max(48, Math.abs(to.x - from.x) * 0.45);
-        const path = makeSvgElement("path", {
-          d: "M " + from.x + " " + from.y + " C " + (from.x + bend) + " " + from.y +
-            ", " + (to.x - bend) + " " + to.y + ", " + to.x + " " + to.y,
-          class: "graph-edge " + ((edge.channel || "data") === EXECUTION ? "is-execution" : "is-data"),
-          "data-edge-index": index
+        const selected = this.selectedEdge?.graph === context.graph &&
+          this.selectedEdge.edge === edge;
+        const edgeClass = (edge.channel || "data") === EXECUTION ? "is-execution" : "is-data";
+        const data = this.#wirePathData(context, from, to);
+
+        // A wide, transparent stroke is the actual pointer target. Its endpoints
+        // stop outside the port circles so connecting/dragging ports remains reliable.
+        const hit = makeSvgElement("path", {
+          d: data,
+          class: "graph-edge-hit" + (selected ? " is-selected" : ""),
+          "data-edge-index": index,
+          "aria-label": "Соединение " + (index + 1) + ". Нажмите для выбора, Delete для удаления",
+          tabindex: "0",
+          focusable: "true",
+          "data-editor-field-interactive": "true"
         });
-        path.__graphContext = context;
-        fragment.append(path);
+        hit.__graphContext = context;
+        hit.__graphEdge = edge;
+
+        const visible = makeSvgElement("path", {
+          d: data,
+          class: "graph-edge " + edgeClass + (selected ? " is-selected" : ""),
+          "aria-hidden": "true"
+        });
+        visible.style.pointerEvents = "none";
+        fragment.append(visible, hit);
       });
       if (this.connection?.context === context) {
         const from = this.#portCenter(context, this.connection, "output", anchorCache);
         const to = this.connection.point;
         if (from && to) {
-          const bend = Math.max(48, Math.abs(to.x - from.x) * 0.45);
           fragment.append(makeSvgElement("path", {
-            d: "M " + from.x + " " + from.y + " C " + (from.x + bend) + " " + from.y +
-              ", " + (to.x - bend) + " " + to.y + ", " + to.x + " " + to.y,
+            d: this.#wirePathData(context, from, to),
             class: "graph-edge is-preview " +
               (this.connection.channel === EXECUTION ? "is-execution" : "is-data")
           }));
@@ -1185,10 +1348,11 @@ export class GraphEditor {
 
   destroy() {
     this.abort.abort();
+    this.toolboxAbort.abort();
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.history.dispose();
-    for (const context of this.contexts) context.camera.destroy();
+    for (const context of this.contexts) context.fieldHandle.destroy();
     this.contexts.clear();
   }
 }

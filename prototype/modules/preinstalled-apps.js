@@ -1,4 +1,4 @@
-import { compareBapVersions } from "./bap-manifest-validator.js";
+import { compareBapVersions } from "./bap-manifest-validator.js?v=0.1.1";
 
 /**
  * Provision signed .bap applications declared by the trusted base-image catalogue.

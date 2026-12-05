@@ -1,6 +1,6 @@
 import { applyDisplayEffects } from "./display-effects.js";
 import { captureSharedElement, transitionSharedElement } from "./animation.js?v=0.2.0";
-import { createEditorFieldElement } from "./editor-field.js";
+import { createEditorFieldElement, EditorFieldCamera, getEditorFieldParts } from "./editor-field.js?v=0.1.1";
 import { KernelError } from "./contracts.js";
 
 function renderNode(node, documentRef, raw = false) {
@@ -13,10 +13,16 @@ function renderNode(node, documentRef, raw = false) {
     case "Column":
       element = documentRef.createElement("div");
       element.className = "design-column";
+      if (typeof props.className === "string" && /^[a-zA-Z0-9 _-]{1,80}$/.test(props.className)) {
+        element.classList.add(...props.className.split(/\s+/).filter(Boolean));
+      }
       break;
     case "Row":
       element = documentRef.createElement("div");
       element.className = "design-row";
+      if (typeof props.className === "string" && /^[a-zA-Z0-9 _-]{1,80}$/.test(props.className)) {
+        element.classList.add(...props.className.split(/\s+/).filter(Boolean));
+      }
       break;
     case "Text": {
       element = documentRef.createElement("p");
@@ -104,6 +110,54 @@ function renderNode(node, documentRef, raw = false) {
       input.dataset.seedInput = "true";
       if (props.fieldKey) input.dataset.graphField = props.fieldKey;
       element.append(caption, input);
+      break;
+    }
+    case "VerticalSlider": {
+      const min = Number(props.min ?? 0), max = Number(props.max ?? 1);
+      const value = Number(props.value ?? max), step = Number(props.step ?? 0.01);
+      if (![min, max, value, step].every(Number.isFinite) || max <= min || step <= 0 ||
+          value < min || value > max || typeof props.fieldKey !== "string") {
+        throw new KernelError("EINVAL", "VerticalSlider range is invalid");
+      }
+      const percent = (value - min) / (max - min) * 100;
+      const label = String(props.label || "Volume");
+      element = documentRef.createElement("label");
+      element.className = "md3-vertical-slider-field";
+      element.style.setProperty("--slider-progress", percent + "%");
+      const control = documentRef.createElement("span");
+      control.className = "md3-vertical-slider-control";
+      control.setAttribute("aria-hidden", "true");
+      const track = documentRef.createElement("span");
+      track.className = "md3-vertical-slider-track";
+      const fill = documentRef.createElement("span");
+      fill.className = "md3-vertical-slider-fill";
+      const thumb = documentRef.createElement("span");
+      thumb.className = "md3-vertical-slider-thumb";
+      track.append(fill, thumb);
+      control.append(track);
+      const input = documentRef.createElement("input");
+      input.type = "range"; input.className = "md3-vertical-slider";
+      input.min = String(min); input.max = String(max); input.step = String(step);
+      input.value = String(value); input.disabled = props.disabled === true;
+      input.dataset.graphField = props.fieldKey;
+      input.setAttribute("aria-label", label);
+      input.setAttribute("aria-valuetext", Math.round(percent) + "%");
+      input.style.writingMode = "vertical-lr";
+      input.style.direction = "rtl";
+      input.addEventListener("input", () => {
+        const next = (Number(input.value) - min) / (max - min) * 100;
+        element.style.setProperty("--slider-progress", next + "%");
+        input.setAttribute("aria-valuetext", Math.round(next) + "%");
+      });
+      control.append(input);
+      if (props.showLabel !== false) {
+        const caption = documentRef.createElement("span");
+        caption.className = "md3-vertical-slider-label";
+        caption.textContent = label;
+        element.append(control, caption);
+      } else {
+        element.append(control);
+      }
       break;
     }
     case "Select": {
@@ -195,12 +249,18 @@ function renderNode(node, documentRef, raw = false) {
     }
     case "EditorField": {
       const nested = props.variant === "nested";
-      element = createEditorFieldElement(documentRef, {
+      const parts = createEditorFieldElement(documentRef, {
         label: String(props.label || (nested ? "Вложенный граф" : "Рабочая область графа")),
         fieldClassName: nested ? "graph-node-inner-field" : "graph-editor-field",
         viewportClassName: nested ? "graph-node-inner-canvas" : "",
         sceneClassName: nested ? "graph-node-inner-surface" : ""
-      }).element;
+      });
+      element = parts.element;
+      element.dataset.editorFieldMinZoom = String(props.minZoom ?? 0.1);
+      element.dataset.editorFieldMaxZoom = String(props.maxZoom ?? 4);
+      element.dataset.editorFieldInitialZoom = String(props.initialZoom ?? 1);
+      element.dataset.editorFieldGridSize = String(props.gridSize ?? (nested ? 18 : 22));
+      childHost = parts.nodeLayer;
       break;
     }
     case "Popup": {
@@ -301,6 +361,8 @@ export class UiDesignPipeline {
   #router;
   #session;
   #document;
+  #authorize;
+  #editorFields = new Map();
   #lastTree = null;
   #lastTarget = null;
   #themeHandler = "com.system.md3";
@@ -318,18 +380,20 @@ export class UiDesignPipeline {
   #documentChangeListener;
   #documentKeyDownListener;
 
-  constructor({ router, session, documentRef = globalThis.document }) {
+  constructor({ router, session, documentRef = globalThis.document, authorize = null }) {
     if (!router || typeof router.process !== "function" || !session) {
       throw new TypeError("UiDesignPipeline requires Router API and a client session");
     }
     this.#router = router;
     this.#session = session;
     this.#document = documentRef;
+    this.#authorize = typeof authorize === "function" ? authorize : null;
     this.#documentClickListener = event => this.#forwardDesignClick(event);
     this.#documentChangeListener = event => this.#forwardDesignChange(event);
     this.#documentKeyDownListener = event => this.#forwardDesignKeyDown(event);
     this.#document?.addEventListener?.("click", this.#documentClickListener, true);
     this.#document?.addEventListener?.("change", this.#documentChangeListener, true);
+    this.#document?.addEventListener?.("input", this.#documentChangeListener, true);
     this.#document?.addEventListener?.("keydown", this.#documentKeyDownListener, true);
     this.#unsubscribeGraph = this.#router.subscribeVisualGraph?.(() => {
       Promise.resolve().then(() => this.#rerenderSurfaces())
@@ -610,6 +674,7 @@ export class UiDesignPipeline {
       if (child.parentId === state.id) this.closePopup(child.handle, session);
     }
     state.closed = true;
+    this.#disposeEditorFields(state.host, session);
     this.#popups.delete(state.id);
     this.#surfaces.delete(state.host);
     this.#renderSequences.set(state.host, ++this.#renderSequence);
@@ -697,6 +762,97 @@ export class UiDesignPipeline {
     panel.style.top = top + "px";
   }
 
+  #assertEditorFieldAccess(session) {
+    let allowed = session === this.#session;
+    if (this.#authorize) {
+      try { allowed = this.#authorize(session) === true; }
+      catch { allowed = false; }
+    }
+    if (!session || !allowed) {
+      throw new KernelError("EACCES", "EditorField requires the caller's ui.design capability");
+    }
+  }
+
+  #registerEditorField(parts, cameraOptions, session) {
+    const existing = this.#editorFields.get(parts.element);
+    if (existing) {
+      if (existing.session !== session) {
+        throw new KernelError("EACCES", "EditorField belongs to another application session");
+      }
+      return existing.handle;
+    }
+    const camera = new EditorFieldCamera(parts.element, {
+      minZoom: 0.1,
+      maxZoom: 4,
+      initialZoom: 1,
+      gridSize: 22,
+      ...cameraOptions
+    });
+    const handle = Object.freeze({
+      ...parts,
+      camera,
+      destroy: () => this.releaseEditorField(parts.element, session)
+    });
+    this.#editorFields.set(parts.element, { handle, session });
+    return handle;
+  }
+
+  createEditorField(options = {}, session = this.#session) {
+    this.#assertEditorFieldAccess(session);
+    if (!this.#document?.createElement || !this.#document?.createElementNS) {
+      throw new KernelError("ENOSYS", "EditorField requires a host document");
+    }
+    const parts = createEditorFieldElement(this.#document, options);
+    return this.#registerEditorField(parts, options.camera || options, session);
+  }
+
+  attachEditorField(field, options = {}, session = this.#session) {
+    this.#assertEditorFieldAccess(session);
+    const parts = getEditorFieldParts(field);
+    return this.#registerEditorField(parts, options.camera || options, session);
+  }
+
+  releaseEditorField(fieldOrHandle, session = this.#session) {
+    const field = fieldOrHandle?.element || fieldOrHandle;
+    const record = this.#editorFields.get(field);
+    if (!record) return false;
+    if (record.session !== session) {
+      throw new KernelError("EACCES", "EditorField belongs to another application session");
+    }
+    record.handle.camera.destroy();
+    this.#editorFields.delete(field);
+    return true;
+  }
+
+  #disposeEditorFields(target, session = null) {
+    for (const [field, record] of this.#editorFields) {
+      if (session && record.session !== session) continue;
+      if (target && field !== target && !target.contains?.(field)) continue;
+      record.handle.camera.destroy();
+      this.#editorFields.delete(field);
+    }
+  }
+
+  #activateEditorFields(root, session) {
+    const fields = [
+      ...(root?.dataset?.systemUiComponent === "EditorField" ? [root] : []),
+      ...Array.from(root?.querySelectorAll?.("*") || []).filter(field =>
+        field.dataset?.systemUiComponent === "EditorField")
+    ];
+    for (const field of fields) {
+      const gridSize = Number(field.dataset?.editorFieldGridSize);
+      const minZoom = Number(field.dataset?.editorFieldMinZoom);
+      const maxZoom = Number(field.dataset?.editorFieldMaxZoom);
+      const initialZoom = Number(field.dataset?.editorFieldInitialZoom);
+      this.attachEditorField(field, {
+        gridSize: Number.isFinite(gridSize) && gridSize > 0 ? gridSize : 22,
+        minZoom: Number.isFinite(minZoom) && minZoom > 0 ? minZoom : 0.1,
+        maxZoom: Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 4,
+        initialZoom: Number.isFinite(initialZoom) && initialZoom > 0 ? initialZoom : 1
+      }, session);
+    }
+  }
+
   async render(tree, target, session = this.#session) {
     const renderSequence = ++this.#renderSequence;
     const mount = normalizeTarget(target, this.#document);
@@ -714,6 +870,7 @@ export class UiDesignPipeline {
     } catch (error) {
       if (error?.code !== "ENOTCONN") throw error;
       if (this.#renderSequences.get(mount) !== renderSequence) return null;
+      this.#disposeEditorFields(mount, session);
       mount.replaceChildren();
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
@@ -722,6 +879,7 @@ export class UiDesignPipeline {
     }
     if (this.#renderSequences.get(mount) !== renderSequence) return null;
     if (graphResult === null || graphResult === undefined) {
+      this.#disposeEditorFields(mount, session);
       mount.replaceChildren();
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
@@ -756,8 +914,10 @@ export class UiDesignPipeline {
     if (previousOverlay && !nextOverlay) {
       // Keep the old surface above the newly-rendered button until the reverse
       // shared-element animation has returned to its original anchor.
+      this.#disposeEditorFields(mount, session);
       mount.replaceChildren(surface, previousOverlay);
       this.#restoreScrollState(mount, scrollState);
+      this.#activateEditorFields(surface, session);
       const targetAnchor = this.#findAnchor(surface, previousAnchorId);
       if (closingSnapshot && targetAnchor) {
         void transitionSharedElement(closingSnapshot, targetAnchor, {
@@ -766,8 +926,10 @@ export class UiDesignPipeline {
         }).finally(() => previousOverlay.remove());
       } else previousOverlay.remove();
     } else {
+      this.#disposeEditorFields(mount, session);
       mount.replaceChildren(surface);
       this.#restoreScrollState(mount, scrollState);
+      this.#activateEditorFields(surface, session);
       if (nextOverlay) {
         const anchor = this.#findAnchor(surface, nextAnchorId);
         this.#positionAnchoredDialog(nextOverlay, anchor, mount);
@@ -859,6 +1021,7 @@ export class UiDesignPipeline {
     for (const popup of [...this.#popups.values()]) {
       if (popup.ownerTarget === mount) this.closePopup(popup.handle, session);
     }
+    this.#disposeEditorFields(mount, session);
     this.#surfaces.delete(mount);
     mount.querySelector?.("[data-design-anchored-dialog]")?.remove?.();
     this.#renderSequences.set(mount, ++this.#renderSequence);
@@ -874,6 +1037,7 @@ export class UiDesignPipeline {
     for (const popup of [...this.#popups.values()]) {
       if (popup.session === session) this.closePopup(popup.handle, session);
     }
+    this.#disposeEditorFields(null, session);
     let released = 0;
     for (const [mount, surface] of this.#surfaces) {
       if (surface.session !== session) continue;
@@ -891,8 +1055,10 @@ export class UiDesignPipeline {
   dispose() {
     this.#renderSequence++;
     for (const popup of [...this.#popups.values()]) this.closePopup(popup.handle, popup.session);
+    this.#disposeEditorFields(null);
     this.#document?.removeEventListener?.("click", this.#documentClickListener, true);
     this.#document?.removeEventListener?.("change", this.#documentChangeListener, true);
+    this.#document?.removeEventListener?.("input", this.#documentChangeListener, true);
     this.#document?.removeEventListener?.("keydown", this.#documentKeyDownListener, true);
     this.#unsubscribeGraph?.();
     this.#unsubscribeGraph = null;
