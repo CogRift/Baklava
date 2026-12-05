@@ -17,6 +17,14 @@ function fakeActionLabel(capability, locale) {
 
 export function permissionScopeDescription(capability, scope = {}, locale = "ru") {
   const en = locale === "en";
+  if (capability === "process.memory.grow") {
+    const bytes = Number(scope.bytes);
+    if (!Number.isSafeInteger(bytes) || bytes < 1) return "";
+    const amount = (bytes / (1024 * 1024)).toFixed(1);
+    return en
+      ? "Additional memory requested: " + amount + " MiB"
+      : "Запрошено дополнительно: " + amount + " МиБ";
+  }
   if (capability === "network.egress") {
     const origin = typeof scope.origin === "string" ? scope.origin : "";
     const methods = Array.isArray(scope.methods) ? scope.methods.join(", ") : "";
@@ -27,8 +35,19 @@ export function permissionScopeDescription(capability, scope = {}, locale = "ru"
   }
   if (capability === "files.user.read" || capability === "files.user.write") {
     return en
-      ? "Scope: private app-data · " + (capability.endsWith(".read") ? "read" : "write")
-      : "Область: собственное хранилище приложения · " + (capability.endsWith(".read") ? "чтение" : "запись");
+      ? "Legacy compatibility scope: the app already owns its private data tree"
+      : "Устаревшая область совместимости: собственные данные уже принадлежат приложению";
+  }
+  if (capability === "files.home.read" || capability === "files.home.write") {
+    return en
+      ? "Scope: this user's home folder only · " + (capability.endsWith(".read") ? "read" : "write")
+      : "Область: только личная папка этого пользователя · " + (capability.endsWith(".read") ? "чтение" : "запись");
+  }
+  if (capability === "files.app.read" || capability === "files.app.write") {
+    const appId = typeof scope.targetAppId === "string" ? scope.targetAppId : "";
+    return appId
+      ? (en ? "Target application: " : "Целевое приложение: ") + appId + " · " + (capability.endsWith(".read") ? (en ? "read" : "чтение") : (en ? "write" : "запись"))
+      : (en ? "A specific target application is required" : "Требуется указать конкретное целевое приложение");
   }
   if (capability === "audio.out.speaker" && scope.path) {
     return en ? "Audio route: " + scope.path : "Аудиовыход: " + scope.path;
@@ -52,6 +71,7 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
   let statusMessage = "";
   let polling = false;
   let disposed = false;
+  let popup = null;
 
   function makeTree() {
     const descriptor = findAppPermission(current.capability);
@@ -80,9 +100,23 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     }
 
     const requestBody = locale === "en"
-      ? current.appName + " requests access to " + permissionName.toLowerCase() + "."
-      : current.appName + " запрашивает доступ: " + permissionName.toLowerCase() + ".";
-    const actions = [
+      ? current.appName + " requests permission to use:"
+      : current.appName + " запрашивает разрешение на использование:";
+    const memoryGrowth = current.capability === "process.memory.grow";
+    const actions = memoryGrowth ? [
+      Button({
+        label: locale === "en" ? "Allow this allocation" : "Только для этой аллокации",
+        variant: "filled", action: "permission-memory-once", disabled: busy
+      }),
+      Button({
+        label: locale === "en" ? "Always for this app" : "Всегда для приложения",
+        variant: "outlined", action: "permission-memory-always", disabled: busy
+      }),
+      Button({
+        label: locale === "en" ? "Deny" : "Запретить",
+        variant: "text", action: "permission-memory-deny", disabled: busy
+      })
+    ] : [
       Button({ label: locale === "en" ? "Allow" : "Разрешить", variant: "filled", action: "permission-allow", disabled: busy }),
       Button({ label: locale === "en" ? "Deny" : "Запретить", variant: "text", action: "permission-deny", disabled: busy })
     ];
@@ -95,7 +129,11 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
       }));
     }
     const scopeDescription = permissionScopeDescription(current.capability, current.scope, locale);
-    const dialogChildren = [];
+    const dialogChildren = [
+      Column([
+        Text({ value: permissionName, tone: "primary", size: "large" })
+      ])
+    ];
     if (statusMessage) {
       dialogChildren.push(Column([
         Text({ value: statusMessage, tone: "muted", size: "small" })
@@ -115,21 +153,33 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
 
   async function render() {
     if (disposed) return;
+    // The root remains a hidden event endpoint. Design owns the portal layer and
+    // bridges actions from its separate DOM surface back to this exact app session.
+    root.hidden = true;
     if (!current) {
-      root.hidden = true;
+      const previous = popup;
+      popup = null;
+      previous?.close?.();
       root.replaceChildren();
       return;
     }
-    root.hidden = false;
-    await core.design.render(makeTree(), root, session);
-    root.dataset.permissionRequest = current.requestId;
-    // Bind actions to the concrete MD3 controls produced by the system renderer.
-    // The overlay is re-rendered for every state change, so listeners never outlive a view.
-    for (const button of root.querySelectorAll("button[data-component='Button'][data-action]")) {
-      button.addEventListener("click", () => {
-        void handleAction(button.dataset.action);
-      });
+    const tree = makeTree();
+    if (popup) {
+      try {
+        await popup.update(tree);
+        root.dataset.permissionRequest = current.requestId;
+        return;
+      } catch (error) {
+        if (error?.code !== "ESTALE") throw error;
+        popup = null;
+      }
     }
+    popup = await core.design.openPopup(tree, root, session, {
+      modal: true,
+      dismissOnEscape: false,
+      dismissOnOutside: false
+    });
+    root.dataset.permissionRequest = current.requestId;
   }
 
   async function poll() {
@@ -163,32 +213,41 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     }
   }
 
-  async function decide(approved, mockId = null) {
+  async function decide(approved, mockId = null, choice = null) {
     if (!current || busy) return;
     busy = true;
-    statusMessage = locale === "en" ? "Saving decision…" : "Сохраняем решение…";
     const request = current;
-    await render();
+
+    // Close immediately. Do not flash an intermediate "granting/saving" screen.
+    // The Kernel commits the decision while the overlay stays hidden.
+    current = null;
+    selectingMock = false;
+    selectedMockId = "";
+    statusMessage = "";
+    root.hidden = true;
+    const activePopup = popup;
+    popup = null;
+    activePopup?.close?.();
+    root.replaceChildren();
+
     try {
       const result = await core.kernel.router.process(session, "system.permissions", {
         action: "decide",
         requestId: request.requestId,
         capability: request.capability,
         approved,
+        choice: choice || undefined,
         mock: Boolean(approved && mockId),
         mockId: mockId || undefined
       });
       if (result?.status !== (approved ? "granted" : "denied")) {
-        throw new Error(locale === "en" ? "Kernel did not confirm the permission decision" : "Ядро не подтвердило решение о разрешении");
+        throw new Error(locale === "en"
+          ? "Kernel did not confirm the permission decision"
+          : "Ядро не подтвердило решение о разрешении");
       }
-      if (current?.requestId === request.requestId) {
-        current = null;
-        await render();
-      }
-      selectingMock = false;
-      selectedMockId = "";
-      statusMessage = "";
     } catch (error) {
+      // Reopen only if validation or durable persistence genuinely failed.
+      current = request;
       statusMessage = (locale === "en" ? "Could not save decision: " : "Не удалось сохранить решение: ") +
         String(error?.message || error);
       console.error("Permission decision failed", error);
@@ -199,14 +258,32 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     }
   }
 
-  async function handleAction(action) {
+  async function handleAction(action, event) {
     if (busy || !current) return;
+    // Permission decisions are security-sensitive: synthetic .click()/dispatchEvent
+    // calls from script must never be accepted as user consent.
+    if (event?.isTrusted !== true) {
+      statusMessage = locale === "en"
+        ? "Untrusted event: no permission decision was made."
+        : "Недоверенное событие: решение о разрешении не принято.";
+      render().catch(error => console.error(error));
+      return;
+    }
     switch (action) {
       case "permission-allow":
         decide(true).catch(error => console.error(error));
         break;
       case "permission-deny":
         decide(false).catch(error => console.error(error));
+        break;
+      case "permission-memory-once":
+        decide(true, null, "once").catch(error => console.error(error));
+        break;
+      case "permission-memory-always":
+        decide(true, null, "always").catch(error => console.error(error));
+        break;
+      case "permission-memory-deny":
+        decide(false, null, "deny").catch(error => console.error(error));
         break;
       case "permission-fake":
         selectingMock = true;
@@ -224,22 +301,39 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     }
   }
 
+  function handleDesignAction(event) {
+    const detail = event.detail || {};
+    if (detail.action) void handleAction(detail.action, detail.originalEvent);
+  }
+
+  function handleDesignChange(event) {
+    if (event.detail?.fieldKey === "permission-mock-source") {
+      handleChange(event.detail.originalEvent);
+    }
+  }
+
   function handleChange(event) {
     if (event.target?.matches?.('[data-graph-field="permission-mock-source"]')) {
       selectedMockId = event.target.value;
-      const apply = root.querySelector('[data-action="permission-fake-apply"]');
+      const host = event.target.closest?.(".md3-popup-host");
+      const apply = host?.querySelector?.('[data-action="permission-fake-apply"]');
       if (apply) apply.disabled = !selectedMockId || busy;
     }
   }
 
-  root.addEventListener("change", handleChange);
+  root.addEventListener("baklava:design-action", handleDesignAction);
+  root.addEventListener("baklava:design-change", handleDesignChange);
   const timer = setInterval(poll, Math.max(250, pollInterval));
   poll().catch(error => console.error(error));
 
   return () => {
     disposed = true;
     clearInterval(timer);
-    root.removeEventListener("change", handleChange);
+    root.removeEventListener("baklava:design-action", handleDesignAction);
+    root.removeEventListener("baklava:design-change", handleDesignChange);
+    const activePopup = popup;
+    popup = null;
+    activePopup?.close?.();
     root.hidden = true;
     root.replaceChildren();
   };

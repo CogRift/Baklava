@@ -1,0 +1,311 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ActivityManager } from "../modules/activity-manager.js";
+
+function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false } = {}) {
+  const registered = new Map();
+  const launched = [];
+  const childCleanups = new Map();
+  const terminated = [];
+  let processSequence = 0;
+  let now = 100;
+  const activityLayer = {
+    clientWidth: 1000, clientHeight: 700,
+    ownerDocument: {
+      createElement() {
+        return {
+          style: {}, dataset: {}, removed: false, parentElement: null, ownerDocument: this,
+          clientWidth: 1000, clientHeight: 700, children: [],
+          append(...items) { for (const item of items) { item.parentElement = this; this.children.push(item); } },
+          remove() { this.removed = true; this.parentElement?.children?.splice(this.parentElement.children.indexOf(this), 1); },
+          querySelector(selector) {
+            if (selector === "[data-baklava-activity-layer]") return this.children.find(item => item.dataset?.baklavaActivityLayer === "true") || null;
+            return null;
+          }
+        };
+      }
+    },
+    append(element) { element.parentElement = this; }
+  };
+  const windows = {
+    registerApp(manifest, mount) { registered.set(manifest.id, { manifest, mount }); },
+    unregisterApp(id) { registered.delete(id); },
+    launch(id, options) {
+      launched.push({ id, options });
+      return "window-" + launched.length;
+    },
+    getActivityHost(processId) {
+      return processId === "consumer-process" ? { activityLayer } : null;
+    },
+    registerChildCleanup(processId, cleanup) {
+      if (processId !== "consumer-process") return null;
+      childCleanups.set(processId, cleanup);
+      return () => childCleanups.delete(processId);
+    },
+    async closeProcess(processId) { return processId === "child-1"; }
+  };
+  const systemServices = {
+    processStatus(session) {
+      if (!session?.processId) throw Object.assign(new Error("stale session"), { code: "ESTALE" });
+      return { processId: session.processId, state: "running" };
+    },
+    processStart(descriptor) {
+      processSequence++;
+      return {
+        appId: descriptor.appId, uid: descriptor.uid,
+        processId: "child-" + processSequence, args: descriptor.args
+      };
+    },
+    processAttachRuntime() { return true; },
+    processAccountExecution() {},
+    processTerminate(session, reason) { terminated.push({ session, reason }); }
+  };
+  const core = { policy: { check: () => grant } };
+  const mounted = [];
+  const localeUpdates = [];
+  const loadedEntries = [];
+  const manager = new ActivityManager({
+    core, windows, systemServices,
+    now: () => now,
+    createApplicationApi: (_core, options) => ({ appId: options.appId }),
+    createApplicationApiShape: () => ({ activities: [
+      "startActivity", "finishActivity", "embedActivity", "updateEmbeddedSurface", "unembedActivity"
+    ] }),
+    mountSandboxedApplication: async options => {
+      mounted.push(options);
+      const dispose = () => { dispose.disposed = true; };
+      dispose.setLocale = locale => { dispose.locale = locale; localeUpdates.push(locale.locale); return true; };
+      return dispose;
+    }
+  });
+  const inputSchema = {
+    type: "object",
+    properties: {
+      itemId: { type: "string", minLength: 1, maxLength: 32 },
+      page: { type: "integer", minimum: 1, maximum: 10 }
+    },
+    required: ["itemId"], additionalProperties: false
+  };
+  const record = {
+    id: "com.target",
+    name: "Target",
+    version: "1.0.0",
+    defaultRoles: multipleScreens ? ["desktop"] : [],
+    activities: [
+      { id: "main", entry: "code/main.js", exported: true, embeddable: false,
+        embeddableTo: [], screen: multipleScreens, defaultRoles: multipleScreens ? ["desktop"] : [],
+        actions: [], mimeTypes: [], launchMode: "singleTask", inputSchema: null },
+      { id: "details", entry: "code/details.js", exported: true, embeddable: true,
+        embeddableTo: multipleScreens ? ["com.consumer", "com.target"] : embeddableTo,
+        screen: multipleScreens, defaultRoles: [], actions: ["com.example.action.SHOW_DETAILS"],
+        mimeTypes: ["application/x-item"], launchMode: "standard", inputSchema },
+      ...(multipleScreens ? [
+        { id: "preferences", entry: "code/preferences.js", exported: true, embeddable: true,
+          embeddableTo: ["com.target"], screen: true, defaultRoles: [], actions: [], mimeTypes: [],
+          launchMode: "standard", inputSchema: null },
+        { id: "help", entry: "code/help.js", exported: false, embeddable: true,
+          embeddableTo: ["com.target"], screen: true, defaultRoles: [], actions: [], mimeTypes: [],
+          launchMode: "standard", inputSchema: null }
+      ] : [])
+    ]
+  };
+  const targetSession = { appId: record.id, uid: "local", processId: "target-root" };
+  const packageOptions = {
+    record, session: targetSession,
+    getLocalization: async locale => ({ locale: locale || "ru" }),
+    windowProcessOptions: (session, args) => ({ session, args })
+  };
+  if (lazyModules) {
+    packageOptions.loadModules = async entry => {
+      loadedEntries.push(entry);
+      return { modules: { [entry]: "export function mount() {}" }, styles: "" };
+    };
+  } else {
+    packageOptions.modules = Object.fromEntries(record.activities.map(activity => [activity.entry, ""]));
+  }
+  manager.registerPackage(packageOptions);
+  return {
+    manager, windows, registered, launched, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
+    documentRef: activityLayer.ownerDocument,
+    caller: { appId: "com.consumer", uid: "local", processId: "consumer-process" },
+    advance(ms) { now += ms; }
+  };
+}
+
+test("Activity manifest registration creates a launchable window entry for each activity", () => {
+  const env = fixture();
+  assert.ok(env.registered.has("com.target"));
+  assert.ok(env.registered.has("com.target::activity::details"));
+});
+
+test("explicit Activity launch validates typed data and passes origin plus arguments", async () => {
+  const env = fixture();
+  const result = await env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "item-42", page: 2 }
+  });
+  assert.equal(result.windowId, "window-1");
+  assert.equal(result.activityId, "details");
+  assert.equal(env.launched[0].id, "com.target::activity::details");
+  assert.deepEqual(env.launched[0].options.args, {
+    activityId: "details",
+    intent: { action: null, mimeType: null, data: { itemId: "item-42", page: 2 } },
+    origin: { appId: "com.consumer", uid: "local" }
+  });
+  assert.equal(env.launched[0].options.singleton, false);
+});
+
+test("Activity launch rejects malformed typed input and undeclared target", async () => {
+  const env = fixture();
+  await assert.rejects(env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: 7 }
+  }), error => error.code === "EINVAL");
+  await assert.rejects(env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "private"
+  }), error => error.code === "ENOENT");
+  assert.equal(env.launched.length, 0);
+});
+
+test("action and MIME intents resolve declared activity handlers", async () => {
+  const env = fixture();
+  const result = await env.manager.startActivity(env.caller, {
+    action: "com.example.action.SHOW_DETAILS",
+    mimeType: "application/x-item",
+    data: { itemId: "abc" }
+  });
+  assert.equal(result.activityId, "details");
+  assert.equal(env.launched.length, 1);
+});
+
+test("embedded Activity requires source opt-in, allowlist and exact destination grant", async () => {
+  const denied = fixture({ grant: false });
+  await assert.rejects(denied.manager.embedActivity(
+    denied.caller, { appId: "com.target", activityId: "details" },
+    "slot-a", { x: 0, y: 0, width: 300, height: 200, viewportWidth: 1000, viewportHeight: 700 }
+  ), error => error.code === "EACCES");
+
+  const wrongRelationship = fixture({ grant: true, embeddableTo: ["com.other"] });
+  await assert.rejects(wrongRelationship.manager.embedActivity(
+    wrongRelationship.caller, { appId: "com.target", activityId: "details" },
+    "slot-a", { x: 0, y: 0, width: 300, height: 200, viewportWidth: 1000, viewportHeight: 700 }
+  ), error => error.code === "EACCES");
+});
+
+test("embedded Activity mounts as a separate surface and updates geometry through owner session", async () => {
+  const env = fixture();
+  const bounds = { x: 20, y: 30, width: 300, height: 200, viewportWidth: 1000, viewportHeight: 700 };
+  const result = await env.manager.embedActivity(
+    env.caller, { appId: "com.target", activityId: "details", data: { itemId: "x" } },
+    "slot-b", bounds
+  );
+  assert.equal(result.surfaceId, "surface-1");
+  assert.equal(env.mounted.length, 1);
+  assert.equal(env.mounted[0].entry, "code/details.js");
+  assert.equal(env.mounted[0].session.appId, "com.target");
+  assert.deepEqual(env.mounted[0].session.args.origin, { appId: "com.consumer", uid: "local" });
+
+  env.advance(50);
+  assert.deepEqual(env.manager.updateEmbeddedSurface(env.caller, result.surfaceId, {
+    ...bounds, x: 100
+  }), { surfaceId: result.surfaceId, updated: true });
+  assert.throws(() => env.manager.updateEmbeddedSurface(
+    { ...env.caller, processId: "different-process" }, result.surfaceId, bounds
+  ), error => error.code === "ESTALE");
+
+  const removed = await env.manager.unembedActivity(env.caller, result.surfaceId);
+  assert.equal(removed.closed, true);
+  assert.equal(env.mounted[0] && env.mounted.length, 1);
+  assert.equal(env.terminated.length, 1);
+});
+
+test("embedded Activity is disposed when the destination application window closes", async () => {
+  const env = fixture();
+  await env.manager.embedActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "x" }
+  }, "slot-c", {
+    x: 0, y: 0, width: 320, height: 240, viewportWidth: 1000, viewportHeight: 700
+  });
+  const closeParent = env.childCleanups.get("consumer-process");
+  assert.equal(typeof closeParent, "function");
+  await closeParent();
+  assert.equal(env.mounted[0].session.processId, "child-1");
+  assert.equal(env.terminated.length, 1);
+  assert.equal(env.terminated[0].reason, "parent_closed");
+});
+
+test("Activity finish closes the matching Activity window process", async () => {
+  const env = fixture();
+  env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "x" }
+  });
+  assert.equal(await env.manager.finishActivity({ processId: "child-1" }), true);
+  assert.equal(env.launched.length, 1);
+});
+test("an application locale change updates all live app and embedded surfaces", async () => {
+  const env = fixture();
+  await env.manager.setSystemLocale("ru");
+  await env.manager.embedActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "x" }
+  }, "slot-locale", {
+    x: 0, y: 0, width: 320, height: 240, viewportWidth: 1000, viewportHeight: 700
+  });
+  await env.manager.setSystemLocale("en");
+  assert.equal(env.mounted.length, 1);
+  assert.equal(env.mounted[0].localization.locale, "ru");
+  assert.equal(env.localeUpdates.at(-1), "en");
+});
+
+test("lazy Activity package sources are loaded only for mounted windows and not retained by ActivityManager", async () => {
+  const env = fixture({ lazyModules: true });
+  assert.deepEqual(env.loadedEntries, [], "registration must not read any application module source");
+  const mount = env.registered.get("com.target::activity::details").mount;
+  const context = {
+    session: { processId: "activity-process" }, windowId: "window-1",
+    onError() {}, registerProcessRuntime() {}, accountExecution() {}
+  };
+  await mount({}, context);
+  await mount({}, { ...context, windowId: "window-2" });
+  assert.deepEqual(env.loadedEntries, ["code/details.js", "code/details.js"],
+    "the ActivityManager releases each returned source bundle; the shared LRU cache owns retention");
+  assert.equal(env.mounted[0].entry, "code/details.js");
+  assert.ok(env.mounted[0].modules["code/details.js"]);
+});
+
+test("one application can declare multiple screen activities and embed sibling screens inside its main screen", async () => {
+  const env = fixture({ multipleScreens: true, grant: false });
+  assert.deepEqual(env.registered.has("com.target"), true);
+  assert.deepEqual(env.registered.has("com.target::activity::details"), true);
+  assert.deepEqual(env.registered.has("com.target::activity::preferences"), true);
+  assert.deepEqual(env.registered.has("com.target::activity::help"), true);
+
+  const root = env.documentRef.createElement("div");
+  const mainScreen = await env.manager.mountScreen("com.target", "main", root);
+  const mainSession = env.mounted[0].session;
+  assert.equal(mainScreen.activityId, "main");
+
+  const details = await env.manager.embedActivity(mainSession,
+    { appId: "com.target", activityId: "details", data: { itemId: "doc-1" } },
+    "details", { x: 0, y: 0, width: 420, height: 600, viewportWidth: 1000, viewportHeight: 700 });
+  const preferences = await env.manager.embedActivity(mainSession,
+    { appId: "com.target", activityId: "preferences" },
+    "preferences", { x: 430, y: 0, width: 300, height: 600, viewportWidth: 1000, viewportHeight: 700 });
+  assert.equal(details.appId, "com.target");
+  assert.equal(preferences.appId, "com.target");
+  assert.equal(env.mounted[1].entry, "code/details.js");
+  assert.equal(env.mounted[2].entry, "code/preferences.js");
+  assert.equal(env.mounted[1].session.args.origin.appId, "com.target",
+    "an app may embed its own screen activities inside its primary activity");
+
+  // An embedded screen can itself host another activity without replacing its own content.
+  const help = await env.manager.embedActivity(env.mounted[1].session,
+    { appId: "com.target", activityId: "help" },
+    "help", { x: 20, y: 20, width: 180, height: 140, viewportWidth: 420, viewportHeight: 600 });
+  assert.equal(help.activityId, "help");
+  assert.equal(env.mounted[3].entry, "code/help.js");
+  assert.ok(env.mounted[1].root.className === "baklava-activity-content",
+    "each embedded screen has its own content layer and a separate child-activity layer");
+
+  await mainScreen.dispose();
+  assert.equal(env.terminated.length, 4,
+    "disposing the main screen recursively disposes its two children and the nested help activity");
+  assert.equal(env.mounted.every(item => item && typeof item.entry === "string"), true);
+});

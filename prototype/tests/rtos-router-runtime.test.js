@@ -101,6 +101,25 @@ test("RTOS runtime boots a dedicated WASM Worker and routes payload through Kern
   assert.equal(runtime.status(session).threads[0].inFlight, 0);
 });
 
+test("RTOS runtime resolves a large supervisor-owned response through an opaque reference", async t => {
+  const expected = {
+    packages: Array.from({ length: 240 }, (_, index) => ({
+      id: "package." + index,
+      name: "Package " + index,
+      detail: "metadata-" + String(index).padStart(3, "0") + "-".repeat(220)
+    }))
+  };
+  const { env, runtime } = makeRuntime(t, { dispatcher: async () => expected });
+  const session = env.kernel.createSession({ appId: "com.test.rtos.large-response", uid: "u1" });
+  await runtime.startPath(session, route);
+  const result = await runtime.dispatch(session, "ui.design", { request: "large-response" });
+  assert.deepEqual(result, expected);
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength > 32 * 1024);
+  assert.equal(runtime.status(session).threads[0].state, "ready",
+    "a large response must not terminate the RTOS route Worker");
+  assert.equal(runtime.status(session).threads[0].inFlight, 0);
+});
+
 test("RTOS runtime cancels one in-flight dispatch without terminating the route thread", async t => {
   let enteredResolve;
   let abortedResolve;
@@ -203,6 +222,49 @@ test("RTOS watchdog terminates a Worker whose Kernel IPC does not finish", async
   await assert.rejects(runtime.dispatch(session, "ui.design", {}), error => error.code === "ETIMEDOUT");
   assert.equal(aborted, true);
   assert.equal(runtime.status(session).active, 0);
+});
+
+test("system.permissions has a bounded durable-decision watchdog override without changing other routes", async t => {
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    rtosWorkerCtor: Worker,
+    rtosCallTimeoutMs: 30
+  });
+  t.after(() => env.rtosRuntime?.dispose());
+
+  const permissionSession = env.kernel.createSession({
+    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(permissionSession, "system.permissions");
+  await env.router.attach(permissionSession, "system.permissions", {
+    async process(payload) {
+      await new Promise(resolve => setTimeout(resolve, 90));
+      return { action: payload.action, status: "committed" };
+    }
+  });
+
+  const startedAt = Date.now();
+  const decision = await env.router.process(permissionSession, "system.permissions", {
+    action: "decide"
+  });
+  assert.deepEqual(decision, { action: "decide", status: "committed" });
+  assert.ok(Date.now() - startedAt >= 70,
+    "permission decision should be allowed to finish beyond the default 30ms watchdog");
+
+  const designSession = env.kernel.createSession({
+    appId: "com.system.design", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(designSession, "ui.design");
+  await env.router.attach(designSession, "ui.design", {
+    async process() {
+      await new Promise(resolve => setTimeout(resolve, 90));
+      return { status: "too-late" };
+    }
+  });
+  await assert.rejects(
+    env.router.process(designSession, "ui.design", {}),
+    error => error.code === "ETIMEDOUT"
+  );
 });
 
 test("RTOS generation cache is signed and a rebuilt artifact reports its cache state", async t => {
@@ -564,6 +626,11 @@ test("trusted permission decisions use the sealed installed-app snapshot and com
     });
     assert.deepEqual(result, { status: "granted", capability: "device.camera" });
     assert.equal(env.core.policy.check(appSession, "device.camera"), true);
+    assert.deepEqual(
+      env.core.policy.request(appSession, "device.camera"),
+      { status: "granted", capability: "device.camera" },
+      "a subsequent request for the already granted scope must return granted instead of creating another pending prompt"
+    );
     assert.equal(storage.packageTreeReads, packageTreeReadsBeforeDecision,
       "an unchanged, boot-verified BAP must not be re-read file-by-file during a permission decision");
     assert.equal(env.router.rtosStatus(env.systemSession).threads.some(thread =>

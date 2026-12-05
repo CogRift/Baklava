@@ -47,8 +47,10 @@ async function installFallbackAppServices(ctx) {
       const bounds = desktop?.getBoundingClientRect() || { left: 0, top: 48, width: innerWidth, height: innerHeight - 112 };
       const compact = bounds.width <= 760 || bounds.height <= 520;
       const app = state.installedApps.get(appId);
-      const width = compact ? bounds.width : Math.min(app?.preferredSize?.width || 620, bounds.width - 32);
-      const height = compact ? bounds.height : Math.min(app?.preferredSize?.height || 480, bounds.height - 32);
+      const defaultWidth = Math.min(1680, Math.round(bounds.width * 0.78));
+      const defaultHeight = Math.min(980, Math.round(bounds.height * 0.82));
+      const width = compact ? bounds.width : Math.min(app?.preferredSize?.width || defaultWidth, bounds.width - 24);
+      const height = compact ? bounds.height : Math.min(app?.preferredSize?.height || defaultHeight, bounds.height - 24);
       win.style.left = (compact ? bounds.left : bounds.left + (bounds.width - width) / 2) + 'px';
       win.style.top = (compact ? bounds.top : bounds.top + (bounds.height - height) / 2) + 'px';
       win.style.width = width + 'px';

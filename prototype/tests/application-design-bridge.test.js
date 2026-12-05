@@ -1,0 +1,155 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { MessageChannel } from "node:worker_threads";
+import { createPrototypeEnvironment } from "../bootstrap.js";
+import {
+  APPLICATION_API_SURFACE_BINDER,
+  createApplicationApi
+} from "../modules/application-api.js";
+import {
+  createApplicationApiShape,
+  createApplicationRpcBroker
+} from "../modules/application-sandbox.js";
+import {
+  APPLICATION_RPC_SCHEMAS,
+  APPLICATION_RPC_SESSION_METHODS,
+  validateApplicationRpcArguments
+} from "../modules/application-rpc-schema.js";
+
+function rpc(port, request) {
+  return new Promise(resolve => {
+    const listener = event => {
+      if (event.data?.type !== "RPC_RESPONSE" || event.data.id !== request.id) return;
+      port.removeEventListener("message", listener);
+      resolve(event.data);
+    };
+    port.addEventListener("message", listener);
+    port.start();
+    port.postMessage(request);
+  });
+}
+
+function semantic(component, props = {}, children = []) {
+  return { kind: "component", component, props, children };
+}
+
+function makeDesignRecorder() {
+  const calls = [];
+  let sequence = 0;
+  const create = async (method, tree, target, session, options) => {
+    const id = "design-popup-" + (++sequence).toString(36);
+    const item = { id, method, tree, target, session, options, closed: false, updates: [] };
+    calls.push(item);
+    return Object.freeze({
+      id,
+      async update(nextTree) {
+        if (item.closed) throw Object.assign(new Error("Closed"), { code: "ESTALE" });
+        item.updates.push(nextTree);
+        item.tree = nextTree;
+      },
+      close() {
+        if (item.closed) return false;
+        item.closed = true;
+        return true;
+      }
+    });
+  };
+  return {
+    calls,
+    openPopup: (tree, target, session, options) => create("popup", tree, target, session, options),
+    openDialog: (tree, target, session, options) => {
+      if (tree?.kind !== "component" || tree.component !== "Dialog") {
+        throw new TypeError("Dialog required");
+      }
+      return create("dialog", tree, target, session, options);
+    }
+  };
+}
+
+test("ui.design is omitted unless a signed manifest requests the capability", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const core = { ...env.core, design: makeDesignRecorder() };
+  const denied = createApplicationApi(core, { appId: "com.test.no-design" });
+  const allowed = createApplicationApi(core, {
+    appId: "com.test.design",
+    requestedCapabilities: ["ui.design"]
+  });
+  assert.equal(denied[APPLICATION_API_SURFACE_BINDER], undefined);
+  assert.equal(allowed.design, undefined, "the unbound API never exposes host design methods directly");
+  assert.equal(typeof allowed[APPLICATION_API_SURFACE_BINDER], "function");
+});
+
+test("Design API is session-bound and supports nested popup/dialog ownership", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const recorder = makeDesignRecorder();
+  const core = { ...env.core, design: recorder };
+  const session = Object.freeze({ appId: "com.test.design-bridge", uid: "alice", processId: "p-1" });
+  const otherSession = Object.freeze({ appId: "com.test.other", uid: "alice", processId: "p-2" });
+  const root = { kind: "host-window-root" };
+  const baseApi = createApplicationApi(core, {
+    appId: session.appId,
+    requestedCapabilities: ["ui.design"]
+  });
+  const design = baseApi[APPLICATION_API_SURFACE_BINDER]({ root, session });
+  const api = Object.freeze({ ...baseApi, design });
+  const shape = createApplicationApiShape(api);
+
+  assert.deepEqual(shape.design, ["openPopup", "openDialog", "updatePopup", "closePopup"]);
+  for (const method of shape.design) {
+    assert.ok(APPLICATION_RPC_SCHEMAS["design." + method]);
+    assert.ok(APPLICATION_RPC_SESSION_METHODS.has("design." + method));
+  }
+  assert.throws(() => validateApplicationRpcArguments("design", "openPopup", []),
+    error => error.code === "EINVAL");
+  assert.throws(() => validateApplicationRpcArguments("design", "openPopup", [
+    semantic("Popup"), { parentId: "arbitrary-host-selector" }
+  ]), error => error.code === "EINVAL");
+
+  await assert.rejects(design.openPopup(otherSession, semantic("Popup")),
+    error => error.code === "EACCES");
+  assert.equal(recorder.calls.length, 0, "foreign sessions cannot allocate Design surfaces");
+
+  const { port1, port2 } = new MessageChannel();
+  const close = createApplicationRpcBroker({ api, session, apiShape: shape, port: port1 });
+  t.after(() => { close(); port2.close(); });
+
+  const dialogTree = semantic("Dialog", { title: "Confirm", dismissOnEscape: true }, [
+    semantic("Button", { label: "OK", action: "confirm" })
+  ]);
+  const opened = await rpc(port2, {
+    type: "RPC_REQUEST", id: 1, module: "design", method: "openDialog",
+    args: [dialogTree, { dismissOnOutside: false }]
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.value.id, "design-popup-1");
+  assert.equal(recorder.calls[0].method, "dialog");
+  assert.equal(recorder.calls[0].target, root);
+  assert.equal(recorder.calls[0].session, session);
+
+  const child = await rpc(port2, {
+    type: "RPC_REQUEST", id: 2, module: "design", method: "openPopup",
+    args: [semantic("Popup"), { parentId: opened.value.id, placement: "bottom" }]
+  });
+  assert.equal(child.ok, true);
+  assert.equal(child.value.id, "design-popup-2");
+  assert.equal(recorder.calls[1].target.id, opened.value.id,
+    "nested popup receives its parent handle, never an app-provided DOM target");
+  assert.equal(recorder.calls[1].options.placement, "bottom");
+
+  const updated = await rpc(port2, {
+    type: "RPC_REQUEST", id: 3, module: "design", method: "updatePopup",
+    args: [child.value.id, semantic("Popup", { placement: "top" })]
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(recorder.calls[1].updates.length, 1);
+
+  const closed = await rpc(port2, {
+    type: "RPC_REQUEST", id: 4, module: "design", method: "closePopup",
+    args: [child.value.id]
+  });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.value, true);
+  assert.equal(recorder.calls[1].closed, true);
+});

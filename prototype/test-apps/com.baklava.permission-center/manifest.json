@@ -1,22 +1,36 @@
 {
   "id": "com.baklava.permission-center",
   "name": "Центр разрешений",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "execution_model": "main",
   "requested": [
     "device.location",
     "device.camera",
+    "process.memory.grow",
     "audio.out.speaker",
     "files.user.read",
     "files.user.write",
     "fs.io.transform",
     "ui.design",
-    "network.egress"
+    "application.screen.embed",
+    "network.egress",
+    "system.localization",
+    "system-api.dynarouter.read",
+    "system-api.dynarouter.node.register",
+    "system-api.dynarouter.nodes.bulk-register",
+    "files.home.read",
+    "files.home.write",
+    "files.app.read",
+    "files.app.write"
   ],
   "entry": "code/main.js",
   "locales": {
     "default": "ru",
-    "available": ["ru", "en"],
+    "available": [
+      "ru",
+      "en"
+    ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "icon": "assets/icon.svg"
 }

@@ -1,4 +1,11 @@
 const CONTRACTS = Object.freeze({
+  process: [
+    "status", "reserveMemory", "releaseMemory",
+    "storeRenderObject", "readRenderObject", "releaseRenderObject",
+    "beginCpuWork", "finishCpuWork", "spawn", "signal", "send", "on", "exit",
+    "heapAllocate", "heapWrite", "heapRead", "heapStoreObject",
+    "heapLoadObject", "heapRelease", "accountExecution"
+  ],
   layout: ["compute"],
   animation: ["open", "close"],
   vdom: ["publish", "read"],
@@ -7,15 +14,20 @@ const CONTRACTS = Object.freeze({
   router: [
     "list", "attach", "detach", "process", "attachMapBranch", "replaceMapBranch",
     "processMap", "replaceStateless", "attachPipelineNode", "detachPipelineNode",
-    "status", "visualGraphRead", "visualGraphCommit",
+    "status", "visualGraphRead", "visualGraphCommit", "subscribeVisualGraph",
+    "toolboxNodes", "registerToolboxNodes",
     "registerGraphHandler", "unregisterGraphHandler", "executeGraph"
   ],
   policy: ["request", "ensure", "check", "revoke"],
   network: ["request", "attachHandler", "detachHandler", "status"],
   scopedStore: ["writeTemp", "readTemp", "writeCache", "readCache"],
-  fs: ["readFile", "writeFile", "unlink", "rename", "list", "stat", "lstat",
-    "mkdir", "rmdir", "symlink", "readlink", "mkfifo", "fsync"],
-  design: ["render", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"],
+  fs: ["readFile", "writeFile", "beginRead", "readChunk", "closeRead",
+    "beginWrite", "writeChunk", "commitWrite", "abortWrite", "unlink", "rename",
+    "list", "stat", "lstat", "mkdir", "rmdir", "symlink", "readlink", "mkfifo", "fsync"],
+  design: [
+    "render", "openPopup", "openDialog", "updatePopup", "closePopup",
+    "release", "releaseSession", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"
+  ],
   i18n: ["getLocale", "setLocale", "subscribe"],
   installer: ["preview", "install", "update", "list", "listPackages", "uninstall", "move"]
 });
@@ -34,7 +46,7 @@ function wrap(name, methods, modules) {
   )));
 }
 
-export function createCore({ kernel, modules }) {
+export function createCore({ kernel, modules, auditRootConsole = null, cryptoProvider = globalThis.crypto }) {
   if (!kernel || typeof kernel.createSession !== "function") {
     throw new TypeError("A Kernel implementation is required");
   }
@@ -48,6 +60,19 @@ export function createCore({ kernel, modules }) {
     session: options => kernel.createSession(options)
   });
   const router = wrap("router", CONTRACTS.router, modules);
+  const processMethods = wrap("process", CONTRACTS.process, modules);
+  const processApi = Object.freeze({
+    ...processMethods,
+    kill: processMethods.signal,
+    heap: Object.freeze({
+      allocate: processMethods.heapAllocate,
+      write: processMethods.heapWrite,
+      read: processMethods.heapRead,
+      store: processMethods.heapStoreObject,
+      load: processMethods.heapLoadObject,
+      release: processMethods.heapRelease
+    })
+  });
 
   // The Router is a Kernel subsystem. core.router remains a compatibility alias;
   // new system and app code should use core.kernel.router.
@@ -67,10 +92,11 @@ export function createCore({ kernel, modules }) {
   });
   const kernelApi = Object.freeze({ router, objects });
 
-  return Object.freeze({
+  const publicCore = {
     version: "0.8.0",
     services,
     kernel: kernelApi,
+    process: processApi,
     layout: wrap("layout", CONTRACTS.layout, modules),
     animation: wrap("animation", CONTRACTS.animation, modules),
     vdom: wrap("vdom", CONTRACTS.vdom, modules),
@@ -83,6 +109,65 @@ export function createCore({ kernel, modules }) {
     fs: wrap("fs", CONTRACTS.fs, modules),
     design: wrap("design", CONTRACTS.design, modules),
     i18n: wrap("i18n", CONTRACTS.i18n, modules),
-    installer: wrap("installer", CONTRACTS.installer, modules)
+    installer: Object.freeze({
+      ...wrap("installer", CONTRACTS.installer, modules),
+      ...(typeof modules.installer.installSystemPackage === "function" ? {
+        installSystemPackage: (...args) => modules.installer.installSystemPackage(...args)
+      } : {})
+    })
+  };
+  publicCore.rootConsole = Object.freeze({
+    async execute(session, source) {
+      if (!session || session.appId !== "com.system.root-console" || session.uid !== "system" ||
+          session.isPrivApp !== true || session.sandboxMode !== "strict" ||
+          !kernel.hasGrant(session, "system-api.root.console")) {
+        const error = new Error("Privileged JavaScript console is not authorized for this session");
+        error.code = "EACCES";
+        throw error;
+      }
+      if (typeof source !== "string") {
+        const error = new Error("Root console source must be a string");
+        error.code = "EINVAL";
+        throw error;
+      }
+      const encoded = new TextEncoder().encode(source);
+      if (encoded.byteLength > 65536) {
+        const error = new Error("Root console source exceeds the 64 KiB UTF-8 limit");
+        error.code = "EFBIG";
+        throw error;
+      }
+      if (typeof auditRootConsole !== "function" || typeof cryptoProvider?.subtle?.digest !== "function") {
+        const error = new Error("Root console requires WebCrypto and a durable audit service");
+        error.code = "ENOSYS";
+        throw error;
+      }
+
+      const digest = new Uint8Array(await cryptoProvider.subtle.digest("SHA-256", encoded));
+      const sourceHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+      // The durable audit barrier must complete before any privileged source runs.
+      await auditRootConsole(session, "root.console.execute", {
+        sourceHash, bytes: encoded.byteLength
+      });
+
+      const startedAt = Date.now();
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      let value;
+      try {
+        const execute = new AsyncFunction("core", "session", source);
+        value = await execute(Object.freeze(publicCore), session);
+      } catch (error) {
+        await auditRootConsole(session, "root.console.result", {
+          sourceHash, ok: false, durationMs: Math.max(0, Date.now() - startedAt),
+          errorCode: String(error?.code || error?.name || "ERROR").slice(0, 64)
+        });
+        throw error;
+      }
+      await auditRootConsole(session, "root.console.result", {
+        sourceHash, ok: true, durationMs: Math.max(0, Date.now() - startedAt)
+      });
+      try { return structuredClone(value); }
+      catch { return String(value); }
+    }
   });
+  return Object.freeze(publicCore);
 }

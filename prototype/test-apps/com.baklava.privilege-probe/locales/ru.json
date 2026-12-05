@@ -1,1 +1,9 @@
-{"title": "Privilege Boundary Probe"}
+{
+  "title": "Проверка границ привилегий",
+  "scan": "Сканировать",
+  "level": "Уровень",
+  "result": "Результат",
+  "basis": "Основание",
+  "missingRoute": "Router endpoint или обработчик отсутствует",
+  "pathAccepted": "Недопустимый путь неожиданно принят"
+}

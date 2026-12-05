@@ -1,8 +1,8 @@
-import { createCore } from "./core.js?v=0.8.4";
+import { createCore } from "./core.js?v=0.8.11";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.1";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.24";
 import { computeFlow } from "./modules/flow.js";
-import { transitionPopup, closePopup } from "./modules/animation.js";
+import { transitionPopup, closePopup } from "./modules/animation.js?v=0.2.0";
 import { ChecksumCache } from "./modules/checksum-cache.js";
 import { DomVdomBridge } from "./modules/dom-vdom-bridge.js";
 import { AppManager } from "./modules/app-manager.js?v=0.8.4";
@@ -10,18 +10,18 @@ import { AppManager } from "./modules/app-manager.js?v=0.8.4";
 import { PolicyClient } from "./modules/policy.js";
 import { NetworkService } from "./modules/network.js?v=0.9.0";
 import { ScopedStore } from "./modules/scoped-store.js";
-import { UserFilesystemApi } from "./modules/user-filesystem.js";
+import { RouterFilesystemApi } from "./modules/user-filesystem.js";
 import { ThreadgenCache } from "./modules/threadgen-cache.js";
-import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.0";
+import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.6";
 import { KernelModuleManager } from "./modules/kernel-module-manager.js";
 import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.0";
 import { KernelNucleus } from "./modules/kernel-nucleus.js";
 import { SystemExtensionManager } from "./modules/system-extension-manager.js?v=0.9.0";
 import { PublisherTrustStore } from "./modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "./modules/kernel-migration-runner.js";
-import { UiDesignPipeline } from "./modules/ui-design.js";
+import { UiDesignPipeline } from "./modules/ui-design.js?v=0.9.7";
 import { SystemInstaller } from "./modules/system-installer.js";
-import { WindowManager } from "./modules/window-manager.js?v=0.8.4";
+import { WindowManager } from "./modules/window-manager.js?v=0.8.15";
 import { LocalizationClient } from "./modules/localization.js";
 
 export function createPrototypeEnvironment({
@@ -29,6 +29,7 @@ export function createPrototypeEnvironment({
   networkTransport = globalThis.fetch, cacheMaxBytes = 32 * 1024 * 1024,
   rtosWorkerCtor = globalThis.Worker, rtosWorkerFactory = null,
   rtosWatchdogMs = 3000, rtosCallTimeoutMs = 15000,
+  processWorkerCtor = globalThis.Worker,
   kernelModuleTrustVerifier = async () => false,
   kernelModuleLoader = async () => {
     throw Object.assign(new Error("No trusted Kernel Module loader is configured"), { code: "ENOSYS" });
@@ -41,7 +42,9 @@ export function createPrototypeEnvironment({
   migrationTargets = {},
   migrationTrustVerifier = async () => false,
   durableStateStore: providedDurableStore = null,
-  preinstalledAppIds = []
+  preinstalledAppIds = [],
+  privilegedAppManifests = undefined,
+  permissionClock = () => Date.now()
 } = {}) {
   const cryptoProvider = createCryptoProvider(globalThis.crypto);
   globalThis.baklavaCrypto = cryptoProvider;
@@ -56,6 +59,9 @@ export function createPrototypeEnvironment({
     cryptoProvider,
     durableStore,
     preinstalledAppIds,
+    ...(Array.isArray(privilegedAppManifests) ? { privilegedAppManifests } : {}),
+    permissionClock,
+    processWorkerCtor,
     publisherKeyResolver: (publisher, keyId, usage) =>
       publisherTrust ? publisherTrust.resolvePublicKey(publisher, keyId, usage) : null
   });
@@ -64,7 +70,7 @@ export function createPrototypeEnvironment({
   // package namespace, or user-facing application identity.
   const systemSession=systemServices.createKernelSession();
   for (const capability of [
-    "system-api.dynarouter.edit",
+    "system-api.dynarouter.edit", "system-api.dynarouter.read",
     "system-api.kernel.modules.install", "system-api.kernel.modules.manage",
     "system-api.extensions.install", "system-api.extensions.manage",
     "system-api.publishers.manage", "system-api.migrations.manage",
@@ -98,9 +104,44 @@ export function createPrototypeEnvironment({
     documentRef
   }) : createWindowManagerFallback();
   const modules={
+    process: {
+      status: session => systemServices.processStatus(session),
+      reserveMemory: (session, sizeBytes, label = "managed") =>
+        systemServices.processReserveMemory(session, sizeBytes, label),
+      releaseMemory: (session, allocationId) =>
+        systemServices.processReleaseMemory(session, allocationId),
+      storeRenderObject: (session, value) =>
+        systemServices.processStoreRenderObject(session, value),
+      readRenderObject: (session, objectId) =>
+        systemServices.processReadRenderObject(session, objectId),
+      releaseRenderObject: (session, objectId) =>
+        systemServices.processReleaseRenderObject(session, objectId),
+      beginCpuWork: session => systemServices.processWorkBegin(session),
+      finishCpuWork: (session, ticket) =>
+        systemServices.processWorkFinish(session, ticket),
+      spawn: (session, descriptor) => systemServices.processSpawn(session, descriptor),
+      signal: (session, processId, signal) =>
+        systemServices.processSignal(session, processId, signal),
+      send: (session, processId, value) =>
+        systemServices.processSend(session, processId, value),
+      on: (session, signal, handler) =>
+        systemServices.processRegisterSignalHandler(session, signal, handler),
+      exit: (session, code = 0) => systemServices.processExit(session, code),
+      heapAllocate: (session, size, options) => systemServices.processHeapAllocate(session, size, options),
+      heapWrite: (session, heapId, offset, data) =>
+        systemServices.processHeapWrite(session, heapId, offset, data),
+      heapRead: (session, heapId, offset = 0, size = null) =>
+        systemServices.processHeapRead(session, heapId, offset, size),
+      heapStoreObject: (session, value, options) =>
+        systemServices.processHeapStoreObject(session, value, options),
+      heapLoadObject: (session, heapId) => systemServices.processHeapLoadObject(session, heapId),
+      heapRelease: (session, heapId) => systemServices.processHeapRelease(session, heapId),
+      accountExecution: (session, durationMs) =>
+        systemServices.processAccountExecution(session, durationMs)
+    },
     layout:{compute:computeFlow}, animation:{open:transitionPopup,close:closePopup},
     vdom:new DomVdomBridge(kernel,systemServices), cache, apps:appManager, router, policy, network,
-    scopedStore:new ScopedStore(kernel), fs:new UserFilesystemApi(kernel), design, installer, i18n, windows
+    scopedStore:new ScopedStore(kernel), fs:new RouterFilesystemApi(router), design, installer, i18n, windows
   };
   const threadgen=new ThreadgenCache(systemServices,{cryptoProvider});
   let kernelModules;
@@ -220,11 +261,34 @@ export function createPrototypeEnvironment({
       },
       onThreadStart: (thread, session) => router.retainRtosGeneration(session, thread.generation),
       onThreadStop: (thread, session) => router.releaseRtosGeneration(session, thread.generation),
-      onFailure: (error, thread) => console.error("Router RTOS thread failure", thread?.routePath, error)
+      onFailure: (error, thread) => {
+        if (error?.code === "ENOTCONN") {
+          const message = "Script/Thread " + String(thread?.id || thread?.routePath || "unknown") +
+            " aborted with ENOTCONN";
+          try {
+            systemServices.networkAudit(systemSession, "router.thread.abort", {
+              message,
+              threadId: thread?.id || null,
+              routePath: thread?.routePath || null,
+              code: "ENOTCONN"
+            });
+          } catch {}
+        }
+        console.error("Router RTOS thread failure", thread?.routePath, error);
+      }
     });
     router.attachRtosRuntime(systemSession, rtosRuntime);
   }
-  const core=createCore({kernel,modules});
+  const core=createCore({
+    kernel,
+    modules,
+    cryptoProvider,
+    auditRootConsole: async (session, type, detail) => {
+      systemServices.networkAudit(session, type, detail);
+      // Fail closed: privileged code does not execute until its audit record is durable.
+      await kernel.flushAuditJournal();
+    }
+  });
   return Object.freeze({
     core, kernel, nucleus, kernelModules, systemExtensions, publisherTrust, migrationRunner,
     durableStore, ready: nucleus.ready,

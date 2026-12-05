@@ -107,7 +107,14 @@ async function dispatch(message) {
       capability: routeMetadata.capability,
       payload: message.payload
     };
-    const encoded = encoder.encode(encodeRtosEnvelope(envelope, routeMetadata.maxPayloadBytes));
+    let encoded;
+    try {
+      encoded = encoder.encode(encodeRtosEnvelope(envelope, routeMetadata.maxPayloadBytes));
+    } catch (error) {
+      throw Object.assign(new Error(
+        `Router worker request "${routeMetadata.routePath}": ${error?.message || "IPC encoding failed"}`
+      ), { code: error?.code || "E2BIG" });
+    }
     if (encoded.byteLength > routeMetadata.maxPayloadBytes ||
         DATA_OFFSET + encoded.byteLength > moduleInstance.exports.memory.buffer.byteLength) {
       throw Object.assign(new Error("Router thread payload exceeds its WASM memory budget"), { code: "E2BIG" });

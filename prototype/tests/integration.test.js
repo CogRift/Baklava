@@ -66,29 +66,35 @@ test("integration: user-scoped files survive Kernel reconstruction and fsync rep
   assert.ok(remaining.every(item => item.value.kind === "directory"), "empty parent directories remain after unlink");
 });
 
-test("integration: app data filesystem is deny-by-default and read/write capabilities are independent", async () => {
+test("integration: app-private files are implicit, personal home uses independent read/write capabilities", async () => {
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: new MemoryDurableStateStore() });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, { id: "fs.deny", name: "FS deny" }), true);
+  await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: "fs.deny", name: "FS deny", requested: ["files.home.read", "files.home.write"]
+  }), true);
   const session = env.kernel.createSession({ appId: "fs.deny", uid: "alice" });
-  const path = "/users/alice/scoped/fs.deny/data/private.txt";
-  await assert.rejects(env.kernel.writeFile(session, path, "denied"), error => error.code === "EACCES");
-  await assert.rejects(env.kernel.readFile(session, path), error => error.code === "EACCES");
+  const ownPath = "/users/alice/scoped/fs.deny/data/private.txt";
+  await env.kernel.writeFile(session, ownPath, "app-private");
+  assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, ownPath)), "app-private");
 
-  await env.systemServices.setAppPermission("fs.deny", "files.user.write", true,
-    { path: "app-data", mode: "write" }, "alice");
-  await env.kernel.writeFile(session, path, "write-only");
-  await assert.rejects(env.kernel.readFile(session, path), error => error.code === "EACCES");
+  const homePath = "/users/alice/home/private.txt";
+  await assert.rejects(env.kernel.writeFile(session, homePath, "denied"), error => error.code === "EACCES");
+  await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
 
-  await env.systemServices.setAppPermission("fs.deny", "files.user.read", true,
-    { path: "app-data", mode: "read" }, "alice");
-  assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, path)), "write-only");
-  await env.systemServices.setAppPermission("fs.deny", "files.user.read", false, {}, "alice");
-  await assert.rejects(env.kernel.readFile(session, path), error => error.code === "EACCES");
-  await env.kernel.writeFile(session, path, "still-writable");
-  await assert.rejects(env.kernel.readFile(session, path), error => error.code === "EACCES");
-  await env.systemServices.setAppPermission("fs.deny", "files.user.write", false, {}, "alice");
-  await assert.rejects(env.kernel.writeFile(session, path, "write-revoked"), error => error.code === "EACCES");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.write", true,
+    { path: "home", mode: "write" }, "alice");
+  await env.kernel.writeFile(session, homePath, "home-write-only");
+  await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.read", true,
+    { path: "home", mode: "read" }, "alice");
+  assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, homePath)), "home-write-only");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.read", false, {}, "alice");
+  await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
+  await env.kernel.writeFile(session, homePath, "still-writable");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.write", false, {}, "alice");
+  await assert.rejects(env.kernel.writeFile(session, homePath, "write-revoked"), error => error.code === "EACCES");
+  assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, ownPath)), "app-private",
+    "revoking home permission never affects the app's own private tree");
 });
 
 test("integration: corrupted user file is quarantined and never restored", async () => {
@@ -338,4 +344,75 @@ test("integration: transform token is one-shot and tied to handler instance", as
     entry.appId === session.appId &&
     entry.detail.capability === "fs.io.transform"
   ));
+});
+
+
+test("app filesystem facade dispatches through Kernel Router system.filesystem path", async () => {
+  // A deliberately short global default proves that the filesystem route uses
+  // its own bounded I/O budget rather than silently raising every RTOS watchdog.
+  const env = createPrototypeEnvironment({ documentRef: null, rtosCallTimeoutMs: 30 });
+  await env.ready;
+  const packageFile = await createDemoBap(env.systemServices, {
+    id: "filesystem.router.integration",
+    name: "Filesystem Router Integration",
+    requested: ["files.home.read", "files.home.write"]
+  });
+  const app = await env.core.installer.install(packageFile, true);
+  const session = env.kernel.createSession({ appId: app.id, uid: "router-user" });
+  await env.systemServices.setAppPermission(app.id, "files.home.read", true,
+    { path: "home", mode: "read" }, "router-user");
+  await env.systemServices.setAppPermission(app.id, "files.home.write", true,
+    { path: "home", mode: "write" }, "router-user");
+  assert.ok(env.router.list().some(path => path.id === "system.filesystem"));
+  await env.core.fs.writeFile(session, "router-api.txt", new TextEncoder().encode("through-kernel-router"));
+  const nativeReadFile = env.kernel.readFile.bind(env.kernel);
+  let delayFirstRead = true;
+  env.kernel.readFile = async (...args) => {
+    if (delayFirstRead) {
+      delayFirstRead = false;
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    return nativeReadFile(...args);
+  };
+  const stored = await env.core.fs.readFile(session, "router-api.txt");
+  assert.equal(new TextDecoder().decode(stored), "through-kernel-router");
+
+  // Payloads larger than the fixed 32 KiB IPC envelope are transferred by
+  // session-bound opaque handles and 12 KiB chunks, not one IPC message.
+  const large = new Uint8Array(512 * 1024);
+  for (let index = 0; index < large.length; index += 1) large[index] = index % 251;
+  await env.core.fs.writeFile(session, "large-router-file.bin", large);
+  const largeRead = await env.core.fs.readFile(session, "large-router-file.bin");
+  assert.equal(largeRead.byteLength, large.byteLength);
+  assert.deepEqual(largeRead, large);
+  const manualRead = await env.core.fs.beginRead(session, "large-router-file.bin");
+  const firstChunk = await env.core.fs.readChunk(session, manualRead.handle, 0, 12 * 1024);
+  assert.equal(firstChunk.data.byteLength, 12 * 1024);
+  assert.equal(firstChunk.nextOffset, 12 * 1024);
+  await env.core.fs.closeRead(session, manualRead.handle);
+
+  // An incomplete staged write cannot replace the existing file.
+  const transfer = await env.router.process(session, "system.filesystem", {
+    action: "beginWrite", args: ["large-router-file.bin", 24]
+  });
+  const foreignSession = env.kernel.createSession({ appId: app.id, uid: "other-router-user" });
+  await assert.rejects(env.router.process(foreignSession, "system.filesystem", {
+    action: "writeChunk", args: [transfer.handle, 0, new Uint8Array([9])]
+  }), error => error.code === "ESTALE");
+  await env.router.process(session, "system.filesystem", {
+    action: "writeChunk", args: [transfer.handle, 0, new Uint8Array([1, 2, 3])]
+  });
+  await assert.rejects(env.router.process(session, "system.filesystem", {
+    action: "commitWrite", args: [transfer.handle]
+  }), error => error.code === "ENODATA");
+  await env.router.process(session, "system.filesystem", {
+    action: "abortWrite", args: [transfer.handle]
+  });
+  assert.deepEqual(await env.core.fs.readFile(session, "large-router-file.bin"), large);
+
+  await env.core.fs.writeFile(session, "home/router-private.txt", "home-data");
+  await env.systemServices.setAppPermission(app.id, "files.home.read", false, {}, "router-user");
+  await assert.rejects(env.core.fs.readFile(session, "home/router-private.txt"), error => error.code === "EACCES");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(session, "router-api.txt")),
+    "through-kernel-router", "revoking home permission does not revoke the app's own tree");
 });

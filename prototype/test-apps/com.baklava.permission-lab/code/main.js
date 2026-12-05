@@ -1,17 +1,18 @@
 export async function mount(root, { core, session }) {
   let disposed = false;
+  const t = key => core.i18n?.t?.(key) ?? key;
   const capabilities = [
-    ["audio.out.speaker", "Доступ к аудиовыходу"],
-    ["fs.io.transform", "Трансформация файлового потока"]
+    ["audio.out.speaker", "speaker"],
+    ["fs.io.transform", "fileTransform"]
   ];
 
   root.innerHTML = [
     '<section class="lab">',
-    '<h2>Permission Lab</h2>',
-    '<p>Запрос, выдача, проверка и отзыв разрешений</p>',
+    '<h2></h2>',
     '<div id="rows"></div><pre id="log"></pre>',
     '</section>'
   ].join("");
+  const heading = root.querySelector("h2");
 
   const rows = root.querySelector("#rows");
   const log = root.querySelector("#log");
@@ -38,23 +39,23 @@ export async function mount(root, { core, session }) {
       const box = document.createElement("article");
       box.className = "item";
       const title = document.createElement("b");
-      title.textContent = label;
+      title.textContent = t(label);
       const code = document.createElement("code");
       code.textContent = capability;
       const state = document.createElement("span");
-      state.textContent = states[index] ? "ВЫДАНО" : "НЕ ВЫДАНО";
+      state.textContent = states[index] ? t("granted") : t("notGranted");
       box.append(title, code, state);
 
       const actions = [
-        ["Запросить", async () => {
+        [t("request"), async () => {
           const result = await core.policy.request(capability, scope);
           write("REQUEST " + capability + ": " + JSON.stringify(result));
         }],
-        ["Проверить", async () => {
+        [t("check"), async () => {
           const granted = await core.policy.check(capability, scope);
           write("CHECK " + capability + ": " + granted);
         }],
-        ["Отозвать", async () => {
+        [t("revoke"), async () => {
           const result = await core.policy.revoke(capability);
           write("REVOKE " + capability + ": " + JSON.stringify(result));
         }]
@@ -77,7 +78,12 @@ export async function mount(root, { core, session }) {
     });
   }
 
-  await render();
+  function renderLocale() {
+    heading.textContent = t("title");
+    render().catch(error => write((error.code || "ERROR") + " " + error.message));
+  }
+  renderLocale();
+  const unsubscribeLocale = core.i18n?.subscribe?.(renderLocale) || (() => {});
   const timer = setInterval(() => {
     render().catch(error => write((error.code || "ERROR") + " " + error.message));
   }, 1500);
@@ -85,6 +91,7 @@ export async function mount(root, { core, session }) {
   return () => {
     disposed = true;
     clearInterval(timer);
+    unsubscribeLocale();
     root.replaceChildren();
   };
 }

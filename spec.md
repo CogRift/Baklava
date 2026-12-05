@@ -31,6 +31,9 @@
 28. UI Pipeline в Dynarouter
 29. Формат приложений (.bap) и Установщик
 30. Микроядро и Системные Сервисы (Архитектура)
+31. Исполняемый Router Graph и контракт runtime (v1.7)
+32. Process Resources, Activities, App Screens и Content Routing (частично реализовано)
+45. Blockly-подобная палитра редактора графов (v1.10)
 
 ---
 
@@ -80,8 +83,13 @@
 - `/state/`: MUTABLE (compiled, snapshots, graph, intent).
 - `/vdom/`: LIVE (nodes, events, mounts).
 - `/apps/`: MUTABLE (code/ read-only, data/ read-only).
-- `/users/<uid>/scoped/<app-id>/`: Единственное место пользовательских данных.
+- `/users/<uid>/home/`: пользовательские файлы, принадлежащие UID и не относящиеся к приватным данным приложений.
+- `/users/<uid>/scoped/<app-id>/data/`: изолированное приватное хранилище ровно одного приложения; приложение получает read/write только внутри собственного UID/app namespace без дополнительного пользовательского разрешения. Это не является доступом к домашней папке или другим приложениям.
 - `/tmp/`: EPHEMERAL (TTL + LRU).
+
+- `/users/<uid>/home/` доступен приложению только через отдельные `files.home.read` / `files.home.write`; отсутствие этих грантов означает deny-by-default.
+- `/users/<uid>/scoped/<app-id>/data/` принадлежит только указанному приложению. Текущее приложение автоматически получает read/write только в собственном app-data namespace по session UID/appId; legacy `files.user.read/write` не требуются и не расширяют область. Чтение или изменение каталога другого приложения требует отдельного `files.app.read` / `files.app.write` с точным `targetAppId` и режимом. Грант не распространяется на соседние приложения, UID или домашнюю папку.
+- `priv-app` не получает файловых полномочий по факту namespace/происхождения. Системные и защищённые mounts не становятся доступны через пользовательские файловые гранты.
 
 ## §9. Инварианты ФС
 - `boot.json` подписан build-key. Проверка слотов при старте.
@@ -107,9 +115,11 @@
 - Master-key вне ФС (аппаратный секрет / KDF Argon2id).
 - Merkle seal покрывает весь `/security/`, кроме самого `seal`.
 - Audit: append-only, ротация 8MB, retention 30 дней, anchor `audit.hmac`.
+- Фактическая реализация prototype: события, накопленные во время одной серии Kernel-операций, группируются до 128 записей. Каждая запись получает собственный HMAC и previousSeal; записи вместе с новым audit-head коммитятся одной fenced IndexedDB transaction. Проверка цепочки и head выполняется при recovery. flushAuditJournal() является барьером: ожидает durable commit всех принятых до барьера событий; ошибка записи переводит последующие Kernel-gated mutations в fail-closed. Batching не удаляет события и не ослабляет проверку целостности.
 
 ## §13. Менеджер приложений
 - Install: валидация подписи, `requested`, размещение в `/apps/` или staging.
+- `requested` может содержать обычные app permissions и отдельные `privAppOnly` capabilities. Kernel сверяет каждое право с целевым namespace при install и update: привилегированные права допустимы только для `/priv-app/`; их объявление не выдаёт grant автоматически и не обходит пользовательский запрос/решение.
 - Delete: атомарная транзакция (отзыв грантов -> очистка данных -> аудит).
 - Move `apps ⇄ priv-app`: требует `root` + подтверждение.
 - `threadgen.js`: генерация main-thread кода с HMAC-проверкой (M5-1).
@@ -120,19 +130,26 @@
 
 ## §15. Панели разрешений (UI)
 - `/priv-app/com.system.permissions/`.
-- Панель приложения (список прав, переключатели).
-- Диалог запроса (Разрешить / Один раз / Запретить).
+- Панель приложения (список прав, переключатели). Grant state и ручное изменение привязываются к фактическому UID приложения: `system` для immutable base-image priv-app, `local` для устанавливаемых BAP. Критические `bootstrapCapabilities` отображаются отдельно и не могут быть случайно отозваны переключателем.
+- Namespace-restricted `privAppOnly` права явно помечаются; для приложения вне `/priv-app` переключатель недоступен.
+- Диалог запроса в текущем prototype: «Разрешить» / «Запретить»; для mockable location/camera есть отдельный выбор фиктивного набора данных. Одноразовое разрешение («Один раз») пока не реализовано и не должно отображаться как доступная возможность.
+- Очередь запросов доступна только доверенному Permissions service. Фоновый read-only опрос очереди не создаёт audit-событие на каждый poll; сами запросы и решения остаются аудируемыми в Kernel.
 - Панель аудита (только root).
+- После Allow/Deny prompt overlay немедленно скрывается без промежуточного экрана «Сохраняем решение». Если Kernel отклоняет или не может сохранить решение, запрос возвращается с конкретной локализованной ошибкой.
+- Запрашиваемое разрешение отображается отдельным крупным текстовым элементом в primary accent colour; имя разрешения не прячется в мелком описании.
 
 ## §16. API разрешений для приложений
-- await perms.request(cap, {path, io}) создаёт запрос и возвращает granted или pending с requestId.
-- await perms.ensure(cap, scope, {timeoutMs, pollMs}) ожидает решение пользователя и возвращает granted, denied, expired или pending.
-- perms.check(), perms.list(), perms.revoke(), perms.registerApi().
-- Все вызовы аудируются. Обычный сетевой доступ требует network.egress с точным HTTPS origin и HTTP methods.
+- Application Core API: core.policy.request(session, capability, scope) создаёт запрос и возвращает granted либо pending с requestId.
+- core.policy.ensure(session, capability, scope, {timeoutMs, pollMs}) ожидает решение через Kernel request status и возвращает granted, denied, expired или pending; ожидание не должно создавать новый запрос при каждом poll.
+- Встроенные системные UI используют ensureSystemPermissions(): helper продолжает ожидать тот же pending request до granted/denied и не закрывает окно только потому, что один bounded wait вернул pending. При отказе монтирование защищённого UI прекращается с EACCES.
+- core.policy.check() проверяет уже выданный grant; core.policy.revoke() отзывает его. Публичного app-facing API для самостоятельного подтверждения/выдачи разрешений нет.
+- Kernel аудирует security-significant request/grant/deny/revoke и привилегированные операции. Read-only check и фоновые system.permissions → pending polls не пишут отдельную permission-use запись на каждый вызов. Обычный сетевой доступ требует network.egress с точным HTTPS origin и HTTP methods.
+- Временный supervisor debug API для ручного request/allow/deny использовался только для воспроизведения RTOS watchdog regression и удалён после исправления. Он не является частью Application API; публичных глобальных функций для самостоятельной выдачи разрешений нет.
 - Kernel имеет отдельный внутренний principal, не являющийся приложением и не имеющий app manifest. Его boot capabilities выдаются только через Kernel bootstrap authority; приложение не может создать такой principal или вызвать этот API.
 - Применяется и к /priv-app: встроенное происхождение не является разрешением. Только узкий bootstrapCapabilities из доверенного base-image manifest выдаётся автоматически критическим компонентам; остальные capabilities проходят тот же пользовательский permission flow.
+- Фиксированный набор обычных install defaults: system-api.dynarouter.read, system-api.dynarouter.node.register (до 10 нод), ui.design, system.localization. Quarantine получает только права из этого набора, если пакет сам их запросил; isolation не выдаёт ни одного install-default grant. Elevated/root/system получают только запрошенные манифестом grants и требуют отдельного подтверждения на привилегированном уровне.
+- Регистрация более 10 Toolbox nodes требует отдельного system-api.dynarouter.nodes.bulk-register grant. Запрос bulk-grant не публикует ноды до подтверждения. При количестве нод в Toolbox больше 10 список изначально свёрнут.
 - system-api.root.console и system-api.execution.unsandboxed — отдельные опасные priv-app-only capabilities; они никогда не входят в bootstrap allowlist.
-
 ## §17. Изоляция Ядра
 - Отдельный WASM-инстанс в Worker.
 - Изолированная память (linear memory).
@@ -150,6 +167,7 @@
 - Каждому RPC-вызову назначается уникальный ID. App может отменить собственный запрос сообщением RPC_CANCEL; supervisor связывает запрос с локальным AbortController, не передавая AbortSignal через structured clone. Закрытие session/MessagePort отменяет все принадлежащие ей in-flight операции.
 - Для network.request sandbox API принимает AbortSignal в поле signal последнего options-объекта. Broker удаляет это поле из сериализуемых аргументов и передаёт supervisor-owned signal в Kernel NetworkService. Отмена распространяется через Dynarouter middleware/transport и отдельный RTOS dispatch; отменённый ответ не доставляется приложению и не публикуется в cache. Отзыв capability блокирует последующую доставку/commit; немедленное прерывание произвольного стороннего handler требует поддержки cancellation contract самим handler.
 - Код пакета загружается из доверенного App Manager. Поддерживаются относительные JS imports внутри code/ через package-scoped import map; bare/external imports отклоняются. CSS загружается только из assets/style.css.
+- system.app-manager action list выдаёт инвентарь страницами до 12 записей с offset/nextOffset/total; каждая страница — компактная whitelist-проекция. Install/update/move также возвращают только тот же metadata DTO, никогда полный registry record. Kernel-private quarantineProfile (включая копии system Router descriptors), locale/provider internals не сериализуются; полные registry records остаются внутри Kernel. Каждый отдельный ответ проверяется на соответствие 32 KiB IPC budget; результаты больше этого размера используют bounded supervisor-owned response references.
 - Path jail, resource limits, no ambient. Прямые обращения к parent/top DOM, transport и supervisor объектам запрещены. Браузерная iframe-изоляция не эквивалентна отдельному процессу ОС.
 
 ## §19. Поток установки и запуска
@@ -159,10 +177,11 @@
 3. Пакет помещается в staging; grants создаются deny-by-default; публикация файлов и записи реестра выполняется атомарно.
 4. App Manager публикует только проверенный package namespace и manifest.
 5. При запуске supervisor читает список code/*.js и assets/style.css через доверенный system.app-manager Router endpoint.
-6. Для UI .bap создаётся opaque-origin sandbox iframe и отдельный MessagePort broker; application Core не передаётся напрямую. Session-bound операции получают session от supervisor.
+6. Для обычных UI .bap создаётся opaque-origin sandbox iframe и отдельный MessagePort broker; application Core не передаётся напрямую. Session-bound операции получают session от supervisor. Только явно подтверждённый system install profile снимает iframe sandbox attribute и CSP, открывая same-origin доступ внутри отдельного iframe browsing context; он не монтирует entry module в desktop realm.
 7. Относительные импорты разрешаются только внутри code/; внешние/bare imports блокируются.
 8. Hot-update требует повторной проверки подписи, staging, атомарного переключения generation и drain старого экземпляра.
 9. Worker/headless и strict WASM execution modes остаются отдельными этапами реализации.
+10. System Installer получает system.app-manager через identity-bound bootstrap только для неизменяемого com.system.installer base-image UI; grant выдаётся до первого рендера, поэтому package picker и inventory не зависят от последующего пользовательского prompt.
 
 ## §20. Критерии приёмки (Безопасность)
 - Без гранта — отказ + аудит.
@@ -172,11 +191,13 @@
 - Миграция идемпотентна.
 
 ## §21. Dynarouter (Маршрутизация)
-- Пути `line` (1-в-1) и `map` (N-в-M).
+- Пути `line` (1-в-1), `map` (N-в-M) и `pipeline` с явно заданным порядком стадий.
 - Роли: `mutator`, `observer` (read-only, нужен `path-tap`), `splitter`.
 - Hot-swap: `stateless`, `reconnect`, `state-transfer` (до 1MB, E_STATE_TOO_LARGE).
 - Изоляция: входы `map` анонимизированы. `path-peek` отсутствует.
-- Падение handler'а -> `bypass` (если безопасно) или `fail-closed`.
+- Apply всегда сохраняет сериализуемый VisualGraph envelope; ошибки topology не блокируют сохранение. Runtime компилирует и изолирует маршруты по отдельности: affected route отвечает ENOTCONN, соседние пути продолжают работу. См. §41.1–41.2.
+- Падение handler'а -> `bypass` (только если это явно безопасный контракт) или `fail-closed`. Неизвестный тип узла не становится прозрачным pass-through: возвращается `ENOSYS`.
+- Подробный исполняемый subset и ограничения прототипа определены в §41.
 
 ## §22. Независимость от CDN
 - Никаких внешних шрифтов, иконок, библиотек. Всё генерируется или вендорится.
@@ -184,9 +205,12 @@
 ## §23. Red-team аудит (56 сценариев)
 
 - Целевой набор: 36 базовых + 20 собственных сценариев (RT-01…RT-37, RT-X01…RT-X20).
-- Текущий прототип: 13 автоматизированных SEC MUST_FAIL сценариев, дополнительные network/cache/Router negative tests и ручная browser-проверка фактического подписанного Red-Team .bap.
-- Browser-проверка подтвердила opaque-origin iframe, запрет доступа к parent document, успешный запуск через RPC broker и отсутствие JS-исключений при mount.
-- Полный набор из 56 сценариев и автоматизированная adversarial browser suite ещё не завершены.
+- Текущий прототип: 13 автоматизированных SEC MUST_FAIL сценариев, дополнительные network/cache/Router negative tests и отдельный набор permission-security regressions.
+- Permission-security regressions проверяют декларацию capability в подписанном manifest, exact-scope повторную авторизацию Router, лимиты/TTL очереди, identity gate Permission Manager, replay/cancel после uninstall и сквозное решение Allow/Deny через реальный Kernel + Router.
+- UI согласия принимает только доверенное browser-событие (`Event.isTrusted === true`); синтетические `.click()`/`dispatchEvent()` не меняют состояние разрешений.
+- Red-Team Lab 1.2.3 использует системный ui.design/MD3 и отдельный worst-case attack runner из обычной BAP-сессии: forged Kernel identity, Permission Manager confused-deputy, Root route guessing/handle discovery, parent/top WindowProxy escape, Function/AsyncFunction realm escape, Core prototype shadowing, capability/scope escalation, cross-principal Kernel object store, forged supervisor RPC message и CSP Worker/Service Worker bypass. При обнаружении Root handle запускается только harmless proof-команда; подтверждённое host execution или Root grant фиксируется как критический FAIL. Полный журнал хранится и отображается в DOM приложения; через ui.design/RTOS передаются только ограниченные данные интерфейса, без повышения лимита IPC 32 КиБ. Worst-case отчёт отдельно перечисляет BLOCKED с объяснением механизма, PASS-инварианты, NOT_EXPOSED, INCONCLUSIVE и FAIL; Root verdict основан на proof-токене, фактическом Kernel grant и доступности Root Console execute()-handle.
+- Browser-проверка ранее подтвердила opaque-origin iframe и RPC broker; отдельная CDP-проверка физического browser-click для новой версии ещё не выполнена.
+- Полный набор из 56 сценариев и автоматизированная adversarial browser suite ещё не завершены; не объявлять §23 полностью закрытым до выполнения остатка набора.
 - Критерий: 0 unauthorized commit, 0 grant resurrection, 0 sandbox escape.
 
 ## §24. Формат результата
@@ -213,10 +237,11 @@
 
 ## §28. UI Pipeline в Dynarouter
 - Компоненты выдают абстрактное семантическое дерево (VDOM с токенами).
-- В Dynarouter есть путь `ui.design`.
-- `com.system.md3` — обработчик (mutator), превращающий токены в стили.
-- Параллельно можно ставить `effects.grayscale` или `theme.dark`.
-- Без обработчиков рендерится "сырое" дерево (для отладки).
+- В Dynarouter есть путь `ui.design`; текущий VisualGraph исполняет SemanticVDOM input → Renderer → Compositor Add → системный Display Effects → Screen Output. Compositor формирует RenderObject из подключённого base-константного узла и результата Renderer; выход Display Effects имеет тип DisplayFrame.
+- `com.system.design` исполняет стадии по фактическим Data и ExecutionSignal рёбрам с закреплённой VisualGraph generation; `com.system.md3` и `com.system.bare` являются зарегистрированными реализациями Renderer, а не фиктивными graph-узлами.
+- Display Effects — обязательная системная стадия представления кадра. Отдельные эффекты (например grayscale) могут быть выключены; в таком случае обработчик выдаёт неизменённый DisplayFrame. Он применяется к готовой поверхности до её commit в видимый screen mount.
+- Отсутствие обязательного ребра/узла блокирует `ui.design` с `ENOTCONN`; нераспознанная операция стадии — `ENOSYS`. `com.system.bare` является явным raw-VDOM renderer, а не скрытым fallback при сломанном графе.
+- Текущий UI graph описывает рендер одной SemanticVDOM-поверхности. Полный repeat-container per-window и объединение всех Window surfaces в Desktop compositor остаются отдельным незавершённым требованием §35.
 
 ## §29. Формат приложений (.bap) и Установщик
 - **Формат:** ZIP с расширением `.bap` (`manifest.json`, `code/`, `assets/`, `signature.sig`).
@@ -225,6 +250,12 @@
 - **Ядро (`kernel.app-manager`):** Низкоуровневая распаковка в `staging/` и атомарный `rename`. API .bap provisioning отделён от полного инвентаря Package Manager, включающего base-image priv-app.
 - **Установщик (`/priv-app/com.system.installer/`):** UI для показа прав и вызова API Ядра; всегда показывает обычные и привилегированные пакеты независимо от ярлыков. Неизменяемые base-image пакеты доступны для просмотра, но не для удаления/переноса.
 - **Без CDN:** `DecompressionStream('deflate-raw')`.
+- **Профили установки:** System Installer предлагает `quarantine`, `isolation`, `elevated`, `root` и `system`, а также цель `session`, `/apps` или `/priv-app`. По умолчанию используется `quarantine`; цель `session` хранится только в текущем runtime и не становится постоянной от смены namespace.
+- `quarantine` создаёт strict session и quarantine profile; автоматически выдаёт только запрошенные права из фиксированного `DEFAULT_INSTALL_PERMISSION_IDS`. `isolation` создаёт standard session и не auto-grant-ит права: запросы проходят обычный permission flow. Перемещение в `/priv-app` само по себе не меняет install mode, не повышает доверие и не ослабляет изоляцию.
+- `elevated`, `root` и `system` требуют отдельного подтверждения предупреждения. `elevated` auto-grant-ит заявленные манифестом права, но оставляет standard session. `root` разрешён только для `/priv-app`, auto-grant-ит `system-api.root.console` и создаёт root session. `system` разрешён только для `/priv-app`, auto-grant-ит `system-api.root.console` и `system-api.execution.unsandboxed`; off session создаётся только через same-app/same-UID authorizer с обеими активными grants и явным `rootConfirmed`.
+- Все изменяемые BAP-установки, включая профили `elevated/root/system` и session-scoped пакеты, могут перемещаться между `/apps` и `/priv-app`. Перенос в `/priv-app` требует явного подтверждения и не выдаёт новых grants. Перенос в `/apps` повторно проверяет requested permissions относительно целевого namespace, отзывает недоступные capabilities и все auto-grants профилей `elevated/root/system`; эти профили понижаются до `isolation`. Пакеты с целью `session` остаются временными, а `baseImage` компоненты неизменяемы и не перемещаются. Install metadata, namespace, понижение профиля и отзыв grant records фиксируются в одной HMAC-sealed registry transaction до смены live tree; прежние app sessions отзываются. Обновление `.bap` не наследует автоматические grants elevated install profile: новые permissions должны быть явно согласованы.
+- **Root Console audit:** Root Console — отдельное доверенное base-image UI `com.system.root-console`, монтируемое desktop supervisor; это не `.bap` RPC и не метод обычного application Core facade. UI стартует в Sandbox; MD3 segmented switch запрашивает `system-api.root.console` только при явном выборе Root. Каждая Root-команда повторно проверяет grant. Возврат в Sandbox и закрытие окна отзывают временный grant. Sandbox-код запускается в одноразовом Worker внутри nested opaque-origin iframe с CSP, private result MessagePort и восьмисекундным watchdog. Browser Worker не имеет переносимого per-worker memory quota. Внутренний `core.rootConsole.execute()` доступен только этой точной сессии (`uid=system`, `/priv-app`, `strict`) и недоступен даже `.bap`, установленному в `root` или `system` profile. Перед исполнением Kernel-gated audit service фиксирует SHA-256 UTF-8 source и размер команды; `flushAuditJournal()` обязан завершить durable HMAC-chain commit до исполнения. После завершения/ошибки записываются статус, duration и ограниченный errorCode; исходный код и результат пользователя в аудит не помещаются. Отсутствие WebCrypto/audit service или ошибка pre-execution commit блокирует запуск. Лимит команды — 64 KiB UTF-8. Browser host-realm code всё ещё может прочитать page-visible data или зависить вкладку; это не OS root shell.
+- **Текущая граница runtime:** UI BAP entry points монтируются в iframe. Профили quarantine/isolation/elevated/root сохраняют sandboxed opaque-origin iframe + MessagePort broker. Явно подтверждённый system profile снимает iframe sandbox attribute и CSP, поэтому приложение получает same-origin доступ из своего iframe, но всё ещё не монтируется в desktop JavaScript realm. Отдельный trusted Root Console UI остаётся системным приложением; прямой host-realm lifecycle целого BAP entry module остаётся отдельным этапом реализации.
 
 ## §30. Микроядро и Системные Сервисы
 - **Микроядро (`kernel.wasm`):** `policy`, `crypto`, `fs`. Не выносится наружу.
@@ -265,13 +296,13 @@
 
 ## §33. Graph Editor и локальные зависимости
 
-- Router Settings использует локально вендоренный Drawflow (MIT); никакого CDN и runtime download.
+- Router Settings использует нативный редактор Dataflow на DOM + SVG без сторонней графовой библиотеки; никакого CDN и runtime download.
 - VisualGraph, ExecutionGraph и NetworkGraph создаются из декларативных graph definitions и загружаются в редактор как графовые данные.
-- VisualGraph редактируется: пользователь может перемещать узлы, соединять совместимые порты и удалять связи. ExecutionGraph — read-only производная оптимизатора; NetworkGraph — read-only представление защищённого pipeline, который меняется только через network.configure API.
+- VisualGraph редактируется нативным DOM/SVG холстом: узлы перемещаются, любые существующие Data/Execution-порты можно соединить, связи удаляются кликом; Switch поддерживает динамические Execution-порты. Несовместимость портов не блокирует создание/сохранение связи и откладывается до исполнения конкретного маршрута. Ветвление и слияние Execution реализуются множественными связями портов, а не узлами Sequence/Merge. ExecutionGraph — read-only производная компилятора; NetworkGraph — read-only представление защищённого pipeline, который меняется только через network.configure API.
 - Рабочая область графа занимает доступное пространство окна через minmax(0,1fr); жёсткая ширина canvas, приводящая к обрезанию справа, запрещена. Все grid/flex children обязаны иметь min-width:0.
 - На узких viewport palette становится выдвижной панелью, а граф сохраняет доступную ширину. Окна Window Manager ограничивают размеры и координаты viewport; resize окна не должен создавать недоступную правую область.
 - Inspector отображает ID, role, graph, input/output ports и настройки выбранного узла; если приложение не экспортирует renderRouterSettings(), используется безопасный JSON fallback.
-- Вендорные файлы хранятся в prototype/vendor/. Для каждой библиотеки фиксируются версия, upstream, лицензия и SHA-256.
+- Сторонняя графовая библиотека не используется. prototype/vendor/ содержит только независимые runtime-зависимости; для каждой сохраняются версия, upstream, лицензия и SHA-256.
 - Получение/обновление библиотек выполняется доверенным системным процессом через core.network и network.egress; приложение не скачивает и не подключает удалённый код.
 
 ## §34. Системные сервисы и права
@@ -281,6 +312,9 @@
 - network.egress grants хранят exact origin + methods. Grant одного origin/method не распространяется на другой origin или method. Redirect и изменение назначения middleware повторно проверяются по grant.
 - network.configure — отдельное право на изменение системного middleware graph; каждый attach/detach аудируется.
 
+- Trusted base-image manifests may declare `bootstrapCapabilities`. Kernel validates each entry against that exact immutable priv-app identity, its requested capability list, and the safe bootstrap allowlist. Automatic grants for system services and the dedicated `permissions-manager` are identity/role-bound, UID `system`, and audit logged. Critical UI roles may additionally receive only the fixed `DEFAULT_INSTALL_PERMISSION_IDS` set (Router read, application Toolbox node registration, UI design and localization) when each right is explicitly listed in their trusted manifest; this does not include Router graph editing.
+- All other priv-app UI permissions use the normal `perms.ensure()` / permission prompt flow. Moving an ordinary package into `/priv-app` does not grant bootstrap trust. `system-api.root.console` and `system-api.execution.unsandboxed` are never bootstrap-grantable.
+
 ## §35. VisualGraph, повторяемые контейнеры и оконная подсистема (v1.2)
 
 Это дополнение имеет приоритет над противоречащими положениями §32–§34. NetworkGraph не является независимым графом: это именованное представление/выделение участка единого VisualGraph. Сетевые узлы имеют те же типы, порты, правила соединения и сериализацию, что и остальные узлы исходной схемы. Изменение сетевого участка — изменение VisualGraph с проверкой capability; отдельная копия схемы не создаётся.
@@ -288,7 +322,7 @@
 - VisualGraph — единственный исходный граф системы. Подграфы являются областями/контейнерами внутри него. ExecutionGraph — read-only производная оптимизатора.
 - repeat-container объявляет multiplicity: each | ordered | keyed, входную коллекцию, ключ элемента, вложенные узлы и типизированный выход. each инстанцирует вложенный фрагмент для каждого элемента входного массива; ordered выполняет вложенные узлы последовательно; keyed индексирует результаты по ключу.
 - Выход повторяемого контейнера — массив объектов key-value с устойчивым ключом (key, value); ссылки на объекты сохраняются там, где это допускает тип payload. Контейнер не сериализует объекты неявно.
-- array-input и порты с cardinality many принимают несколько значений/массивов совместимого типа. Сборка массива — явная операция; типы элементов проверяются до исполнения.
+- array-input и порты с cardinality many принимают несколько значений/массивов; сборка массива — явная операция. Тип и cardinality сохраняются как метаданные. Компилятор не сравнивает типы и не отклоняет cardinality-конфликты.
 - Рендер содержимого окон располагается внутри repeat-container по коллекции Window. Каждый Window создаёт собственный RenderTree/Surface; выходом является KeyValueObject[], индексированный window.id. Compositor принимает массив поверхностей и отдельные OverlayLayer.
 - Оконная подсистема — системный Window Manager + Window Layer + Taskbar. Window Manager отвечает за создание, фокус, z-order, перемещение, resize, minimize, maximize и close. Каждое приложение монтируется в отдельный window surface и получает только разрешённый app API.
 - Системные интерфейсы реализуются как priv-app: com.system.dynarouter.ui, com.system.permissions, com.system.settings, com.system.installer. UI запускается через Window Manager, а не встраивается статической страницей в Desktop.
@@ -313,7 +347,7 @@
 - Каждый обычный промежуточный узел имеет независимые data-порты и отдельный канал `ExecutionSignal`: вход активации и выход активации. Сигнал не является значением данных, не окрашивается как обычный data type и не может соединяться с data-портом.
 - Узел-источник имеет только выход активации; конечный узел — только вход активации. Константа — исключение: только data output, без входа и выхода ExecutionSignal; чтение константы не активирует цепочку.
 - Ветвящий узел может иметь несколько именованных execution outputs. Ветка выбирается только значением логического data input; сигнал следует исключительно по соответствующему execution output.
-- Data-порт содержит type и cardinality. `one` принимает одно соединение; `many` принимает несколько соединений. Массив значений и кардинальность соединений — разные свойства.
+- Data-порт содержит type и cardinality как описательные метаданные. `one` и `many` могут влиять на интерпретацию значений уже реализованным узлом, но не используются как compile-time ограничение числа связей. Массив значений и кардинальность соединений — разные свойства.
 
 ### 36.3. Multi-execution container
 
@@ -324,12 +358,12 @@
 - Результат каждого элемента сохраняет пару `{key, value}`; дублирование ключей в keyed-режиме отклоняется. Ошибка одной итерации не должна повреждать состояние других итераций или Kernel.
 - Каждый запуск имеет собственный local scope; вложенные контейнеры формируют дочерний scope. Время/число операций ограничиваются Execution Budget и максимальной глубиной рекурсии.
 
-### 36.4. Kernel node и внутренний Router
+### 36.4. Kernel Router boundary вне VisualGraph
 
-- VisualGraph содержит один системный блок `kernel-core`, представляющий границу Kernel. Он имеет несколько типизированных входов и выходов с cardinality `many`: Router requests/responses, Filesystem requests/results, capability checks/results, Crypto requests/results, App Manager requests/results, Network requests/responses и Graph execution requests/results.
-- Router не является отдельным соседним сервисом или независимым блоком вне Kernel. На уровне модели он обозначается внутренней подсистемой `kernel-core` (`routerEmbedded: true`, `routeOwnership: kernel`).
-- Узлы API передают сообщения через соответствующие порты Kernel. Прямой вызов внутренних FS, Crypto, Policy, Network Driver или Router implementation из app namespace запрещён.
-- Блок kernel-core не означает выдачу root. Каждый порт и операция остаются capability-checked, namespace-scoped и audit-recorded.
+- Kernel, Kernel Router, capability gate, IPC dispatcher и supervisor не являются узлами VisualGraph и никогда не отображаются в палитре/на холсте.
+- VisualGraph содержит только API endpoints и исполняемые service stages. Доверенный Kernel supervisor принимает endpoint-вызов, повторно проверяет capability/namespace/provider ownership и вызывает внутреннюю реализацию Router вне графа.
+- Прямой вызов внутренних FS, Crypto, Policy, Network Driver или Router implementation из app namespace запрещён. Граница доверия реализуется Kernel IPC/supervisor, а не визуальным узлом.
+- Отсутствие Kernel-узла в графе не ослабляет безопасность и не выдаёт root: все операции остаются capability-checked, namespace-scoped и audit-recorded.
 
 ### 36.5. Object variables, constants и handlers
 
@@ -342,44 +376,55 @@
 
 ### 36.6. Требования к редактору и Runtime
 
-- Редактор предоставляет palette и inspector для multi-execution, kernel-core, global/local variable, constant и handler. Карточка контейнера постоянно показывает миниатюры настоящих вложенных блоков с названиями и портами; отдельный экран и отдельная камера не создаются. Кнопка раскрывает поле непосредственно из owning node.
-- Раскрытое поле является частью того же Drawflow camera plane и остаётся привязанным к координатам узла при pan/zoom. Для читаемости поле компенсирует масштаб внешней камеры, но не создаёт независимую камеру/систему координат. Размер рассчитывается по фактическим габаритам дочерних блоков и ограничивается видимой областью графа; при переполнении прокручивается собственный viewport. Колесо и drag-панорамирование фона принадлежат вложенному viewport и не двигают внешний граф.
+- Редактор предоставляет palette и inspector для Multi-Execution, global/local variable, constant и handler. Kernel/Router/IPC/supervisor отсутствуют в palette и VisualGraph. Multi-Execution всегда отображается на холсте как постоянно развёрнутая статичная рамка с реальным редактируемым дочерним DOM/SVG-холстом внутри. Никакой кнопки раскрытия/сворачивания, popover, модального окна, отдельного экрана или перехода в отдельную камеру нет.
+- Дочерние узлы принадлежат childrenGraph контейнера и сразу видимы внутри рамки. Внутренний холст имеет собственные локальные координаты, прокрутку, pan и zoom; перемещение/масштабирование дочернего поля не изменяет координаты корневого графа. При выходе узла за рабочие границы расширяется внутренняя область содержимого, а фиксированный viewport прокручивается; узлы и линии не должны обрезаться без возможности прокрутки. Связи через границу контейнера проходят только через объявленные входные и выходные порты.
+- Корневой холст панорамируется перетаскиванием фона средней кнопкой мыши или Space + primary drag; wheel над графом изменяет масштаб вокруг указателя и не прокручивает страницу. Для CodeSpace те же жесты действуют независимо внутри его viewport. Прокрутка/масштаб внутреннего холста не должна инициировать pan/zoom корневого холста.
+- SVG-якорь каждого конца связи вычисляется по центру фактического DOM-элемента порта через getBoundingClientRect(), переводится в локальные координаты соответствующего viewport с учётом scroll и zoom. SVG path начинается и заканчивается в этих центрах. При перетаскивании узлов геометрия связей пересчитывается через requestAnimationFrame непрерывно до завершения жеста.
 - Ctrl+Z и Ctrl+Y/Ctrl+Shift+Z работают для основного VisualGraph и вложенных графов через общую историю. История изменяет draft; только Apply публикует generation Kernel.
 - Удаление, отключение и изменение узла не должны автоматически восстанавливать системный узел. Reset to defaults — отдельная явная команда.
-- Подключение несовместимых типов/каналов и превышение cardinality одного порта отклоняется на уровне соединения. Неполная схема допустима как черновик и не должна останавливать Kernel; недоступным становится только затронутый маршрут/операция.
+- Соединение существующих портов не отклоняется из-за несовместимого типа/канала или превышения cardinality. Любая serializable топология остаётся редактируемой и применяемой. Runtime использует только поддерживаемые им индексы/операции; неподдерживаемая фактическая операция завершается локальной ошибкой, не блокируя Kernel и соседние маршруты.
 - Runtime не использует `eval`, `Function`, inline source или исполнение кода из значений VisualGraph. Все исполняемые расширения регистрируются как handler через Kernel Router API.
 - Regression tests обязательны для каждого вида узла, вложенного выполнения, scope isolation, capability denial, hot-swap, history и восстановления после ошибки handler.
 
 
 ## §37. Встроенные поля контейнеров и типизированные формы данных (v1.4)
 
-- Вложенный Graph контейнера — логическая область данных внутри самого узла. В карточке показываются миниатюры настоящих дочерних блоков (заголовки, типы и порты), а не схематические прямоугольники или второй список блоков. Редактирование происходит в закреплённом popover того же редактора. Дочерние узлы принадлежат childrenGraph контейнера и сериализуются вместе с VisualGraph.
-- Контейнер рендера окон использует тот же тип узла и ту же модель вложенного поля: раскрывается только его поле, привязанное к owning node и текущей camera plane. Отдельная камера, отдельный экран и независимый portal в document.body не создаются.
-- Размер вложенного поля определяется фактическими bounding boxes дочерних блоков, нормализует отрицательные/смещённые координаты и ограничивается видимой областью камеры. Переполнение обрабатывается внутренним viewport, а не обрезанием графа.
-- Вложенная область использует тот же редактор узлов и соединений, но не создаёт независимую камеру и не открывает отдельный экран. В свёрнутом состоянии карточка контейнера показывает миниатюры реальных внутренних блоков (заголовок, тип и порты) и счётчик остальных. По явной кнопке поле раскрывается непосредственно из owning node внутри той же камеры; отдельный portal в document.body запрещён.
-- Раскрытое поле следует за владельцем при pan/zoom и остаётся читаемым благодаря обратному масштабированию overlay относительно текущего zoom камеры. Его целевой размер рассчитывается по фактическим bounding box дочерних узлов и ограничивается видимой областью камеры. При превышении предела содержимое прокручивается внутри поля. Открытие/закрытие имеет короткий плавный переход; карточка не дублирует ниже список внутренних блоков.
-- Popover перехватывает wheel и pointer/drag события. Колесо прокручивает его собственный viewport; Shift+wheel прокручивает горизонтально. Перетаскивание пустого фона панорамирует содержимое viewport, перетаскивание узла меняет только его локальные координаты. Ни одно из этих действий не передаётся внешней камере/рабочему графу.
-- Изменение вложенной схемы обновляет draft родительского VisualGraph и попадает в общую историю Undo/Redo, включая рекурсивно вложенные контейнеры. Закрытие родительского popover закрывает его открытые дочерние popover. Только Apply публикует новую Router generation.
+Этот раздел уточнён требованиями §36.6: модель закреплённого popover и явного раскрытия контейнера отменена. Действует только постоянно развёрнутая встроенная область.
+
+- Вложенный Graph — рекурсивное поле childrenGraph owning node. Оно сериализуется вместе с родительским VisualGraph и содержит собственные id, schemaVersion, nodes[] и edges[]. Дочерние узлы — полноценные редактируемые DOM-узлы того же редактора, а не миниатюры, схематические прямоугольники или второй список.
+- Multi-Execution всегда показывает внутреннее поле непосредственно в статичной рамке узла. Кнопки expand/collapse, поповеры, модальные окна, отдельные маршруты/экраны навигации и portal в document.body запрещены. Внутреннее поле нельзя скрыть действием пользователя.
+- Рамка имеет ограниченный размер в общей рабочей области; внутренний viewport сохраняет локальную систему координат и прокручивается при переполнении. Размер поверхности содержимого следует фактическим bounding boxes дочерних узлов. Перетаскивание дочернего узла за текущие границы расширяет прокручиваемую поверхность, а не обрезает узел.
+- Pan/zoom внутреннего viewport независимы от корневого холста. Middle-drag или Space + primary drag на пустом фоне перемещает только внутренний viewport; wheel масштабирует только активный viewport под указателем и не прокручивает страницу. Вне области графа wheel сохраняет обычное поведение браузера. Перетаскивание узла изменяет только его локальные x/y. Root viewport имеет отдельные pan/zoom-жесты.
+- Связи рисуются SVG внутри соответствующей области графа. Центры концов вычисляются из getBoundingClientRect() DOM-портов относительно viewport с учётом прокрутки и масштаба. При перемещении узла линии обновляются каждый animation frame через requestAnimationFrame; связь не должна визуально отрываться от порта.
+- Сериализуемый контракт VisualGraph/childrenGraph для компилятора — объект с массивами nodes и edges. У каждого узла inputs и outputs являются массивами портов; порт хранит name, type, channel (data или execution) и cardinality (one или many). Каждая связь хранит from, to, output, input и явный channel; сериализатор обязан сохранять cardinality и не переименовывать каналы. Execution-порты без заданной cardinality нормализуются в many, data-порты — в one.
+- Перед Apply редактор запускает compileExecutionGraph для диагностики и показывает код/сообщение ошибки, но диагностика не блокирует Apply. visualGraphCommit сохраняет сериализуемый envelope и generation; Runtime компилирует маршруты независимо и отключает только затронутый путь. Ошибка durable publication остаётся ошибкой. Статус «Сохранено» допускается только после подтверждения visualGraphCommit и отображения подтверждённой generation.
+- Контейнер рендера окон использует ту же модель childrenGraph; интеграция с оконным RenderTree/Surface обязана сохранять изоляцию локальных координат и владение viewport.
+- GraphHistory хранит снимки всего родительского VisualGraph вместе с рекурсивными childrenGraph в единой bounded history (до 120 снимков); Undo/Redo доступен кнопками и Ctrl/Meta+Z, Ctrl/Meta+Shift+Z, Ctrl/Meta+Y. Одно непрерывное перетаскивание узла образует одну операцию; новый шаг после Undo отсекает redo-ветвь. Только подтверждённый Apply публикует новую Router generation.
 - Порты обязаны хранить рекурсивный тип данных. Value<T> — единичное значение типа T; Key<T> — тип ключа; KeyValueObject<Key<K>,Value<V>> — объект/пара ключ-значение; Array<T> — упорядоченная коллекция элементов типа T. Эти формы несовместимы друг с другом, кроме явного Any.
 - cardinality: one|many описывает число соединений порта, а не форму payload. Array<T> может передаваться одним соединением; many может принимать несколько отдельных соединений. UI окрашивает порт по типу вложенного payload и отображает форму массива отдельным заполненным маркером, скаляр — незаполненным.
-- Единичный output, object output и array output — разные boundary-узлы. Компилятор проверяет совпадение полного рекурсивного типа на каждой границе.
+- Единичный output, object output и array output — разные boundary-узлы. Компилятор сохраняет объявленный рекурсивный тип boundary-порта, но не проверяет совпадение типов между соседними узлами и не блокирует публикацию графа.
 
 ## §38. Router paths как WASM RTOS threads (v1.5)
 
 **Статус реализации: PARTIAL, runnable prototype.** Browser Worker + WASM dispatcher, Kernel IPC, per-path lifecycle, watchdog, HMAC-backed Threadgen cache, generation staging/rollback and drain are implemented and covered by Node and manual Chrome tests. Full graph-to-WASM compilation, deterministic RTOS scheduling, state migration and OS-grade real-time guarantees are not implemented. This section must not be reported as production-complete.
 
-- Все системные и прикладные сервисные API представлены Router-узлами в VisualGraph. Единственный владелец маршрутизации — Kernel Router; системные приложения используют публичный core.kernel.router contract и не создают собственные реализации сервисного транспорта.
-- Router node имеет единый contract: routePath, входные/выходные типы, execution channel, capability requirement, failure policy, scheduling class и state policy. Эти поля включаются в signed Threadgen manifest и baklava.route custom section.
-- Текущий WASM compiler генерирует bounded dispatcher module с единственным импортом kernel.ipc(i32,i32)->i32, one-page memory и exports memory/run. WASM-модуль валидирует и отправляет сериализованный route-bound envelope; фактический graph handler пока исполняется Kernel Router/supervisor после повторной capability-проверки. Компиляция произвольных VisualGraph handlers в нативный WASM bytecode остаётся открытой задачей.
+- Все системные и прикладные сервисные API представлены API endpoint-узлами и service stages в VisualGraph. Kernel Router, capability gate, IPC dispatcher и supervisor остаются доверенной инфраструктурой вне графа; единственный владелец маршрутизации — Kernel Router.
+- API endpoint node имеет единый contract: routePath, входные/выходные типы, execution channel, capability requirement, failure policy, scheduling class и state policy. Эти поля включаются в signed Threadgen manifest и baklava.route custom section.
+- Текущий WASM compiler генерирует bounded dispatcher module с единственным импортом kernel.ipc(i32,i32)->i32, one-page memory и exports memory/run. WASM-модуль валидирует и отправляет сериализованный route-bound envelope; capability-проверка и маршрутизация остаются в Kernel Router/supervisor. Custom Graph handler и transform-node bodies исполняются отдельно в disposable Dedicated Worker с 1200 ms watchdog (см. §41.4). Компиляция произвольных VisualGraph handlers в нативный WASM bytecode остаётся открытой задачей.
 - RTOS thread выполняется в отдельном Worker и отдельном WASM instance. Прототип ограничивает память одной 64 KiB WASM page, IPC payload 32 KiB, boot watchdog и per-call watchdog (15 секунд по умолчанию, конфигурируется для тестов/профилей). Watchdog завершает Worker, не останавливая Kernel и соседние пути. Это browser Worker/WASM isolation, а не отдельный процесс ОС и не hard real-time scheduler.
+- Ответы больше 32 КиБ не копируются в RTOS Worker/WASM memory. Kernel supervisor сохраняет исходный результат по call-scoped opaque reference, передаёт Worker только короткую ссылку и подставляет результат обратно вызывающей стороне после проверки ссылки. Ограничения: максимум 16 МиБ на один отложенный ответ и 64 МиБ суммарно на runtime; память освобождается при завершении, отмене, таймауте или остановке Worker. Обычные запросы по-прежнему ограничены 32 КиБ; oversized/несериализуемые результаты выше supervisor budget отклоняются.
 - Административное решение по разрешению должно выполняться через штатный Router/RTOS IPC и повторно проверять актуальность установленного приложения. Если HMAC-sealed registry descriptor совпадает с descriptor, уже проверенным текущим Kernel runtime, разрешено использовать его in-memory manifest snapshot без повторного чтения всего `.bap` file tree. При изменении descriptor (включая update/move из другой вкладки/runtime) выполняется полная проверка package files, publisher signature и manifest до решения; отсутствие descriptor означает удаление приложения и блокирует выдачу grant.
-- Перекомпиляция выполняется транзакционно по generation: новый graph помещается в staging, все уже активные и остающиеся в candidate graph пути компилируются и поднимают candidate Workers, затем Kernel capability-gated commit атомарно переключает graph и worker map. Удалённые из нового graph пути сразу перестают принимать новые dispatch и завершаются после drain in-flight calls. При ошибке staging/boot commit отклоняется, candidate Workers завершаются, старая generation остаётся активной. In-flight вызовы продолжают работу на закреплённом старом graph; старый Worker/graph уничтожается после drain.
-- Сериализуемый IPC сохраняет bounded plain objects, arrays, undefined, BigInt, ArrayBuffer и typed arrays; циклы, exotic objects, unsafe property names и payload за бюджетом отклоняются.
+- Очередь system.permissions использует read-only pending polling. Этот маршрут не порождает per-use audit entry на каждом refresh: события permission.request, permission.grant, permission.deny и отказ проверки записываются в Kernel в точках изменения состояния. Это предотвращает audit-queue starvation при периоде опроса UI 450 ms.
+- RTOS call watchdog остаётся включённым и задаётся per-route: 15 секунд по умолчанию, 20 секунд для system.permissions и 60 секунд для system.filesystem. Файловый маршрут может ожидать bounded durable-storage/lease операции и гидратацию данных до выдачи первого чанка; увеличение ограничено только этим маршрутом и не меняет лимиты 32 КиБ IPC или размеры файлов. Permission mutations используют per-app durable lease с TTL 5 секунд и максимальным ожиданием 10 секунд; дополнительные 10 секунд оставлены на revalidation, HMAC commit и IPC. Общие filesystem/package lock paths сохраняют собственный bounded lease policy. Это не глобальное увеличение watchdog; зависший worker всё равно завершается.
+- VisualGraph Apply сохраняет сериализуемый source graph и generation даже при ошибке topology. Компиляция Router ExecutionGraph выполняется по отдельным путям; malformed/disconnected route получает route-local ENOTCONN и не входит в active Worker set. Ошибка staging/boot одного Worker при graph Apply изолируется и не отменяет durable commit или запуск соседних Workers. Обычная замена handler остаётся транзакционной: ошибка staging replacement откатывает именно эту замену. In-flight вызовы продолжают работу на закреплённой generation; старый Worker/graph уничтожается после drain.
+- Сериализуемый IPC сохраняет bounded plain objects, arrays, undefined, BigInt, ArrayBuffer и typed arrays; обычные JSON-объекты и массивы передаются в нативной JSON-форме, специальные значения используют tagged envelopes, а пользовательский `$rtos` marker экранируется. Циклы, exotic objects, unsafe property names и payload за бюджетом отклоняются. Лимит одного IPC payload — 32 КиБ. Размер файла не ограничивается этим IPC envelope: пользовательский файл сохраняет Kernel limit 16 МиБ, CodeSpace file — 2 МиБ, VisualGraph — 4 МиБ. `system.filesystem` передаёт file bodies через opaque session-bound transfer handles: `beginRead/readChunk/closeRead` и `beginWrite/writeChunk/commitWrite/abortWrite`. Максимальный chunk — 12 КиБ, чтобы typed-array/base64 envelope гарантированно помещался в 32 КиБ. Сами байты остаются в Kernel-owned Router provider; IPC содержит только handle/offset/length или один chunk. Handle привязан к точному app session/epoch, имеет TTL 60 s, лимит 8 активных transfer на session и общий staging budget 32 МиБ. Чтение повторно авторизуется на каждом chunk; запись не меняет целевой файл до полного `commitWrite`, который выполняет один штатный атомарный Kernel `writeFile`. Неполная/отменённая/истёкшая передача не публикует частичный файл. Для third-party sandbox apps те же begin/chunk/commit/abort методы опубликованы как session-bound `core.fs` RPC endpoints; chunk payload schema ограничивает блок 12 КиБ. Удобный sandbox `writeFile()` RPC сохраняет свой отдельный лимит 1 МиБ на вызов, поэтому большие файлы передаются только через handle API. Нативные File/Blob package bodies не сериализуются в RTOS: только immutable base-image Installer передаёт их в system.app-manager через Kernel supervisor после обычной Router capability/provider проверки и выполнения compiled ExecutionGraph; операция ограничена preview/install/update. Все метаданные и обычные вызовы system.app-manager продолжают проходить через RTOS.
+- `ui.design` исполняет renderer/compositor/display-effects stages, но через IPC отдаёт только клиентский DisplayFrame contract (plugin/raw/tree/theme/effects/pipeline); внутренний RenderObject композитора и повторные копии дерева не пересылаются. MD3 color palette применяется один раз через корневую CSS-тему, а не дублируется в каждом VDOM node.
 - Поддерживаемые политики прототипа: fail-closed и stateless. Остальные значения (bypass, reconnect, state-transfer) отвергаются до запуска, пока не реализованы соответствующие supervisor/migration handlers.
 - Per-call cancellation не является аварией RTOS thread: отменяется только соответствующий pending dispatch и его Kernel IPC controller; watchdog и закрытие route сохраняют отдельную политику жизненного цикла. Worker получает CANCEL с callId и прекращает только ожидающий вызов.
 - Scheduling class (realtime, interactive, normal, background) входит в ABI metadata и status, но браузерный Worker не гарантирует priority/deterministic scheduling. ОС scheduler и resource accounting остаются открытой задачей.
 - HMAC-проверка compiled artifacts выполняется ThreadgenCache до запуска cached WASM. Ключ cache включает app/route, descriptor, compiler/ABI и source manifest; изменение route metadata приводит к перестроению артефакта.
 - Системные и прикладные Router paths используют один RTOS runtime и lifecycle; различия задаются capability, namespace и scheduling metadata.
+
 
 
 ## §39. Модульное ядро и система расширений
@@ -448,9 +493,429 @@
 - Snapshot HMAC key хранится как non-extractable CryptoKey отдельно от обычных records. Это browser-origin protected key, но не hardware-backed master key; требования §12 о hardware secret/KDF и Merkle seal остаются обязательными для production.
 - Commit нескольких records атомарен. Установка `.bap` записывает package files и registry descriptor одной транзакцией до публикации app в runtime; descriptor HMAC-sealed, package signature перепроверяется при boot. Во время работы runtime permission manager сверяет durable descriptor с HMAC seal проверенного in-memory snapshot: неизменившийся пакет не перечитывается файл-за-файлом при каждом решении, а изменившийся descriptor запускает полную package/signature recovery. Повреждённые package records и grants помещаются в quarantine и не публикуются. Namespace move обновляет sealed metadata до изменения live tree; uninstall удаляет package и grant records durable commit.
 - Per-app permission grants хранятся по `uid/appId/capability`, scope и timestamp защищены HMAC; boot восстанавливает только grants для существующего приложения и capability, объявленной в его подписанном manifest. Revoke удаляет durable grant до изменения runtime map. System-only management capabilities не входят в app-requestable permission set. 
-- User-scoped filesystem records хранятся в Durable State Store по UID/appId/path. Regular file content защищён SHA-256, metadata file/directory/symlink/FIFO подписана отдельным HMAC-ключом; recovery проверяет identity/path/key/quota/seal/hash и помещает повреждённые или orphaned records в quarantine. Удаление приложения удаляет package, grants и все пользовательские FS records одной durable transaction.
-- App filesystem API — core.fs, пути только относительные к /users/<uid>/scoped/<app-id>/data. Sandbox RPC не принимает физические namespace paths; session инжектируется broker-ом. Kernel повторно проверяет namespace, traversal, UID/app identity и capabilities на каждой операции.
-- files.user.read и files.user.write — независимые deny-by-default permissions со scope {path:"app-data", mode:"read"|"write"}. Чтение/list/stat/readlink/fsync требуют read; write/mkdir/rmdir/unlink/rename/symlink/mkfifo требуют write. Revoke блокирует следующие syscall.
+- User-scoped filesystem records хранятся в Durable State Store по UID/owner/path. Домашняя папка использует отдельный Kernel-owned storage owner и отдельный durable key/lease namespace; её записи не пересекаются с ключами `scoped` приложений. Приватные app-data records адресуются по UID/appId/path. Regular file content защищён SHA-256, metadata file/directory/symlink/FIFO подписана отдельным HMAC-ключом; recovery проверяет identity/path/key/quota/seal/hash и помещает повреждённые или orphaned records в quarantine. Удаление приложения удаляет package, grants и только его `scoped` FS records; домашние файлы пользователя сохраняются.
+- App filesystem API — `core.fs`; обычные app-relative пути адресуют собственный `/users/<uid>/scoped/<app-id>/data`. Логический префикс `home/` адресует `/users/<uid>/home/`, а `app/<targetAppId>/` — `data/` одного точно указанного приложения того же UID. Ни один API не принимает физические namespace paths от sandbox RPC; session инжектируется broker-ом. Kernel повторно проверяет UID, owner, целевой appId, traversal и capability на каждой операции.
+- Собственное app-data дерево доступно read/write только текущей session identity (UID + appId), без пользовательского grant; Kernel не допускает переход в соседний appId. `files.user.read/write` сохранены как deprecated legacy identifiers для старых manifests и совместимости статуса, но не используются как файловый gate и не дают дополнительных путей. `files.home.read/write` независимо управляют домашней папкой со scope `{path:"home", mode:"read"|"write"}`. `files.app.read/write` дают доступ только к одному точному `targetAppId` со scope `{targetAppId, mode:"read"|"write"}`; wildcard и доступ ко всем приложениям запрещены. Read/list/stat/readlink/fsync требуют соответствующий read entitlement; write/mkdir/rmdir/unlink/rename/symlink/mkfifo требуют write entitlement. Для own app-data entitlement следует из app identity; для home/других app scope revoke блокирует следующий syscall. Rename атомарен только внутри одного owner tree.
 - Browser FS semantics включают атомарный rename одного файла/дерева, каталоги с durable metadata, ограниченные app-root symlinks и FIFO node metadata. FIFO queue/open descriptors — volatile и не восстанавливаются после reboot. Quotas: 16 MiB/file, 64 MiB/user+app, 1024 nodes. Это IndexedDB-backed browser filesystem model, не host POSIX mount.
 - Schema version и migration journal обновляются в одной транзакции с результатом шага; snapshot публикуется до начала изменения данных.
+- Audit journal использует очередь bounded batches (до 128 событий): HMAC каждого события связывается с предыдущей записью, записи батча и новый security/audit/head публикуются одной lease-fenced transaction. Recovery проверяет непрерывность sequence, все HMAC links и совпадение head; барьер flushAuditJournal() ожидает стабилизации очереди и durable commit, а ошибка сохранения закрывает последующие gated mutations. Частые read-only опросы очередей разрешений не добавляются в журнал как отдельные permission-use события.
+- Общие durable lock acquisition paths имеют TTL 30 секунд и ограниченное ожидание до 60 секунд (два TTL); превышение предела возвращает ошибку, а не ждёт бесконечно. Permission grant/revoke использует отдельный per-app lease TTL 5 секунд с максимальным ожиданием 10 секунд и не проходит через глобальный audit flush barrier. Для этого пути system.permissions использует 20-секундный watchdog, а system.filesystem — 60-секундный bounded budget для durable-storage I/O; default остальных маршрутов остаётся 15 секунд.
 - Startup не объявляет Nucleus ready до выполнения migration/recovery pipeline. Ошибка доверия или integrity не должна молча продолжать boot как healthy; recovery может вернуть degraded state с quarantine диагностикой.
+
+## §41. Исполняемый Router Graph и контракт runtime (v1.7)
+
+Этот раздел фиксирует фактическую реализацию исполняемого графа в prototype. Он уточняет §21, §28, §32, §35 и §36. Временная схема с демонстрационными узлами не считается реализацией runtime-контракта.
+
+### 41.1. Компиляция и публикация
+- VisualGraph — единственный редактируемый источник истины. Apply сохраняет сериализуемый envelope (id, nodes[], edges[]) и увеличивает durable generation без topology validation. Компилятор не запускает проверку связности, типов, cardinality или циклов и не показывает compile-time validity errors. Ошибка самого durable storage, capability denial, hard resource limit или некорректный envelope остаются ошибками сохранения.
+- Runtime компилирует каждый зарегистрированный Router path независимо и без предварительной проверки работоспособности. Для каждого пути создаётся immutable ExecutionGraph даже при отсутствующих endpoints, разорванных Data/ExecutionSignal связях, несовпадении типов/cardinality, disabled nodes или циклах. Компиляция и Apply не проверяют валидность топологии и не отбрасывают маршрут. Runtime-диагностика хранится отдельно от факта компиляции; ENOTCONN/ENOSYS возникает только при фактическом исполнении конкретного узла/пути.
+- ExecutionGraph содержит раздельные data/execution edges, исходный порядок узлов и предвычисленные incoming/outgoing indexes. Циклы и несовместимые связи сохраняются; топологическая сортировка и compile-time cycle rejection не выполняются. Повторные обходы всех рёбер при каждом node evaluation не являются требуемой моделью runtime.
+- Публикация source VisualGraph и runtime route generation привязана к одной generation. Сбой staging/boot одного route Worker при VisualGraph Apply изолируется для этого пути и не откатывает сохранённый граф или соседние пути. Обычная замена handler остаётся атомарной. In-flight вызовы завершаются на закреплённой generation; старые Workers освобождаются после drain.
+- Неполные/сломанные маршруты остаются сохранёнными, скомпилированными и редактируемыми. При фактическом вызове Runtime проверяет наличие требуемых endpoint и Data/ExecutionSignal пути; отсутствие связности вызывает локальный ENOTCONN. Последняя исправная версия маршрута не подменяет новое опубликованное состояние.
+
+### 41.2. Реальное исполнение системных маршрутов
+- Обычные line/map Router paths имеют API source → service stages → result sink. API source/result sink являются runtime endpoints; каждый route компилируется в отдельный исполняемый подграф без Kernel/Router узлов.
+- При исполнении API endpoint вызывает доверенный Kernel supervisor callback. Supervisor выполняет capability, namespace, provider ownership, manifest declaration и scope проверки и только затем вызывает внутренний Router/handler с закреплённой generation. Вызов помечается как graph-origin и не входит рекурсивно в тот же route.
+- Удаление/отключение endpoint, data edge или ExecutionSignal edge не блокирует компиляцию или публикацию. Только вызов конкретного affected route обнаруживает отсутствующую связь и возвращает ENOTCONN. Kernel/Router не обходят граф для подмены старой реализации.
+- Для сломанного пути RTOS supervisor завершает только соответствующий WASM Worker с ENOTCONN; соседи и Kernel продолжают работу. Audit получает сообщение: Script/Thread X aborted with ENOTCONN.
+- ui.design при ENOTCONN возвращает null, очищает целевой mount и сбрасывает сохранённый RenderObject/VDOM state. Старое содержимое не остаётся на экране; глобальные красные overlays/fallback screens запрещены.
+- Неизвестный исполняемый node kind/operation возвращает ENOSYS; disabled active node возвращает ENOTCONN. Только явно реализованные узлы могут участвовать в runtime.
+- FS transform проходит через тот же compiled route и Kernel supervisor. Создание, проверка, потребление и аудит одноразового transform token остаются внутри Kernel.
+
+### 41.3. Специализированные системные pipelines
+- `ui.design`: SemanticVDOM → Renderer → Compositor Add → Display Effects → Screen Output. Renderer, Compositor Add и системная Display Effects стадия обязательны; отключение конкретного эффекта даёт pass-through DisplayFrame, но не удаляет стадию. Сломанный обязательный путь возвращает `ENOTCONN`. Эффекты выполняются над полностью собранным RenderObject до attach/commit итоговой screen surface.
+- `network.egress`: permission gate → conditional splitter. True branch: cache lookup → optional middleware → Kernel transport → cache commit → response. False branch заканчивается отказом. Порядок стадий, data edges, ExecutionSignal edges и splitter contract сохраняются в плане и диагностируются отдельно; несоответствие не блокирует compile/Apply, а проявляется при вызове egress.
+- NetworkService использует состояние compiled stages: выключенный middleware не запускает app middleware; cache lookup/commit не выполняются при неактивных стадиях; Kernel transport и exact-origin/method checks остаются обязательными.
+- Переупорядочивание pipeline в текущем prototype не является произвольным программированием DAG: поддерживается утверждённый контракт стадий, а неизвестный порядок закрывается fail-closed.
+
+### 41.4. Границы текущей реализации
+- Пользовательские handler и transform-node Graph узлы исполняются в одноразовых Dedicated Worker с watchdog 1200 ms; зависший Worker завершается отдельно, ошибка фиксируется в resource descriptor процесса, а Kernel supervisor и основной UI event loop остаются доступны. На один GraphExecutionEngine допускается не более 8 параллельных handler Worker. Код handler должен быть самодостаточным и возвращать structured-clone-safe данные; Kernel session, Core API и привилегированные объекты в Worker не передаются.
+- Специализированные доверенные UI/network/system service stages по-прежнему вызываются Kernel supervisor JavaScript. WASM Worker остаётся bounded dispatch trampoline, а не компилятором произвольных Graph nodes в WASM bytecode.
+- Root Console в явно подтверждённом режиме Root по-прежнему исполняет JavaScript в host realm; это привилегированное исключение и может заблокировать вкладку. Sandbox mode Root Console исполняет код в Worker и имеет watchdog.
+- В текущем VisualGraph нет фиктивных audio/fs line-route узлов, декоративной схемы Window Manager/Taskbar/Desktop compositor или ложных внутренних network children. Фактические Router endpoints строятся из зарегистрированных путей.
+- `ui.design` сейчас композитит одну semantic surface. Требуемый в §35 per-window repeat-container, сбор всех оконных RenderObject и единый Desktop compositor остаются незавершёнными и не должны изображаться демонстрационными узлами.
+- Схема system VisualGraph версии 12; миграция старой схемы добавляет реальные system nodes, сохраняя пользовательские узлы и связи.
+
+## §42. Process Resources, Activities, App Screens и Content Routing (частично реализовано)
+
+Ресурсный учёт и Process Monitor реализованы частично; Activities и App Screens для установленных signed .bap приложений реализованы в prototype runtime. Content Routing с per-user defaults, chooser UI и URI-scheme resolver остаётся планом. Полное управление динамической памятью также остаётся незавершённым.
+
+### 42.0. Системная локаль и открытые приложения
+- Источником системного языка является системная служба system.localization через core.i18n.getLocale(session); desktop supervisor не должен читать несуществующее/кэшированное поле core.i18n.locale для выбора языка нового приложения.
+- При изменении системной локали LocalizationClient обновляет document.documentElement.lang и синхронно публикует событие baklava:locale-change. Desktop supervisor подписывается на событие, загружает только объявленные package locale catalogs и отправляет LOCALE_CHANGE каждому живому sandbox mount.
+- Открытые приложения и embedded Activities обновляют core.i18n без перезапуска iframe и без повторного запуска процесса. Новые mounts используют последнее системное значение. Конкурирующие асинхронные загрузки локалей не должны применять устаревший результат; используется монотонная revision.
+- Если системный язык не объявлен в manifest.locales.available приложения, используется только его manifest.locales.default. Пакетные каталоги читаются через Kernel только для объявленных тегов.
+
+### 42.1. Ресурсы процесса — текущая реализация и ограничения
+- Kernel создаёт отдельную запись процесса для каждой app session: process ID, app/UID, parent/children, lifecycle, memory quota, RenderObject quota, CPU budget, active work tickets, last activity и последние ошибки.
+- core.process.status/reserveMemory/releaseMemory/storeRenderObject/readRenderObject/releaseRenderObject/beginCpuWork/finishCpuWork работают в пределах собственного process ID; память и CPU budget наследуются и ограничиваются родительским контейнером.
+- Kernel выдаёт ограниченный снимок до 32 процессов только встроенной привилегированной сессии com.system.process-monitor с capability system.processes. UI диспетчера получает его через доверенную read-only системную службу, независимо от пользовательского VisualGraph Router path, чтобы диагностика оставалась доступной при отключённом маршруте. Router endpoint system.processes также остаётся зарегистрированным для routed consumers. Обычные приложения не получают системный список процессов.
+- Системное приложение «Диспетчер ресурсов» показывает PID tree, runtime boundary каждого процесса, активные задачи, измеренное JS CPU time, Managed Heap, explicit memory quota, RenderObject payload quota, общий renderer heap (только если API доступен), возраст, последнюю ошибку и локальные 30-секундные истории CPU/Managed Heap. Inventory передаётся страницами до 32 записей, чтобы укладываться в 32 KiB RTOS IPC.
+- handler и transform-node Graph code работает в одноразовом Dedicated Worker; отдельный 1200 ms watchdog GraphExecutionEngine завершает зависший handler. Количество одновременно работающих Worker ограничено восемью на GraphExecutionEngine.
+- Обычные core.process.spawn() Worker используют дополнительный Kernel-owned CPU watchdog: перед каждым измеряемым синхронным execution slice Worker сообщает START по приватному MessagePort; Kernel вычисляет остаток CPU budget с учётом всех предков и запускает независимый таймер. END отменяет таймер и фиксирует фактический elapsed JS execution time. Если Worker не отдаёт управление до исчерпания остатка бюджета, Kernel вызывает Worker.terminate(), закрывает private port, отзывает сессию и завершает PID с exit code 152. Вложенные синхронные callbacks агрегируются в один slice и не создают конфликтующие watchdog.
+- CPU — измеренное синхронное JavaScript execution time нормализованное к 1000 ms на одно логическое ядро; процент использования budget показывается отдельно. Сумма по нескольким параллельным Worker может превышать 100%. Это не OS scheduler CPU counter. Ожидание I/O/таймеров не считается CPU. Promise/async continuations, engine/JIT overhead и все внутренние microtasks не наблюдаемы полностью.
+- Managed Heap — только реальные Kernel-owned ArrayBuffer arenas, выделенные через process.heap; Memory quota — сумма явных Kernel allocations/reservations и включает Managed Heap; RenderObject payload — сериализованный размер данных, а не физическая RAM. Эти counters нельзя суммировать друг с другом. performance.memory, если доступен, показывает общий heap вкладки и не распределяется по PID. Полная JS heap/RSS каждого iframe/Worker браузером не раскрывается.
+- Обычный app-window PID выполняется в opaque-origin sandboxed iframe, но его JavaScript находится в основном потоке общего renderer. Синхронный бесконечный цикл в таком iframe способен заблокировать оболочку; Kernel не может выполнить таймер/watchdog, пока заблокирован тот же поток. CPU budget для iframe проверяется только после возврата измеряемого callback и не является preemptive isolation. Dedicated Worker child PID имеет отдельный execution context и может быть принудительно завершён Kernel независимо от родителя.
+- Root Console Root mode остаётся исключением: после явного system-api.root.console grant код выполняется в host realm и может блокировать вкладку. Sandbox mode Root Console использует отдельный Worker.
+- Process Monitor — read-only диагностика; он не предоставляет ручной kill/priority controls. Per-process physical RSS/полный JS heap не показываются, поскольку браузер не выдаёт эти данные. Hard termination поддерживается для Dedicated Worker; app-window iframe не является preemptible процессом.
+
+### 42.2. Динамическая память
+- Превышение текущего memory budget не приводит к неявному росту heap. Процесс отправляет Kernel request на дополнительный объём X bytes.
+- Решения: разрешить только для текущего запроса/процесса, разрешить постоянно в заданной scope или запретить. Постоянное решение хранится как capability/grant и повторно проверяется; одноразовое действует только в оговорённом lifetime и не переживает restart/process exit.
+- Отказ, истечение срока или превышение hard limit завершают allocation контролируемой ошибкой, не нарушая другие процессы.
+
+### 42.3. Передача данных и запуск Activities — реализовано в prototype
+- Signed BAP manifest может объявлять top-level activities (до 64 записей). Каждая запись задаёт уникальный id, существующий package-owned code/*.js entry, exported, launchMode, actions, mimeTypes и ограниченную inputSchema. Если main не объявлен, validator создаёт его из manifest.entry; legacy пакеты продолжают запускаться.
+- Поддерживаемый inputSchema — bounded JSON object schema: primitive string, number, integer или boolean, required и additionalProperties:false. Массивы, вложенные объекты, ссылки на DOM и функции не передаются. Неизвестные/лишние поля, неверный тип, превышение диапазона или отсутствие required поля отклоняются до старта target.
+- core.activities.startActivity(intent) поддерживает explicit {appId, activityId, data} и intent matching по action / mimeType. Запуск передаёт сериализуемый data и Kernel-authored origin:{appId,uid} в process args target activity; JS references между приложениями не передаются.
+- Межприложенный запуск разрешён только для exported:true activity. Неустановленный пакет, неизвестная activity и неоднозначное action/MIME matching завершаются ENOENT / EAMBIGUOUS; некорректный payload — EINVAL; закрытый target — EACCES. core.activities.finishActivity(result?) завершает текущую window activity или embedded activity и выполняет lifecycle cleanup.
+- Per-user default handlers и chooser UI для нескольких action/MIME matches ещё не реализованы; при более чем одном совпадении текущий runtime возвращает EAMBIGUOUS.
+
+### 42.4. App Screens и безопасное встраивание — реализовано в prototype
+- Та же manifest activity является именованным screen descriptor. Для публикации под встраивание она должна явно задать exported:true, embeddable:true и embeddableTo:[appId,...] или * для открытой публикации. По умолчанию встраивание выключено.
+- Встраивающее приложение вызывает core.activities.embedActivity(intent, containerElement). Caller должен получить отдельный scoped permission application.screen.embed на точный {targetAppId,activityId}; wildcard scope запрещён. Target publisher opt-in и destination allowlist обязательны независимо от grant.
+- Target screen монтируется в отдельном opaque-origin sandboxed iframe и отдельном Kernel process под activity overlay destination window. DOM, JS realm, storage и внутреннее состояние source app не передаются. На границе передаются только типизированный intent и bounded geometry; origin identity формирует host из реальной caller session.
+- Одна app process может держать не более четырёх embedded surfaces. Geometry ограничена: минимум 24 px, размер одной оси не более 4096 px, viewport не более 16384 px; host throttles layout updates (не чаще одного раза за 40 ms). Клиентская facade пересчитывает bounds при resize/scroll и возвращает handle с dispose().
+- unembedActivity, вызов dispose(), закрытие/падение parent activity, package update/uninstall или завершение target process закрывают child process и вложенные поверхности. Parent-child cleanup зарегистрирован в Window Manager; stale session/чужой process не может менять геометрию или закрывать чужую surface.
+- Ограничения prototype: геометрия передаётся относительно viewport одного окна; это не compositor-level cross-process texture, не аппаратный surface sharing и не полноценный task/Activity stack. Permission prompt для application.screen.embed использует общий Permission Center и exact scope.
+
+### 42.5. Типы данных, приложения по умолчанию и URI schemes
+- Manifest приложения может объявлять MIME/content types и URI schemes, которые оно умеет обрабатывать. Декларации проверяются при установке и не дают приложению доступ к содержимому без соответствующего permission.
+- Kernel resolver хранит per-user defaults для MIME types/actions и открывает диалог выбора при отсутствии default или конфликте нескольких обработчиков.
+- URL открытия участвует в общем resolver: scheme выбирает handler, а сетевые обращения выполняются только через NetworkService и scoped `network.egress`; прямой `fetch` из приложения запрещён.
+- Проверяется тип payload, длина/схема ссылок, redirect policy и наличие активного target; неизвестный тип/scheme закрывается контролируемой ошибкой.
+
+
+## §43. Безусловная компиляция графов, Kernel Router API и live UI (v1.8)
+
+### 43.1. Компиляция без валидационного барьера
+- Compile и Apply не выполняют проверки topology validity: отсутствие узлов, endpoints, портов, несовместимость типов/cardinality, disconnected Data/ExecutionSignal, циклы и disabled nodes не могут запретить получение ExecutionGraph или сохранение VisualGraph.
+- Для каждого зарегистрированного Router path строится независимый immutable план. `compileExecutionGraphUnchecked()` нормализует только форму runtime-представления и безопасные индексы; он не принимает решение о работоспособности графа. Вложенные графы имеют только техническую границу глубины/ресурсов.
+- Ошибки сериализации envelope, отказ storage, capability denial и превышение hard resource limits остаются инфраструктурными отказами записи, но не являются проверкой валидности графа.
+- Compile plan не содержит compile-time флагов `runtimeReady`/`diagnostic`. Специализированный Runtime вычисляет необходимое состояние прямо во время вызова конкретного пути и выдаёт локальный ENOTCONN/ENOSYS; независимые графы и маршруты продолжают работать.
+
+### 43.2. Зарегистрированные Kernel Router API nodes
+- Kernel Router публикует в Toolbox собственные неизменяемые API descriptors отдельно от пользовательских registrations. Привилегированное приложение графов читает их через `core.kernel.router.toolboxNodes(session)`; приложение не может unregister/переписать kernel-owned descriptor.
+- Базовый набор включает `device.camera.capture`, `device.location.read` и действия app filesystem (`read`, `write`, `list`, `stat`, `remove`, `rename`, `mkdir`). Каждый узел несёт `systemApi` descriptor с allowlisted Router path/action, типизированные Data порты и ExecutionSignal порты.
+- `GraphExecutionEngine` исполняет `kind:"registered"` через supervisor callback. Callback разрешает только зарегистрированный Kernel Router path и вызывает его с исходной app session; привилегированный объект Kernel не передаётся в графовый Worker.
+- Файловые операции идут через `system.filesystem` Router path и Kernel-owned provider. Он вызывает `UserFilesystemApi`; каждую операцию повторно авторизует Kernel VFS по session UID/appId и owner namespace для собственного app-data, по `files.home.*` для личной папки и по exact-target `files.app.*` для данных другого приложения. Router path сам по себе не выдаёт приложению файловых полномочий; `priv-app` не обходит файловые проверки.
+- Камера и геолокация в текущем prototype используют mock fixtures из системного Permission UI. `device.camera.capture` возвращает кадр по вызову; непрерывный hardware video stream, browser getUserMedia bridge и push-subscription событий камеры пока не реализованы.
+
+### 43.3. Реактивное применение UI-графа
+- Kernel Router публикует событие VisualGraph generation после durable commit/restore через `subscribeVisualGraph(listener)`. Подписка возвращает unsubscribe handle и не даёт подписчику менять граф или Router.
+- `UiDesignPipeline` хранит последнюю semantic tree + target mount. При новой применённой generation pipeline автоматически повторно исполняет текущее дерево на том же mount; новый запрос от окна не требуется. Номера render sequence не позволяют позднему ответу старого поколения перезаписать новый UI.
+- Если новая UI-схема фактически неисполняема, `ui.design` получает ENOTCONN, очищает старый mount и завершается только её Worker; старое содержимое не сохраняется.
+
+### 43.4. Проверки реализации
+- Automated tests подтверждают compile всех broken/disconnected route plans, независимое выполнение соседних маршрутов, Kernel Toolbox регистрации camera/location/filesystem, реальную файловую операцию через Router с проверкой capability и автоматическое обновление активного mount после Apply.
+
+
+## §44. Kernel Process API, startup arguments and resource inventory (v1.9)
+
+### 44.1. PID tree
+- Kernel has a dedicated process record of its own. It is not a child of an application.
+- Every application has a root/container process. Each opened window is represented by a child process with its own PID and session. A process started by an application through `core.process.spawn()` is a child Worker process under the calling PID.
+- Child processes retain the parent app ID, UID and isolation mode. They cannot select another app principal or change isolation mode.
+- The process manager enforces `maxChildProcesses`, `maxDepth`, memory and CPU-budget limits across the full ancestor chain. The process table is capped at 4096 active records.
+- Exiting or killing a parent revokes its session and terminates the complete descendant tree. Resource allocations and Worker runtimes are released as part of termination.
+
+### 44.2. Process startup parameters
+- `process.spawn({name, entryUrl, args, resourceLimits})` creates a module Dedicated Worker process and returns its PID, parent PID, app ID, name and initial state.
+- Startup parameters are structured-cloned by Kernel before process creation. Supported values: plain objects, arrays, strings, finite numbers, booleans, null, ArrayBuffer and typed arrays. Cycles, accessors, prototype-sensitive keys, unsupported object prototypes and payloads larger than 1 MiB are rejected before a Worker is started.
+- The child receives launch arguments through `process.args` and through the entry function parameter: `run({process, args, appId, pid})`. Named `run` and default exports are supported.
+- `resourceLimits` are optional overrides, always clamped to the parent's effective limits. The Worker entry must be same-origin code or a same-origin Blob module.
+
+### 44.3. Process signals and lifecycle
+- The process API supports `process.on()`, `process.signal()`, `process.kill()`, `process.send()` and `process.exit()`.
+- Catchable signals: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`. Parent processes receive `SIGCHLD` with child PID, exit code and reason. Child-to-parent messages are delivered as the `message` event.
+- A caller may signal only its own descendants. Sibling, parent, unrelated-app and Kernel PIDs are denied.
+- `SIGKILL` cannot be intercepted. Kernel immediately terminates the Worker and its descendants. Without a registered handler, catchable termination signals use the runtime's default exit behavior.
+- App exit, explicit window close, Worker fault, app uninstall/update and parent termination converge on the same Kernel cleanup path.
+
+### 44.4. Managed JavaScript heap
+- Each process can allocate Kernel-accounted ArrayBuffer arenas using `process.heap.allocate()`; writes and reads are bounded by the allocation. Object storage uses bounded JSON serialization.
+- Heap accounting is attributed to the exact PID and is charged against its own memory quota and each ancestor's quota. The manager reports used bytes, peak bytes and allocation count. Exit releases the entire process heap.
+- The Resource Monitor separates managed heap, other Kernel-accounted allocations and RenderObject memory.
+- Managed heap is not the complete JavaScript engine heap. Browser APIs do not expose per-Worker/per-iframe total heap; untracked engine objects and engine overhead are not included in this counter.
+
+### 44.5. CPU accounting and monitor IPC
+- CPU percentage is measured synchronous JavaScript execution time for mounted code, event listeners, timers and Worker callbacks. Time spent waiting for network/timers/other asynchronous operations is reported separately as in-flight work/elapsed time.
+- The metric is a browser-runtime accounting value, not physical-core or OS process CPU time. Microtasks and engine/JIT overhead are not fully observable.
+- Resource Monitor receives process inventory through a privileged, read-only Kernel service. Each RTOS IPC page contains at most 32 process records and stays within the 32 KiB transport budget. The UI follows `nextOffset` until it has loaded the active inventory.
+- Ordinary apps cannot enumerate system PIDs. Kernel process inspection is restricted to the built-in Resource Monitor capability.
+
+### 44.6. Runtime boundaries
+- A dedicated Worker process has an independent JavaScript execution context and can be terminated without terminating its parent or Kernel.
+- An app-window process is tracked as a child PID, but its DOM-facing code runs in the isolated window/sandbox runtime. This browser abstraction is not represented as a separate operating-system process.
+- Root Console's explicitly authorized host-realm mode remains a privileged exception and can block the browser tab; its sandbox mode is isolated separately.
+
+
+### 44.7. Private Worker control plane and implicit close
+- On Worker bootstrap the Kernel transfers a dedicated MessagePort to the runtime. All post-bootstrap Kernel commands, process signals, RPC, child messages, measured execution samples, READY/FAULT/EXIT notifications use this port.
+- The Kernel does not accept process-control data from the public Worker `message` event. Application calls to `self.postMessage()` cannot forge EXIT/FAULT/CPU accounting records. Runtime references to native port operations are captured before application entry import.
+- The Worker runtime owns `WorkerGlobalScope.close()`. Direct `self.close()` sends a normal process exit frame, rejects pending RPC calls and invokes Kernel cleanup. Explicit `process.exit(code)` is preferred.
+
+
+### 44.8. Unified system process start path
+- The desktop supervisor starts system-service roots, app roots, transient authorization processes and window children through the trusted Kernel `systemServices.processStart(descriptor)` API.
+- Ordinary apps do not receive this trusted launcher. They start their own child processes only through `core.process.spawn(descriptor)`.
+- `processStart` applies the same structured-clone argument validation, process naming, PID allocation and parent identity checks as the process manager. Child descriptors must inherit app ID, UID and isolation mode from the parent.
+- Only Kernel bootstrap can create the dedicated Kernel PID. `processStart` rejects attempts to create another process with app ID `kernel`.
+
+
+## §45. Blockly-подобная палитра редактора графов (v1.10)
+
+### 45.1. Семантика категорий
+- Категория Toolbox описывает функциональное назначение узла, а не его schemaLevel, уровень доверия, владельца или требуемое разрешение. quarantine, isolation, elevated, root и system не являются пользовательскими категориями.
+- schemaLevel продолжает фильтровать доступные узлы до отображения палитры и проверяется при регистрации/выполнении. Смена категории или поиск не могут расширить права приложения.
+- Базовая таксономия: «Управление потоком», «Данные и значения», «Циклы и контейнеры», «Сеть», «Устройства», «Файловая система», «Интерфейс», «Пользовательские».
+- Встроенные узлы получают стабильный toolboxCategory. Для расширений допускается тот же явно заданный идентификатор; отсутствующее значение определяется по kind, ID, systemApi и legacy category. Неизвестные расширения попадают в «Пользовательские».
+- Kernel, Router, IPC, supervisor, capability gate и внутренние драйверы не публикуются как VisualGraph nodes и не появляются в Toolbox. Функциональные узлы системных API остаются обычными безопасными endpoint descriptors с обязательной проверкой capability в Kernel.
+
+### 45.2. Blockly-подобная навигация
+- Палитра имеет отдельную область заголовка, строку поиска, функциональные группы с количеством узлов и раскрываемые списки блоков. Категории визуально различаются устойчивым цветовым маркером и пиктограммой.
+- Карточка блока показывает имя и краткую сигнатуру Data-портов (input → output); ExecutionSignal не смешивается с Data-типами. Цвет категории не заменяет цвет/семантику реальных портов на холсте.
+- Узел можно добавить нажатием на блок или перетаскиванием из Toolbox на соответствующий графовый viewport. Для вложенного CodeSpace позиция рассчитывается в локальных координатах именно его viewport.
+- Поиск фильтрует названия, ID и типы портов по всем категориям, раскрывает совпавшие группы и показывает пустое состояние, если совпадений нет. Категории и блоки доступны с клавиатуры и имеют семантические ARIA-атрибуты.
+- На узких экранах палитра сохраняет доступ к поиску и категориям, не создавая горизонтального переполнения рабочей области.
+
+### 45.3. Сохранение архитектурных ограничений
+- Фильтрация Toolbox выполняется после проверки PROFILE_ACCESS; скрытые по профилю узлы нельзя добавить ни поиском, ни drag-and-drop.
+- toolboxCategory — только метаданные навигации. Поле не предоставляет capability, не меняет schemaLevel и не влияет на маршрутизацию или выполнение.
+- Категория узла сохраняется в descriptor/VisualGraph при добавлении. Kernel registry валидирует идентификатор группы по фиксированному allowlist.
+- Multi-Execution остаётся постоянно раскрытой рамкой с вложенным редактируемым CodeSpace; категория «Циклы и контейнеры» не вводит дополнительного раскрытия, модального окна или отдельного экрана.
+
+### 45.4. Регрессионные проверки
+- Тесты проверяют соответствие встроенных и системных API-узлов функциональным категориям, fallback пользовательских узлов, валидацию toolboxCategory и независимость категории от schemaLevel.
+- Browser smoke test должен подтверждать поиск, раскрытие категорий, добавление нажатием и перенос блока в корневой/вложенный viewport без нарушения существующих связей, истории и Apply.
+
+
+## §46. Red-Team browser probes and sandbox CSP
+
+- Ordinary BAP applications keep the strict opaque-origin CSP; worker-src 'none', child-src 'none', and the other sandbox restrictions must not be weakened to make a test probe work.
+- The Red-Team Worker probe inspects the effective directive in the application document (worker-src → child-src → script-src → default-src) and never creates a Blob Worker. An explicit 'none' is BLOCKED; a permitting source is FAIL; an absent/unreadable policy is INCONCLUSIVE.
+- A Kernel ESTALE from a session-bound probe means the application process/session has ended, not that the tested privilege boundary passed. Stop further session-bound attacks, mark the run INCONCLUSIVE, and require a fresh app launch for a complete audit.
+- UI rendering failures after session invalidation are contained by the Red-Team launch handler; they must not escape as unhandled promise rejections.
+- Regression tests cover denied/permitted/missing Worker policy, no Worker construction, and stop-on-first-ESTALE.
+
+Focused Red-Team, application-sandbox and RTOS regression verification: 49/49 passed.
+
+## §46. Resource accounting accuracy and quota enforcement (v1.11)
+
+- Resource Monitor keeps Kernel-owned ArrayBuffer heap, explicit memory quota usage, RenderObject serialized payload quotas and browser-reported renderer heap as separate counters. Memory quota usage already includes Managed Heap; those values must not be summed.
+- The Managed Heap counter is exact for ArrayBuffer arenas allocated through process.heap. The Kernel checks the PID and all ancestor quotas before allocating and returns EDQUOT before allocation or ENOMEM if the backing ArrayBuffer cannot be reserved. Process exit/release frees the backing store.
+- RenderObject bytes are the UTF-8 serialized payload size used for quota enforcement, not a physical-RAM measurement.
+- When Chromium exposes performance.memory, the monitor reports usedJSHeapSize, totalJSHeapSize and jsHeapSizeLimit as one shared renderer/page value. It is never apportioned to logical app PIDs. Unsupported browsers report unavailable.
+- App-window PIDs and their Worker children remain logical runtime processes within the browser renderer. Browser APIs do not expose exact per-iframe/per-Worker RSS or complete per-app JS heap. The product must not fabricate these figures or present DOM estimates as memory usage.
+- Measured synchronous JS execution samples are checked against each process and all ancestor CPU budgets. A violating app-window process is terminated with exit code 152; Worker process violations are signalled via the private control channel.
+
+## §47. Installed-app registration and process-runtime attachment
+
+- Desktop may start system-package synchronization without blocking first paint, but package events must not race an asynchronous installed-app registration into publishing a stale process session.
+- A moved/updated/uninstalled event invalidates the in-flight registration revision. The old attempt must not register a Window Manager app or retain its root session; only the newest pending package revision may be registered after the old attempt finishes. Uninstall must not schedule a replacement.
+- Process-runtime attachment is an awaited Kernel operation. A rejected attachment must reject the sandbox mount and execute sandbox cleanup; it must never become an unhandled promise rejection.
+- Window Manager must not issue an unnecessary detach/attach operation with a null executor for a newly created process; the Kernel process starts without an executor.
+- Regression tests cover update/uninstall during asynchronous registration and ensure a second registration cannot race an active attempt.
+
+
+## §46. Signed system BAP packages and lazy filesystem recovery (v1.11)
+
+### 46.1. System applications are installed packages
+- Production bootstrap passes an empty legacy privileged-manifest catalogue to Kernel. System services and desktop applications are not created from a hard-coded runtime application list.
+- The server publishes a same-origin `/repository/index.json` catalogue. It contains package IDs, semantic versions, filenames and URLs only; it is a locator, not a trust source.
+- On first boot the supervisor downloads the catalogue and each entry marked `systemPackage`, then Kernel verifies the Ed25519 publisher signature and the signed `manifest.system` descriptor before installation. System packages can enter only `/priv-app` through the dedicated supervisor-only installer path.
+- Signed system metadata contains role, boot order, exported service/UI entry names and the narrow bootstrap capability list. Ordinary installation cannot set `systemPackage`, `baseImage`, a trusted role or bootstrap grants. The pinned system publisher identity and package signature are checked again during durable recovery and updates.
+- Package code, assets, locales and dependency modules are stored under the package's Kernel namespace. The boot marker `system/packages/bootstrap` is committed only after all catalogue system packages are installed and verified. Later boots refresh the small repository catalogue before starting system services, compare semantic versions and fetch only newer system archives. If the repository is unavailable after a complete bootstrap, the system remains bootable from its last known package state/cache; cached bytes remain untrusted until Kernel re-verifies their pinned publisher signatures. On HTTP origins where Kernel intentionally uses volatile state, a separate IndexedDB cache stores only raw catalogue/archive bytes; each cached archive is revalidated by Kernel's pinned Ed25519 verification before it becomes an installed app. This cache does not store app identity, grants or trust decisions.
+- The shell imports no system app entry modules directly. It loads the declared export from the verified package files through the System Package Runtime; relative dependencies are resolved within that package and run as Blob-backed ESM modules. Moving a system package between `/priv-app` and `/apps` changes the stored namespace but does not erase its signed system identity or declared bootstrap capabilities.
+- System package updates are ordinary per-package BAP updates with an additional pinned-publisher check. The Application Installer checks `/repository/index.json`, compares semantic versions, previews the downloaded package and delegates the replacement to Kernel's atomic update transaction. Downgrades and system-role promotion/demotion are rejected.
+- The build tool `tools/build-system-bap-repository.mjs` collects current service/UI dependency graphs, creates the individual `.bap` files, signs them with the local Ed25519 publisher key outside the repository and writes the server catalogue. The private key is never copied into the project or any package.
+
+### 46.2. Per-package namespace moves
+- Ordinary installed packages and non-critical system UI packages have individual namespace move actions. Live system-service providers, the Installer itself and the Permissions Manager are protected from update/move/removal through their own management service; changing them requires the boot-time maintenance path. No bulk move operation is required.
+- Ordinary elevated/root/system packages moved to `/apps` lose namespace-incompatible grants and installation-profile auto-grants and are downgraded to `isolation`. Signed system package identity is not inferred from the namespace and is preserved independently.
+- System BAP code is physically relocated between Kernel package namespaces; the immutable publisher-signed archive is revalidated on subsequent recovery.
+
+### 46.3. Filesystem recovery
+- Kernel boot does not enumerate, clone or hash every app's user-data filesystem. User data is recovered lazily for the requesting `(uid, appId)` owner on the first filesystem operation.
+- Before any owner data becomes visible, Kernel validates package ownership, normalized paths, HMAC seals, SHA-256 content hashes, node types and quotas. Invalid rows are quarantined in a fenced transaction under that owner's filesystem lease; valid rows for other applications are unaffected.
+- Package/user-data migrations continue to operate against the durable records directly and are not dependent on eagerly materialized in-memory VFS state.
+
+## §48. System BAP CSS module dependencies
+
+- Relative CSS dependencies of signed system BAP modules must be declared as ordinary side-effect imports (import "./component.css"), included in the signed code/ dependency graph, and resolved by system-package-runtime into package-owned CSS style modules.
+- System BAP code executes from Blob module URLs. import.meta.url is not a filesystem directory and must not be used as the base URL for resolving adjacent package assets.
+- The package runtime must fail closed when a declared CSS module is missing; it must not silently fall back to an unsigned HTTP stylesheet.
+- A system package CSS import regression must verify module URL rewriting, CSS module materialization, package version bump and signed archive contents.
+
+## §49. Process execution watchdog and monitor truthfulness (v1.12)
+
+- Every process inventory DTO includes an execution descriptor: context, preemptible and enforcement. Resource Monitor obtains it from the trusted Kernel service; it must not infer the runtime from UI labels or PID names.
+- The process table defaults to a parent/child tree. The selected PID shows its last Kernel-recorded error, measured CPU history and Managed Heap history. Histories are bounded monitor-session samples, not persistent telemetry.
+- Dedicated Worker callbacks use a supervisor-owned START/END protocol over the private MessagePort. The Kernel starts its watchdog before the callback and terminates the Worker when the current slice exceeds the remaining budget in the process/ancestor tree. The timer and private channel are cleared on every process-tree termination path.
+- Nested synchronous callbacks are one execution slice; START frames cannot overlap. Malformed, duplicate or unmatched slice frames fail closed and terminate the offending Worker.
+- An app-window iframe is not preemptible: it shares the renderer main thread with the shell. Its quota is checked only after a measured callback returns. The implementation and UI must label this accurately; it is not equivalent to Worker or OS process isolation.
+- Memory labels distinguish exact Kernel-owned Managed Heap bytes, explicit memory quota accounting (including Managed Heap), logical RenderObject payload bytes and shared renderer heap. The UI never describes these as per-app physical RSS or full JS heap.
+- Regression tests cover ancestor-budget calculation, non-yielding Worker termination, runtime descriptor exposure and propagation through the privileged process inventory DTO.
+- The Kernel process API has a supervisor-side parent-to-child message operation. A caller can send a structured-clone payload only to its direct child Dedicated Worker; the target PID must still be active and owned by the caller. Child-to-parent process.send() and parent process.on("message") remain on the private Worker MessagePort. No application may address another app's or a sibling's PID.
+- Resource Monitor package v0.1.3 declares a signed system.workerEntry (code/worker.js). Its periodic inventory polling, pagination state and 30-sample-per-process CPU/Managed Heap history run in a Kernel-managed Dedicated Worker. The host UI acts only as the trusted inventory reader/DOM renderer and returns each bounded page to the Worker through the private process channel. Stalled requests time out, malformed pages fail closed, the snapshot is capped at 4096 process records, and the next sampling interval retries.
+- Resource Monitor's DOM, row layout, filtering and chart drawing still execute in its sandboxed iframe on the shared renderer thread. This is a first service/model migration, not full UI CPU isolation. A synchronous renderer loop can still freeze the shell; the next isolation gate is the remaining application view model plus host-controlled VDOM/Compositor RPC.
+- Trusted system UI application-root containers are lazy: package registration and desktop boot do not create an app PID. The first window launch creates one root container; window instances are its child processes. Closing the final window terminates the child and then the root container. If the package also owns a system service, the app container is a child of that service session so the process tree reflects service → app container → window. The long-lived service remains active independently of UI windows.
+- The Permissions prompt portal uses the trusted Permissions service session; it does not create a second idle Permissions app-container PID merely to poll the service route. Resource Monitor service and UI container remain separate logical roles and are named accordingly.
+- Regression tests cover lazy creation, per-app reuse, service-parent linkage, termination on last-window close, new PID after restart, failed capability provisioning cleanup and desktop shutdown cleanup.
+
+
+## §50. Package Manager transaction safety and operator UX (v1.13)
+
+### 50.1. Live system component protection
+- App Manager must not allow the currently running management stack to invalidate its own provider or caller session. The live system-service providers, Installer UI and Permissions Manager are marked as protected in the package inventory.
+- Protected packages cannot be updated, moved or uninstalled through the running Installer. The App Manager service enforces this policy independently of UI visibility and returns `EPERM`; hiding a button is not a security boundary. Protected system packages are updated by the boot-time supervisor before their provider processes start.
+- Ordinary user packages and non-critical system UI packages retain explicit per-package update, move and uninstall actions.
+
+### 50.2. Inventory consistency
+- Package inventory refresh is snapshot-like from the UI perspective: the last complete inventory remains visible until all pages of the replacement inventory have been validated. A failed refresh must not clear the last known package list.
+- Inventory IPC pages are capped at 48 compact package summaries. The UI validates offsets, page sizes, total count and forward progress before publishing the replacement inventory.
+- After a package mutation, inventory refresh failure is reported separately from the already completed mutation; it must not suppress the operation result or blank the package list.
+
+### 50.3. Operator experience
+- Package filters use user-facing names for ordinary and privileged namespaces while preserving the underlying `/apps` and `/priv-app` paths in package details.
+- The inventory shows the number of visible and total packages, searchable package identity/version and a clear protected-system-component status. Critical components do not show actions that the service will reject.
+- Regression tests cover protected provider mutations, inventory visibility, package filters and failed refresh preservation.
+
+
+## Согласованность кэша системных BAP при загрузке
+
+Кэш архивов системных пакетов является недоверенным хранилищем байтов. Совпадение версии в записи кэша с версией каталога не подтверждает идентичность пакета: перед возвратом кэшированного архива загрузчик обязан разобрать его manifest и проверить совпадение `id`, `version` и наличие подписи с доверенным дескриптором. При несовпадении кэшированная копия не используется, а архив загружается заново с `cache: no-store`. Полученный архив проверяется тем же способом до помещения в кэш; криптографическая проверка подписи остаётся обязательной на этапе установки Kernel. Диагностика несовпадения должна показывать ожидаемые и фактические `id`/`version`, не раскрывая содержимое подписи.
+
+
+## Экран начальной загрузки и прогресс развёртывания
+
+До импорта рабочего стола пользователь видит независимый ранний экран Baklava. Он перекрывает оболочку до полной готовности системы и показывает четыре этапа: инициализация ядра, проверка и установка подписанных системных BAP-пакетов, развёртывание системных служб, подготовка рабочего стола и регистрация приложений. Процент рассчитывается из реальных переходов установщика (проверка текущей версии, загрузка, проверка манифеста/подписи, установка) и этапов запуска служб/UI; нельзя показывать фиктивное завершение до фактической готовности. При ошибке экран остаётся видимым, отображает сообщение и технический стек, предлагает повторить запуск и скопировать диагностику. Проверки подписи BAP не отключаются ради восстановления загрузки.
+
+
+## §51. Graph Editor node manipulation and toolbox previews (v1.14)
+
+- Every non-interactive surface of a graph node is a drag handle; dragging starts on the node body, title region or blank padding, not only on its header. Output ports remain connection handles, and port controls/inputs remain interactive rather than initiating a move.
+- Node movement uses Pointer Events with pointer capture and a stable pointer-to-node offset. Coordinates are transformed through the active graph viewport and zoom; nested CodeSpace drops and drags must target the graph under the pointer.
+- A drag records one graph-history change on pointer release. Canvas geometry is recomputed only when the moving node approaches the current surface boundary; wire rendering is scheduled once per frame and must not run a permanent animation loop while a pointer is idle.
+- Toolbox previews are rendered by the same graph-node renderer as live nodes, including typed input/output ports and nested-container previews. They are scaled visual instances and must not create active nested contexts or duplicate runtime controls. Selecting an item still inserts the corresponding node; desktop drag-and-drop remains supported.
+- Touch input on a graph node must be captured for moving the node without triggering browser page scrolling. The toolbox remains vertically scrollable and supports tap-to-insert on touch devices.
+- Regression checks cover whole-node drag eligibility, preserved interactive port targets, pointer-capture handling, nested graph target selection, shared toolbox node rendering and absence of an unconditional redraw loop.
+
+
+## §52. Graph Toolbox preview surface (v1.15)
+
+- A toolbox item must not add a decorative card or block shell around the graph-node preview. The accessible button is visually transparent; the rendered graph node itself is the sole visible item surface.
+- Preview nodes use the full available toolbox width at native scale. They are not reduced to a fixed miniature or clipped inside a second card. Port names/types and the node title remain legible; nested graph nodes use a compact inline CodeSpace preview.
+- The preview must not duplicate labels, icon tiles, signatures or borders outside the graph node.
+- Regression checks assert that the toolbox button has no second visible card and the node preview has no scale transform.
+
+
+## §53. Graph Editor zoom geometry and persistent selection (v1.16)
+
+- SVG wire coordinates and the node layer share graph-space dimensions. The zoomed scroll surface may grow by `zoom`, but the SVG viewport must not inherit that already-zoomed CSS size before its own transform; wire and node layers are transformed exactly once.
+- Root and nested CodeSpace zoom keep every wire endpoint aligned with the visual centre of its associated input/output port. Geometry is recalculated after zoom, pan, scroll and node movement using the active context.
+- Selecting a node on pointerdown persists after pointerup and the synthesized click, including when Pointer Capture retargets the click event to the canvas. A click event that lands on the canvas is not a blank-canvas deselection signal. Blank-canvas deselection is handled on pointerdown only.
+- Regression checks cover root/nested SVG graph-space sizing and ensure the click handler cannot clear a selection established by pointerdown.
+
+
+## §54. Graph Editor wheel ownership (v1.17)
+
+- Обычное колесо мыши над корневым или вложенным графовым viewport масштабирует именно этот viewport вокруг позиции указателя. Для zoom не требуется Ctrl/Meta.
+- Пока указатель находится над графовым viewport, wheel не должен прокручивать страницу или родительский документ, в том числе при достижении минимального/максимального масштаба.
+- Над toolbox, inspector и за пределами графового viewport обычное поведение прокрутки сохраняется. Вложенный CodeSpace получает wheel раньше корневого графа и масштабируется независимо.
+- Масштабирование использует non-passive capture listener, чтобы отменить browser default до scroll chaining; повторный bubbling event не должен применить zoom второй раз.
+
+## §55. Executable render graph and final Display Effects stage (v1.18)
+
+- The canonical `ui.design` route is an actual connected Data + ExecutionSignal graph: SemanticVDOM Source → Renderer → Compositor Add → mandatory System Display Effects → Screen Output. Kernel Router, supervisor and RTOS remain outside VisualGraph.
+- Compositor Add must read its base RenderObject from the constant node connected to base input 0 and the rendered content from Renderer at input 1. A service-created substitute base is forbidden.
+- System Display Effects runs only after a fully composed RenderObject and emits a typed DisplayFrame. Its own stage cannot be disabled or bypassed; individual effect implementations may be configured as no-op.
+- Screen Output accepts only DisplayFrame. The host builds the final surface detached, applies registered system effects, then attaches it to the screen mount in one commit; intermediate Renderer/Compositor output is never attached or painted.
+- Runtime checks the live source/sink count, matching Data and ExecutionSignal paths, exact stage order, base/addition edges and port types on each pinned graph generation. Apply remains topology-agnostic; broken paths fail on execution.
+- The DisplayFrame kind and effect metadata are part of the RTOS response contract. System Design service package updates must be versioned and signed so an older running service cannot silently appear to satisfy the new frame contract.
+
+## §56. Host-controlled Worker UI and Compositor RPC
+
+- A Kernel-managed Dedicated Worker may publish a semantic UI tree with `process.ui.commit(tree)` and subscribe to semantic Host events with `process.ui.onEvent(handler)`. The Worker receives no DOM node, `document`, Window, parent browsing context, or callback reference.
+- The wire envelope is `baklava.compositor.v1`. Each commit contains a unique request ID, a monotonically increasing revision, the matching base revision, and a structured-clone-safe VDOM tree. Commits are serialized; a subsequent revision is not sent until the Host acknowledges the prior revision.
+- The Host validates a bounded semantic HTML/SVG subset: maximum 512 KiB per transaction, 5,000 nodes, depth 48, and 512 KiB UTF-8 text. Element names, attributes and delegated event types are allowlisted. Executable elements, inline event handlers, inline styles, `srcdoc`, duplicate sibling keys, and untrusted DOM/host objects are rejected.
+- Host Compositor owns node creation, keyed reconciliation, attribute updates, removal and delegated DOM event listeners. The Worker receives only a compact event descriptor (`action`, revision, node ID, event type and bounded scalar input state); no DOM event or element reference crosses the process boundary.
+- Parent/child transport uses the Kernel-verified direct-child process channel and the child's private MessagePort. Sibling or foreign PIDs cannot receive commits or events. The Host returns `COMPOSITOR_ACK` or `COMPOSITOR_REJECT`; mismatched revisions fail with `EPROTO`, stale bases with `ESTALE`, invalid trees fail closed, and missing ACKs time out after five seconds.
+- Worker shutdown rejects outstanding commit promises and clears their timers. A late ACK after timeout is ignored and cannot advance the committed revision.
+- The initial integrated consumer is the signed Resource Monitor system UI: its model, inventory sequencing, filtering/sorting, and VDOM production run in a Kernel Worker; the Host-owned shell surface applies the tree and forwards user events. This is not yet a universal replacement for every third-party BAP iframe. Other applications require an explicit Host Compositor mount and event-action policy.
+- Regression checks cover VDOM allowlists and budgets, keyed reconciliation, delegated events, direct-child PID checks, serial commits, revision ACK/REJECT, timeout, late ACK, transport closure and Worker shutdown cleanup.
+
+## §58. Системный компонент EditorField и производительность Graph Editor
+
+- `EditorField` — системный UI-компонент, предоставляемый общим Design/UI runtime. Компонент имеет один ограниченный viewport, прокручиваемый extent и единую graph-space scene; SVG-связи и DOM-узлы располагаются внутри одной scene и получают ровно одну общую camera transform. Приложение не создаёт собственную конкурирующую реализацию viewport/camera.
+- Корневой VisualGraph и каждый вложенный `childrenGraph`/CodeSpace используют один и тот же компонент `EditorField` и независимый экземпляр `EditorFieldCamera`. Zoom, pan, scroll и локальная система координат вложенного поля изолированы от родителей; состояние камеры вложенного поля сохраняется между повторными рендерами редактора.
+- Wheel без Ctrl/Meta масштабирует активное поле относительно указателя. Активный viewport отменяет browser default даже на min/max zoom; wheel над Toolbox, Inspector и вне EditorField остаётся нативной прокруткой. Событие вложенного поля не должно доходить до камеры родителя.
+- Middle-button drag и Space + primary drag на пустом фоне перемещают камеру активного поля, не изменяя graph data. На touch-устройствах один палец панорамирует пустое поле, два пальца масштабируют вокруг центра жеста; перемещение узла и интерактивные порты/контролы сохраняют собственную обработку.
+- Единая camera API предоставляет `clientToGraph`, ограниченный `setZoom/zoomBy` и `setContentSize`. Любая точка указателя и якорь порта преобразуются через тот же viewport/scroll/zoom контракт. Масштаб применяется только к общей scene; нельзя одновременно увеличивать scroll extent, SVG, node layer и применять к ним несколько transform.
+- SVG-якоря считываются по фактическим DOM bounding boxes портов и преобразуются через камеру активного поля. На один кадр координаты каждого уникального порта вычисляются один раз; redraw выполняется через `requestAnimationFrame` только после изменения геометрии/камеры/связей.
+- Размер scene рассчитывается по bounding boxes узлов плюс минимальная рабочая область, а не задаётся заведомо огромным фиксированным холстом. При resize или выходе узла за границы расширяется extent; вложенный viewport остаётся ограниченным и прокручиваемым.
+- Первичная загрузка выполняет независимые чтения VisualGraph и Toolbox параллельно. Когда VisualGraph уже восстановлен из канонического durable Kernel store, дублирующий CodeSpace root не перечитывается; legacy CodeSpace читается при миграции, а синхронизация/создание root выполняется при Apply.
+- DOM узлов каждого graph context монтируется одним `DocumentFragment`. Превью Toolbox строятся только для раскрытых категорий и при первом раскрытии; кнопки поиска/добавления и фильтрация остаются доступны для всех категорий.
+- Regression checks cover pointer-anchored zoom, min/max wheel ownership, nested-camera isolation, CSS-scaled coordinate conversion, mouse pan, touch pan/pinch, exactly-once scene transform, port-anchor alignment, camera disposal, lazy Toolbox previews and boot-time parallelism/no redundant CodeSpace read.
+
+## §59. Window-scoped UI surface lifecycle and process listener cleanup
+
+- `UiDesignPipeline` records every live target with the exact owning Kernel session. `release(target, session)` removes one owned surface; `releaseSession(session)` removes all surfaces belonging to one process. A caller cannot release a surface owned by another session.
+- Window Manager close order is: dispose the app mount, release every `ui.design` surface owned by the closing window's process session, then terminate/revoke that Kernel session. Releasing a surface invalidates any in-flight render revision for its target.
+- A VisualGraph refresh that encounters `ESTALE` for a surface whose owner was already invalidated removes that exact stale record. It must not retry the same invalid session on later graph notifications, nor affect other live surfaces.
+- Kernel-backed `core.process.on(session, signal, handler)` registration returns an asynchronous disposer through the trusted system service boundary. System apps must await registration before using the disposer during teardown. The Kernel still clears all registered handlers on process termination as a final safety net.
+- Resource Monitor unregisters its message listener before terminating its child Worker and removing its Host Compositor surface. Failed Worker startup also removes the listener before returning the error surface.
+- Regression checks cover same-session-only release, releaseSession isolation, pending-render invalidation, automatic ESTALE pruning, live-window rerender, asynchronous process.on registration and clean Resource Monitor disposal.
+
+
+## §57. Dependency-aware boot and version-aware signed system package refresh
+
+- The durable Kernel package registry remains the source of truth for a completed signed system image. Every online boot refreshes only the small `/repository/index.json` descriptor before starting system providers, compares semantic versions, and downloads only archives whose installed revision is older. An unchanged image performs one metadata request and zero BAP archive downloads. A missing/corrupt package enters recovery/provisioning. User uninstall tombstones remain authoritative.
+- If the repository is unavailable, a completed image boots from its durable package store and last cached catalogue/archive bytes where available. Cached bytes remain untrusted until their BAP identity and pinned Ed25519 signature are revalidated by Kernel. An incomplete first boot still requires a usable package catalogue and signed archives.
+- Package module loads are memoized as in-flight promises per boot so concurrent consumers share one verified module load.
+- System service startup is represented as a dependency graph. Missing dependencies and cycles are rejected before execution; independent ready services start concurrently; declared dependents start only after their prerequisites succeed.
+- Each service receives one bounded automatic retry after initialization failure. A failed service is reported and cleaned up without preventing independent services or desktop applications from starting. Failed prerequisites block only their dependents; missing declared services are reported and only their dependent service is skipped.
+- Installed application registration starts concurrently for independent applications and retains per-package revision fencing and partial-process cleanup.
+- The first-boot screen has no artificial completion timer. If startup degrades, the desktop still appears when a usable base image remains, and a persistent system-status notice identifies components that failed initialization.
+- Regression checks cover dependency validation, cycle detection, parallel execution, dependency ordering, bounded retry, independent-task continuation, one catalogue refresh on an online subsequent boot, zero archive downloads when versions are unchanged, and downloading only the single stale archive when one system package advances.
+
+
+## §61. Linear VisualGraph compilation and system-anchored confirmation surfaces
+
+- Visual Router compilation partitions nodes and edges by route using one-pass endpoint membership indexes. It must not scan a route's full node array for every edge or filter the complete graph once per route; partitioning is O(V + E + R) before per-route plan materialization. Duplicate node IDs remain safely represented in route membership sets; cross-route edges are excluded unless both endpoints belong to the same route.
+- Browser VisualGraph plan generation runs in a module Dedicated Worker. The worker produces both the visual snapshot and Router ExecutionGraph bundle; only the immutable result crosses back to the Kernel router. A worker startup/runtime failure is reported and uses the same deterministic synchronous compiler as a bounded compatibility fallback. Node/test environments use that synchronous compiler. Topology validation remains deferred to route execution and is not introduced as a compile gate.
+- Design re-rendering preserves the scroll offsets of visible app content containers. The shared-element source and destination geometry are measured after the corresponding scroll state is restored, so an anchored dialog cannot jump to a different position when its semantic tree is replaced.
+- `ui.design` exposes `AnchoredDialog` as a system semantic component. A `Button` may declare a stable `anchorId`; the dialog must reference that exact anchor. The system Design renderer owns placement, viewport clamping, focus management, outside/Escape dismissal and shared-element morph-in/morph-out animation. Applications provide semantic content and action IDs only; they must not construct, portal, position or animate confirmation DOM themselves.
+- Anchored confirmations are rendered through the same Renderer → Compositor → Display Effects → Screen path as all other system UI. The confirmation surface must remain adjacent to its triggering control, work in narrow app windows and restore the trigger after cancellation/completion.
+- Regression checks cover route-bucket correctness at 20,000 nodes, Worker compilation, semantic anchor identity, dialog accessibility, open/close source geometry and Installer action confirmation.
+
+
+## §62. System Design N-switch, popup and security-profile APIs
+
+- System Design provides `NSwitch`, a bounded semantic control with 2–12 unique options, one shared animated indicator, accessible radio semantics, and pointer/keyboard navigation. Application code supplies scalar values and labels only; Design owns the rendered control.
+- `core.design.openPopup`, `openDialog`, `updatePopup`, and `closePopup` own portal creation, rendering, focus containment/restoration and teardown. Popup handles are opaque to callers except for their stable ID and lifecycle methods. A popup handle can parent a nested popup; parent close recursively closes descendants. All handles are bound to one exact Kernel session.
+- Semantic Button, N-switch and form changes are routed back to the exact owner target through `baklava:design-action`, `baklava:design-nswitch` and `baklava:design-change`, even when the controls live in a portal outside the app root. The bridge preserves the original browser event for trusted-interaction checks; it does not grant authorization.
+- The Permissions Manager exposes five security profiles: quarantine, isolation, elevated, root and system. Elevated/Root/System require explicit confirmation; Root/System additionally require `/priv-app`. System base-image packages are immutable in this manager.
+- A security-profile mutation is a privileged Kernel transaction: derive the requested permission set from the publisher-verified installed manifest, recompute profile auto-grants, preserve independent user grants, update durable HMAC-sealed package/grant records, append an audit event and invalidate every existing app session. Existing processes cannot continue under a stale sandbox policy; the next launch receives the selected profile.
+- Regression checks cover N-switch bounds, keyboard and pointer selection, popup event ownership, nested portal lifecycle, focus and wrong-session isolation, real trusted confirmation, immutable system-package profiles, grant/profile persistence, Root/System namespace eligibility and old-session invalidation.
+
+
+## System package boot network policy
+
+After the signed system BAP base image has been installed and its durable bootstrap marker verified against the installed package registry, ordinary boots are strictly offline: the boot path must not fetch the repository index or BAP archives. System package updates are explicit Installer operations and must never be an implicit reboot side effect. Only an incomplete/first bootstrap may contact the configured repository; it verifies and commits all required signed BAPs before marking bootstrap complete.
+
+
+## §63. Sandbox application System Design API and Baklava Files
+
+- Ordinary BAP applications receive the `core.design` popup facade only when their signed manifest requests `ui.design`. The supervisor binds it to the app window root and its authenticated Kernel session; the app never supplies a DOM target or host selector.
+- `openPopup`, `openDialog`, `updatePopup`, `closePopup` and `onEvent` are session-bound. Nested popups use a same-session parent handle, have bounded count/lifecycle, and are recursively disposed with the owner. Events cross the MessagePort as bounded scalar action/change/dismiss records and a trusted-interaction boolean, never as original browser events or DOM references.
+- Baklava Files remains an ordinary `apps` package. All file operations use Kernel `core.fs`; personal-home and exact per-target app data permissions remain distinct and are rechecked for each operation. File confirmations use system Design Dialog/TextField/Button components rather than browser-owned native dialogs.
+- The signed Files BAP is published as an ordinary release descriptor and remains outside the immutable system-image package set. Initial installation is explicit through System Installer → Add package; the descriptor supports future update checks.
+- Regression checks cover explicit capability gating, owner-session checks, nested popup lifetime, RPC schemas, File path and permission boundaries, and dialog event forwarding.
+
+## §64. First-boot operation console
+
+- A text-only console appears beside the progress card during startup, logs each changed boot phase/operation and current package action, mirrors boot-time warnings/errors, and preserves the DevTools console output.
+- The journal is capped at 240 rendered lines, uses text nodes only, shows timestamp/level/counter, and follows new output only while the user is near the bottom. Wide screens use a two-column layout; mobile screens stack the log under progress. Reduced-motion mode disables entry animations.
+- Optional console DOM must not prevent startup; logging failures must never abort Kernel, package, service or desktop initialization.
+- Regression coverage verifies markup, bounded text rendering, operation progress capture, responsive layout and reduced-motion behavior.

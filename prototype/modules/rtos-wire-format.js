@@ -54,11 +54,7 @@ function encodeValue(value, state, depth) {
   if (Array.isArray(value)) {
     if (state.seen.has(value)) throw new TypeError("RTOS payload cannot contain cycles");
     state.seen.add(value);
-    const encoded = {
-      $rtos: TAG,
-      type: "Array",
-      data: value.map(item => encodeValue(item, state, depth + 1))
-    };
+    const encoded = value.map(item => encodeValue(item, state, depth + 1));
     state.seen.delete(value);
     return encoded;
   }
@@ -69,21 +65,45 @@ function encodeValue(value, state, depth) {
     }
     if (state.seen.has(value)) throw new TypeError("RTOS payload cannot contain cycles");
     state.seen.add(value);
-    const entries = [];
+    const encoded = {};
+    const escapedEntries = [];
     for (const [key, item] of Object.entries(value)) {
       if (["__proto__", "constructor", "prototype"].includes(key)) {
         throw new TypeError("RTOS payload contains an unsafe property name");
       }
-      entries.push([key, encodeValue(item, state, depth + 1)]);
+      const child = encodeValue(item, state, depth + 1);
+      if (key === "$rtos") escapedEntries.push([key, child]);
+      else Object.defineProperty(encoded, key, {
+        value: child, enumerable: true, configurable: true, writable: true
+      });
     }
     state.seen.delete(value);
-    return { $rtos: TAG, type: "Object", data: entries };
+    // Escape the reserved marker key so a caller cannot forge a special value.
+    return escapedEntries.length
+      ? { $rtos: TAG, type: "Object", data: [
+          ...Object.entries(encoded),
+          ...escapedEntries
+        ] }
+      : encoded;
   }
   throw new TypeError("Unsupported RTOS payload value");
 }
 
 function decodeValue(value) {
-  if (!value || typeof value !== "object" || value.$rtos !== TAG) return value;
+  if (Array.isArray(value)) return value.map(decodeValue);
+  if (!value || typeof value !== "object") return value;
+  if (value.$rtos !== TAG) {
+    const result = {};
+    for (const [key, item] of Object.entries(value)) {
+      Object.defineProperty(result, key, {
+        value: decodeValue(item),
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    }
+    return result;
+  }
   if (value.type === "Undefined") return undefined;
   if (value.type === "BigInt") return BigInt(value.data);
   if (value.type === "Array") return value.data.map(decodeValue);
@@ -111,7 +131,7 @@ export function encodeRtosEnvelope(value, maxBytes = 32 * 1024) {
   const state = { entries: 0, bytes: 0, seen: new WeakSet() };
   const encoded = JSON.stringify(encodeValue(value, state, 0));
   const size = new TextEncoder().encode(encoded).byteLength;
-  if (size > maxBytes) throw new RangeError("RTOS payload exceeds the configured IPC budget");
+  if (size > maxBytes) throw new RangeError(`RTOS payload exceeds the configured IPC budget (${size} bytes > ${maxBytes} bytes)`);
   return encoded;
 }
 

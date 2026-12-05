@@ -7,78 +7,92 @@ import {
   expandRepeatContainer, collectObjectArray, validatePortConnection
 } from "../modules/graph-model.js";
 
-test("VisualGraph contains every registered Router path, including priv-app service APIs", () => {
+test("VisualGraph contains every registered Router path without a Kernel graph node", () => {
   const paths = [
     "audio.out.speaker", "fs.io.transform", "ui.design", "network.egress",
-    "system.localization", "system.ui-design", "system.window-manager",
-    "system.app-manager", "system.permissions", "system.network", "system.cache"
+    "system.localization", "system.ui-design", "system.default-apps", "system.window-manager",
+    "system.app-manager", "system.permissions", "system.network", "system.cache",
+    "system.filesystem"
   ];
   const graph = createVisualGraph(paths.map(id => ({ id, kind: "line", frame: "Request" })));
   const represented = new Set(graph.nodes.map(item => item.routePath).filter(Boolean));
   for (const path of paths) assert.ok(represented.has(path), path + " missing from VisualGraph");
   assert.equal(graph.id, "visual");
-  assert.ok(graph.nodes.some(item => item.id === "net-core"));
-  assert.ok(graph.nodes.some(item => item.id === "audio-speaker"));
-  assert.ok(graph.nodes.some(item => item.id === "fs-transform-handler"));
-  for (const id of ["service-api-system.localization", "service-result-system.localization"]) {
-    assert.ok(graph.nodes.some(item => item.id === id), id);
-  }
-  const kernel = graph.nodes.find(item => item.id === "kernel-core");
-  assert.equal(kernel.kernelBoundary, true);
-  assert.equal(kernel.routerEmbedded, true);
-  assert.equal(kernel.routeOwnership, "kernel");
-  assert.ok(kernel.inputs.filter(port => port.channel !== "execution")
-    .every(port => port.cardinality === "many"));
-  assert.ok(kernel.outputs.filter(port => port.channel !== "execution")
-    .every(port => port.cardinality === "many"));
-});
+  assert.equal(graph.schemaVersion, 13);
+  assert.ok(graph.nodes.some(item => item.id === "network-driver"));
+  assert.equal(graph.nodes.some(item =>
+    item.id === "kernel-core" || item.kind === "kernel-core" || item.kernelBoundary === true
+  ), false, "Kernel must remain outside VisualGraph");
 
-test("per-window UI pipeline is API → renderer → optional handler → Compositor Add → output", () => {
-  const group = graphSchema.nodes.find(item => item.id === "window-render-group");
-  assert.equal(group.multiplicity, "each");
-  assert.equal(group.key, "window.id");
-  assert.deepEqual(group.children.map(item => item.id), [
-    "window-item-input", "window-ui-api", "window-renderer", "window-effects",
-    "window-surface-base", "window-compositor-add", "window-object-output"
-  ]);
-  assert.equal(group.childrenGraph.edges.filter(edge => edge.channel !== "execution")
-    .some(edge => edge.from === "window-ui-api" && edge.to === "window-renderer"), true);
-  assert.equal(group.childrenGraph.edges.filter(edge => edge.channel !== "execution")
-    .some(edge => edge.from === "window-renderer" && edge.to === "window-effects"), true);
-  assert.equal(group.childrenGraph.edges.filter(edge => edge.channel !== "execution")
-    .some(edge => edge.from === "window-effects" && edge.to === "window-compositor-add"), true);
-  assert.equal(group.outputs[0].type, "Array<KeyValueObject<Key<String>,Value<RenderObject>>>");
-  assert.equal(group.outputShape.key, "window.id");
-});
-
-test("all rendering layers reuse one Compositor Add node type in a serial frame chain", () => {
-  const graph = createVisualGraph();
-  const compositorAdds = graph.nodes.filter(item => item.kind === "compositor-add");
-  assert.equal(compositorAdds.length, 5);
-  assert.ok(compositorAdds.every(item => item.label === "Compositor Add"));
-  assert.equal(graph.nodes.some(item => /(?:StatusBar|Taskbar|Popup).*Compositor/.test(item.label)), false);
-  const order = [
-    "compositor-add-windows", "compositor-add-taskbar", "compositor-add-statusbar",
-    "compositor-add-notification", "compositor-add-popup", "display"
-  ];
-  for (let index = 0; index < order.length - 1; index++) {
+  for (const path of paths.filter(id => id !== "ui.design" && id !== "network.egress")) {
+    const source = graph.nodes.find(item =>
+      item.routerEndpoint === true && item.routerRoute === path
+    );
+    const result = graph.nodes.find(item =>
+      item.routerResult === true && item.routerRoute === path
+    );
+    assert.ok(source, path + " API endpoint missing");
+    assert.ok(result, path + " result sink missing");
     assert.ok(graph.edges.some(edge =>
-      edge.from === order[index] && edge.to === order[index + 1] &&
-      edge.channel !== "execution"
-    ), order[index] + " must feed " + order[index + 1]);
+      edge.from === source.id && edge.to === result.id &&
+      edge.channel === "data" && edge.output === 0 && edge.input === 0
+    ), path + " direct data route missing");
+    assert.ok(graph.edges.some(edge =>
+      edge.from === source.id && edge.to === result.id && edge.channel === "execution"
+    ), path + " direct execution route missing");
   }
-  for (const id of order.slice(0, -1)) {
-    const item = graph.nodes.find(node => node.id === id);
-    assert.deepEqual(item.inputs.filter(port => port.channel !== "execution")
-      .map(port => port.type), ["RenderObject", id === "compositor-add-windows" ? "Array<RenderObject>" : "RenderObject"]);
-    assert.equal(item.outputs.find(port => port.channel !== "execution").type, "RenderObject");
+  assert.equal(graph.nodes.some(item => item.id === "audio-speaker"), false);
+  assert.equal(graph.nodes.some(item => item.id === "fs-transform-handler"), false);
+});
+
+test("ui.design is a real SemanticVDOM → Renderer → Compositor → Display Effects → Screen graph", () => {
+  const graph = createVisualGraph();
+  const byId = new Map(graph.nodes.map(item => [item.id, item]));
+  assert.deepEqual([
+    "ui-render-input", "ui-renderer", "ui-render-base",
+    "ui-compositor", "ui-effects", "ui-render-output"
+  ].map(id => byId.get(id)?.kind), [
+    "source", "system", "constant", "compositor-add", "system", "sink"
+  ]);
+  const dataPath = [
+    ["ui-render-input", "ui-renderer"],
+    ["ui-renderer", "ui-compositor"],
+    ["ui-compositor", "ui-effects"],
+    ["ui-effects", "ui-render-output"]
+  ];
+  for (const [from, to] of dataPath) {
+    assert.ok(graph.edges.some(edge =>
+      edge.from === from && edge.to === to && edge.channel === "data"
+    ), from + " must feed " + to);
+    assert.ok(graph.edges.some(edge =>
+      edge.from === from && edge.to === to && edge.channel === "execution"
+    ), "ExecutionSignal " + from + " → " + to + " missing");
   }
-  const apiStages = ["taskbar", "statusbar", "notification", "popup"];
-  for (const name of apiStages) {
-    assert.ok(graph.nodes.some(item => item.id === name + "-ui-api"));
-    assert.ok(graph.nodes.some(item => item.id === name + "-renderer"));
-    assert.ok(graph.nodes.some(item => item.id === name + "-handler"));
-  }
+  assert.ok(graph.edges.some(edge =>
+    edge.from === "ui-render-base" && edge.to === "ui-compositor" &&
+    edge.output === 0 && edge.input === 0 && edge.channel === "data"
+  ));
+  assert.equal(byId.get("ui-renderer").stage, "renderer");
+  assert.equal(byId.get("ui-compositor").stage, "compositor");
+  assert.equal(byId.get("ui-effects").stage, "display-effects");
+  assert.equal(byId.get("ui-effects").operation, "display.effects");
+  assert.equal(byId.get("ui-effects").optional, false);
+  assert.equal(byId.get("ui-effects").inputs[0].type, "RenderObject");
+  assert.equal(byId.get("ui-effects").outputs[0].type, "DisplayFrame");
+  assert.equal(byId.get("ui-render-output").inputs[0].type, "DisplayFrame");
+});
+
+test("system VisualGraph contains no decorative window, taskbar or desktop compositor routes", () => {
+  const graph = createVisualGraph();
+  const obsolete = [
+    "app-state", "window-manager", "window-render-group", "surface-collector",
+    "desktop-frame", "compositor-add-windows", "taskbar-ui-api",
+    "statusbar-ui-api", "notification-ui-api", "popup-ui-api", "display"
+  ];
+  for (const id of obsolete) assert.equal(
+    graph.nodes.some(item => item.id === id), false, id + " must not be a demo node"
+  );
+  assert.equal(graph.nodes.filter(item => item.kind === "compositor-add").length, 1);
 });
 
 test("network is a VisualGraph section with Any data, Boolean permission gate and two branches", () => {
@@ -89,10 +103,18 @@ test("network is a VisualGraph section with Any data, Boolean permission gate an
   assert.deepEqual(gate.outputs.filter(port => port.channel !== "execution")
     .map(port => port.name), ["true", "false"]);
   assert.ok(graph.edges.some(edge => edge.from === "network-permission-check" && edge.to === "network-splitter"));
-  assert.ok(graph.edges.some(edge => edge.from === "network-splitter" && edge.to === "net-core"));
+  assert.ok(graph.edges.some(edge =>
+    edge.from === "network-splitter" && edge.to === "network-cache-lookup"
+  ));
+  assert.ok(graph.edges.some(edge =>
+    edge.from === "network-middleware" && edge.to === "network-driver"
+  ));
+  assert.ok(graph.edges.some(edge =>
+    edge.from === "network-driver" && edge.to === "network-cache-commit"
+  ));
   assert.ok(graph.edges.some(edge => edge.from === "network-splitter" && edge.to === "network-denied"));
   assert.equal(graph.nodes.some(item => item.id === "network-graph"), false);
-  assert.equal(graph.nodes.some(item => item.id === "kernel-core"), true);
+  assert.equal(graph.nodes.some(item => item.id === "kernel-core"), false);
 });
 
 test("ExecutionSignal has separate ports and branches on the conditional network splitter", () => {
@@ -110,8 +132,7 @@ test("ExecutionSignal has separate ports and branches on the conditional network
 });
 
 test("every declared graph edge connects compatible data or execution ports", () => {
-  const graphs = [graphSchema, createSetContainerGraph(),
-    graphSchema.nodes.find(item => item.id === "window-render-group").childrenGraph];
+  const graphs = [graphSchema, createSetContainerGraph()];
   for (const graph of graphs) {
     const byId = new Map(graph.nodes.map(item => [item.id, item]));
     for (const edge of graph.edges) {
@@ -180,7 +201,12 @@ test("set-container starts with key/value transmitters and a many-valued result 
 });
 
 test("repeat container expands once per window and preserves key-value identity", () => {
-  const group = graphSchema.nodes.find(item => item.id === "window-render-group");
+  const group = {
+    kind: "repeat-container",
+    multiplicity: "each",
+    key: "window.id",
+    children: [{ id: "window-render-task", kind: "handler" }]
+  };
   const result = expandRepeatContainer(group, [
     { window: { id: "w1" } }, { window: { id: "w2" } }
   ], (nodes, item) => ({ id: item.window.id, tree: item.window.id }));

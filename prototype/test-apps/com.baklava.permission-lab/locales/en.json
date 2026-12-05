@@ -1,1 +1,10 @@
-{"title": "Permission Lab"}
+{
+  "title": "Permission Lab",
+  "speaker": "Audio output access",
+  "fileTransform": "File stream transformation",
+  "granted": "GRANTED",
+  "notGranted": "NOT GRANTED",
+  "request": "Request",
+  "check": "Check",
+  "revoke": "Revoke"
+}

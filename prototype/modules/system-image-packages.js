@@ -5,14 +5,8 @@
 export const SYSTEM_IMAGE_PACKAGES = Object.freeze([
   Object.freeze({
     id: "com.baklava.redteam-lab",
-    version: "1.0.5",
+    version: "1.2.4",
     filename: "com.baklava.redteam-lab.bap",
-    url: "./system-packages/com.baklava.redteam-lab.bap"
-  }),
-  Object.freeze({
-    id: "com.baklava.permission-center",
-    version: "1.0.0",
-    filename: "com.baklava.permission-center.bap",
-    url: "./system-packages/com.baklava.permission-center.bap"
+    url: "./system-packages/com.baklava.redteam-lab.bap?v=1.2.4"
   })
 ]);

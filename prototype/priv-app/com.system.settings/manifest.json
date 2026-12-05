@@ -1,14 +1,15 @@
 {
   "id": "com.system.settings",
   "name": "System Settings",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "execution_model": "main",
   "trusted_role": "system-settings-ui",
   "requested": [
     "system.window-manager",
     "system.ui-design",
     "ui.design",
-    "system.localization"
+    "system.localization",
+    "system.default-apps"
   ],
   "provides": {
     "system_api": [

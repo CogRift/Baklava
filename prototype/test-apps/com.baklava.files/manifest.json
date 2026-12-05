@@ -1,0 +1,23 @@
+{
+  "id": "com.baklava.files",
+  "name": "Baklava Files",
+  "version": "1.0.2",
+  "execution_model": "main",
+  "description": "Secure user file manager for Baklava OS.",
+  "requested": [
+    "files.home.read",
+    "files.home.write",
+    "files.app.read",
+    "files.app.write",
+    "ui.design"
+  ],
+  "entry": "code/main.js",
+  "locales": {
+    "default": "ru",
+    "available": [
+      "ru",
+      "en"
+    ],
+    "path": "locales/{locale}.json"
+  }
+}

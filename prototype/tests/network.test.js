@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createVisualGraph } from "../modules/graph-model.js";
 
 async function grant(env, session, capability, scope = {}) {
   const request = env.core.policy.request(session, capability, scope);
@@ -19,21 +20,45 @@ test("network: egress is deny-by-default and scope-bound to exact HTTPS origin +
   await assert.rejects(env.core.network.request(session, "https://example.com/data", { method: "POST" }), error => error.code === "EACCES");
 });
 
+test("network: a method-list grant is reported as granted for the same scope", async () => {
+  const env = createPrototypeEnvironment();
+  const session = env.kernel.createSession({ appId: "net.permission-status", uid: "alice" });
+  const scope = { origin: "https://example.com", methods: ["GET", "POST"] };
+  const request = env.core.policy.request(session, "network.egress", scope);
+  assert.equal(request.status, "pending");
+  await env.permissionsUI.decide(request.requestId, true);
+
+  assert.equal(env.core.policy.check(session, "network.egress", scope), true);
+  assert.equal(env.core.policy.check(session, "network.egress", {
+    origin: scope.origin, method: "GET"
+  }), true);
+  assert.equal(env.core.policy.check(session, "network.egress", {
+    origin: scope.origin, method: "POST"
+  }), true);
+  assert.equal(env.core.policy.check(session, "network.egress", {
+    origin: scope.origin, method: "DELETE"
+  }), false);
+  assert.equal(env.core.policy.check(session, "network.egress", {
+    origin: scope.origin, methods: ["GET", "DELETE"]
+  }), false);
+  assert.equal(env.kernel.permissionRequestStatus(session, request.requestId), "granted");
+});
+
 test("network: successful GET is SHA-256 cached and cache hit avoids transport", async () => {
   let calls = 0;
   const env = createPrototypeEnvironment({
     networkTransport: async () => {
       calls += 1;
-      return new Response(new TextEncoder().encode("drawflow payload"), {
+      return new Response(new TextEncoder().encode("network payload"), {
         status: 200, headers: { "content-type": "application/octet-stream" }
       });
     }
   });
   const session = env.kernel.createSession({ appId: "net.cache", uid: "alice" });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
-  const first = await env.core.network.request(session, "https://example.com/drawflow.min.js");
-  const second = await env.core.network.request(session, "https://example.com/drawflow.min.js");
-  assert.equal(new TextDecoder().decode(first.body), "drawflow payload");
+  const first = await env.core.network.request(session, "https://example.com/payload.bin");
+  const second = await env.core.network.request(session, "https://example.com/payload.bin");
+  assert.equal(new TextDecoder().decode(first.body), "network payload");
   assert.equal(first.fromCache, false);
   assert.equal(second.fromCache, true);
   assert.match(first.sha256, /^[a-f0-9]{64}$/);
@@ -76,10 +101,13 @@ test("network: VPN-style middleware is ordered in the network graph and cannot e
   assert.equal(env.core.router.processPipeline, undefined, "apps must not receive the kernel transport callback API");
   const graph = env.core.network.status();
   assert.equal(graph.path, "network.egress");
-  assert.equal(graph.nodes[1].id, "network.permission-gate");
-  assert.equal(graph.nodes[2].id, "network.middleware-chain");
-  assert.equal(graph.nodes[2].handlers[0].id, "vpn-tunnel");
-  assert.equal(graph.nodes[3].id, "kernel.network-driver");
+  assert.equal(graph.nodes[1].id, "network-permission-check");
+  assert.equal(graph.nodes[2].id, "network-splitter");
+  assert.equal(graph.nodes[4].id, "network-middleware");
+  assert.equal(graph.nodes[4].handlers[0].id, "vpn-tunnel");
+  assert.equal(graph.nodes[5].id, "network-driver");
+  assert.equal(graph.stages.map(stage => stage.operation).join(","),
+    "cache.lookup,middleware,transport,cache.commit");
   await assert.rejects(env.core.router.detach(session, "network.egress", "vpn-tunnel"), error => error.code === "EACCES");
   await env.core.policy.revoke(session, "network.configure");
   await assert.rejects(env.core.network.detachHandler(session, "vpn-tunnel"), error => error.code === "EACCES");
@@ -87,6 +115,49 @@ test("network: VPN-style middleware is ordered in the network graph and cannot e
     env.kernel.createSession({ appId: "other.net", uid: "bob" }),
     { id: "unauthorized-node", processRequest: packet => packet }
   ), error => error.code === "EACCES");
+});
+
+test("network: disabling the middleware node in VisualGraph skips app middleware but retains Kernel transport", async () => {
+  let middlewareCalls = 0;
+  let transportCalls = 0;
+  const env = createPrototypeEnvironment({
+    networkTransport: async () => {
+      transportCalls += 1;
+      return new Response("kernel transport");
+    }
+  });
+  const editor = env.kernel.createSession({
+    appId: "com.system.dynarouter.ui", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(editor, "system-api.dynarouter.read");
+  env.systemServices.grantBuiltin(editor, "system-api.dynarouter.edit");
+  const current = await env.core.router.visualGraphRead(editor);
+  const graph = createVisualGraph(env.core.router.list());
+  graph.nodes.find(node => node.id === "network-middleware").enabled = false;
+  await env.core.router.visualGraphCommit(editor, graph, current.generation);
+
+  const session = env.kernel.createSession({ appId: "net.no-middleware", uid: "alice" });
+  await grant(env, session, "network.egress", {
+    origin: "https://example.com", methods: ["GET"]
+  });
+  await grant(env, session, "network.configure");
+  await env.core.network.attachHandler(session, {
+    id: "should-not-run",
+    processRequest(packet) {
+      middlewareCalls += 1;
+      return packet;
+    }
+  });
+
+  const result = await env.core.network.request(session, "https://example.com/resource", {
+    cache: false
+  });
+  assert.equal(new TextDecoder().decode(result.body), "kernel transport");
+  assert.equal(middlewareCalls, 0);
+  assert.equal(transportCalls, 1);
+  const status = env.core.network.status();
+  assert.equal(status.enabled, true);
+  assert.equal(status.stages.find(stage => stage.operation === "middleware").enabled, false);
 });
 
 test("network: handler cannot redirect traffic outside the granted origin", async () => {

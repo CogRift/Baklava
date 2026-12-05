@@ -1,5 +1,5 @@
 import { KernelError } from "./contracts.js";
-import { APP_PERMISSION_IDS } from "./permissions-catalog.js";
+import { REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js";
 import { normalizeBapPath } from "./bap-archive.js";
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -8,7 +8,7 @@ const LOCALE = /^[a-z]{2}(?:-[A-Z]{2})?$/;
 const PROVIDER_ID = /^[a-z][a-z0-9._-]{0,63}$/i;
 const ALLOWED_FIELDS = new Set([
   "id", "name", "version", "requested", "provides", "entry",
-  "description", "icon", "locales", "execution_model", "dataMigration", "desktop"
+  "description", "icon", "locales", "execution_model", "dataMigration", "desktop", "system", "activities", "defaultRoles"
 ]);
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_PROVIDES_DEPTH = 8;
@@ -81,6 +81,245 @@ function validateDataPath(path) {
     fail("EACCES", "Data migration path escapes the application data root");
   }
   return parts.join("/");
+}
+
+function validateSystemPackage(value, requested) {
+  if (value === undefined) return null;
+  const allowed = new Set([
+    "role", "bootstrapCapabilities", "bootOrder", "serviceExport", "uiExport", "workerEntry", "uiMode", "desktopProvider", "desktopDefault", "defaultAppRoles"
+  ]);
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !allowed.has(key)) ||
+      !["service", "ui", "service-ui", "permissions-manager"].includes(value.role) ||
+      !Array.isArray(value.bootstrapCapabilities) ||
+      value.bootstrapCapabilities.length > 32 ||
+      new Set(value.bootstrapCapabilities).size !== value.bootstrapCapabilities.length ||
+      value.bootstrapCapabilities.some(capability =>
+        typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability) ||
+        !requested.includes(capability)) ||
+      !Number.isSafeInteger(value.bootOrder) || value.bootOrder < 0 || value.bootOrder > 1000) {
+    fail("EINVAL", "Signed system package metadata is malformed");
+  }
+  const exportName = /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/;
+  for (const key of ["serviceExport", "uiExport"]) {
+    if (value[key] !== undefined && (typeof value[key] !== "string" || !exportName.test(value[key]))) {
+      fail("EINVAL", "System package export name is invalid: " + key);
+    }
+  }
+  if (["service", "service-ui", "permissions-manager"].includes(value.role) &&
+      typeof value.serviceExport !== "string") {
+    fail("EINVAL", "System service package must declare serviceExport");
+  }
+  if (["ui", "service-ui", "permissions-manager"].includes(value.role) &&
+      typeof value.uiExport !== "string") {
+    fail("EINVAL", "System UI package must declare uiExport");
+  }
+  if (!["service", "service-ui", "permissions-manager"].includes(value.role) &&
+      value.serviceExport !== undefined) {
+    fail("EINVAL", "Only a system service role may declare serviceExport");
+  }
+  if (!["ui", "service-ui", "permissions-manager"].includes(value.role) &&
+      value.uiExport !== undefined) {
+    fail("EINVAL", "Only a system UI role may declare uiExport");
+  }
+  if (value.desktopProvider !== undefined && typeof value.desktopProvider !== "boolean") {
+    fail("EINVAL", "system.desktopProvider must be a boolean");
+  }
+  if (value.desktopProvider === true &&
+      (!["ui", "service-ui"].includes(value.role) || typeof value.uiExport !== "string" ||
+       !Array.isArray(value.defaultAppRoles) || !value.defaultAppRoles.includes("desktop"))) {
+    fail("EINVAL", "A desktop provider must be a system UI package with uiExport and defaultAppRoles containing desktop");
+  }
+  if (value.desktopDefault !== undefined && typeof value.desktopDefault !== "boolean") {
+    fail("EINVAL", "system.desktopDefault must be a boolean");
+  }
+  if (value.desktopDefault === true && value.desktopProvider !== true) {
+    fail("EINVAL", "Only a desktop provider may be the default desktop");
+  }
+  if (value.defaultAppRoles !== undefined &&
+      (!Array.isArray(value.defaultAppRoles) || value.defaultAppRoles.length > 12 ||
+       new Set(value.defaultAppRoles).size !== value.defaultAppRoles.length ||
+       value.defaultAppRoles.some(role => typeof role !== "string" ||
+         !/^[a-z][a-z0-9._-]{0,31}$/.test(role)))) {
+    fail("EINVAL", "system.defaultAppRoles must be a unique list of valid role IDs");
+  }
+  if (value.uiMode !== undefined && value.uiMode !== "worker-vdom") {
+    fail("EINVAL", "System package uiMode is unsupported");
+  }
+  if (value.workerEntry !== undefined) {
+    let normalizedWorkerEntry;
+    try { normalizedWorkerEntry = normalizeBapPath(value.workerEntry); }
+    catch { fail("EINVAL", "System package workerEntry path is invalid"); }
+    if (normalizedWorkerEntry !== value.workerEntry ||
+        !value.workerEntry.startsWith("code/") || !value.workerEntry.endsWith(".js") ||
+        !["ui", "service-ui"].includes(value.role)) {
+      fail("EINVAL", "Only a system UI package may declare a code-owned JavaScript workerEntry");
+    }
+    if (value.uiMode === "worker-vdom" && typeof value.uiExport !== "string") {
+      fail("EINVAL", "worker-vdom requires a Host UI adapter export");
+    }
+  }
+  if (value.uiMode === "worker-vdom" &&
+      (!value.workerEntry || !value.uiExport || !["ui", "service-ui"].includes(value.role))) {
+    fail("EINVAL", "worker-vdom UI mode requires a system UI export and workerEntry");
+  }
+  return Object.freeze({
+    role: value.role,
+    bootstrapCapabilities: Object.freeze([...value.bootstrapCapabilities]),
+    bootOrder: value.bootOrder,
+    ...(value.serviceExport ? { serviceExport: value.serviceExport } : {}),
+    ...(value.uiExport ? { uiExport: value.uiExport } : {}),
+    ...(value.workerEntry ? { workerEntry: value.workerEntry } : {}),
+    ...(value.uiMode ? { uiMode: value.uiMode } : {}),
+    ...(value.desktopProvider === true ? { desktopProvider: true } : {}),
+    ...(value.desktopDefault === true ? { desktopDefault: true } : {}),
+    ...(value.defaultAppRoles?.length ? { defaultAppRoles: Object.freeze([...value.defaultAppRoles]) } : {})
+  });
+}
+
+const ACTIVITY_ID = /^[a-z][a-z0-9._-]{0,63}$/;
+const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/i;
+const ACTION_ID = /^[a-z][a-z0-9._-]{0,127}$/i;
+
+function validateActivityInputSchema(value) {
+  if (value === undefined) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["type", "properties", "required", "additionalProperties"].includes(key)) ||
+      value.type !== "object" || !value.properties || typeof value.properties !== "object" ||
+      Array.isArray(value.properties) || Object.keys(value.properties).length > 32 ||
+      (value.additionalProperties !== undefined && value.additionalProperties !== false) ||
+      (value.required !== undefined && (!Array.isArray(value.required) || value.required.length > 32))) {
+    fail("EINVAL", "Activity inputSchema must be a bounded object schema with additionalProperties=false");
+  }
+  const properties = {};
+  for (const [name, descriptor] of Object.entries(value.properties)) {
+    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) ||
+        !descriptor || typeof descriptor !== "object" || Array.isArray(descriptor) ||
+        Object.keys(descriptor).some(key => !["type", "minLength", "maxLength", "minimum", "maximum"].includes(key)) ||
+        !["string", "number", "integer", "boolean"].includes(descriptor.type)) {
+      fail("EINVAL", "Activity inputSchema contains an unsupported property: " + name);
+    }
+    const normalized = { type: descriptor.type };
+    if (descriptor.type === "string") {
+      const minLength = descriptor.minLength ?? 0;
+      const maxLength = descriptor.maxLength ?? 4096;
+      if (!Number.isSafeInteger(minLength) || !Number.isSafeInteger(maxLength) ||
+          minLength < 0 || maxLength < minLength || maxLength > 4096 ||
+          descriptor.minimum !== undefined || descriptor.maximum !== undefined) {
+        fail("EINVAL", "Activity string property bounds are invalid: " + name);
+      }
+      normalized.minLength = minLength;
+      normalized.maxLength = maxLength;
+    } else if (["number", "integer"].includes(descriptor.type)) {
+      const minimum = descriptor.minimum ?? -Number.MAX_SAFE_INTEGER;
+      const maximum = descriptor.maximum ?? Number.MAX_SAFE_INTEGER;
+      if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum > maximum ||
+          descriptor.minLength !== undefined || descriptor.maxLength !== undefined) {
+        fail("EINVAL", "Activity numeric property bounds are invalid: " + name);
+      }
+      normalized.minimum = minimum;
+      normalized.maximum = maximum;
+    } else if (descriptor.minLength !== undefined || descriptor.maxLength !== undefined ||
+               descriptor.minimum !== undefined || descriptor.maximum !== undefined) {
+      fail("EINVAL", "Activity boolean properties do not accept bounds: " + name);
+    }
+    properties[name] = Object.freeze(normalized);
+  }
+  const required = [...new Set(value.required || [])];
+  if (required.length !== (value.required || []).length ||
+      required.some(name => typeof name !== "string" || !Object.hasOwn(properties, name))) {
+    fail("EINVAL", "Activity inputSchema.required must reference unique declared properties");
+  }
+  return Object.freeze({ type: "object", properties: Object.freeze(properties),
+    required: Object.freeze(required), additionalProperties: false });
+}
+
+function validateActivities(value, mainEntry, entries, applicationDefaultRoles = []) {
+  if (value !== undefined && (!Array.isArray(value) || value.length > 64)) {
+    fail("EINVAL", "manifest.activities must be an array of at most 64 activities");
+  }
+  const declared = value || [];
+  const seen = new Set();
+  const activities = [];
+  for (const item of declared) {
+    if (!item || typeof item !== "object" || Array.isArray(item) ||
+        Object.keys(item).some(key => ![
+          "id", "entry", "exported", "embeddable", "embeddableTo", "screen", "defaultRoles",
+          "actions", "mimeTypes", "launchMode", "inputSchema"
+        ].includes(key))) {
+      fail("EINVAL", "Activity descriptor is malformed or contains unknown fields");
+    }
+    const id = item.id;
+    const entry = item.entry;
+    if (typeof id !== "string" || !ACTIVITY_ID.test(id) || seen.has(id)) {
+      fail("EINVAL", "Activity IDs must be unique normalized identifiers");
+    }
+    let normalizedEntry;
+    try { normalizedEntry = normalizeBapPath(entry); }
+    catch { fail("EINVAL", "Activity entry path is invalid: " + id); }
+    if (normalizedEntry !== entry || !entry.startsWith("code/") || !entry.endsWith(".js") ||
+        !(entries.get(entry) instanceof Uint8Array)) {
+      fail("EINVAL", "Activity entry must reference an existing package code module: " + id);
+    }
+    for (const flag of ["exported", "embeddable", "screen"]) {
+      if (item[flag] !== undefined && typeof item[flag] !== "boolean") {
+        fail("EINVAL", "Activity " + flag + " must be boolean: " + id);
+      }
+    }
+    const embeddable = item.embeddable === true;
+    const embeddableTo = item.embeddableTo ?? [];
+    if (!Array.isArray(embeddableTo) || embeddableTo.length > 32 ||
+        new Set(embeddableTo).size !== embeddableTo.length ||
+        embeddableTo.some(appId => appId !== "*" && (typeof appId !== "string" || !APP_ID.test(appId))) ||
+        (!embeddable && embeddableTo.length)) {
+      fail("EINVAL", "Activity embeddableTo must be a unique app allowlist and requires embeddable=true");
+    }
+    const activityDefaultRoles = item.defaultRoles ?? [];
+    if (!Array.isArray(activityDefaultRoles) || activityDefaultRoles.length > 12 ||
+        new Set(activityDefaultRoles).size !== activityDefaultRoles.length ||
+        activityDefaultRoles.some(role => typeof role !== "string" ||
+          !/^[a-z][a-z0-9._-]{0,31}$/.test(role) || !applicationDefaultRoles.includes(role))) {
+      fail("EINVAL", "Activity defaultRoles must be a unique subset of application defaultRoles: " + id);
+    }
+    if (activityDefaultRoles.length && item.screen !== true) {
+      fail("EINVAL", "An activity that provides a default application role must be marked screen=true: " + id);
+    }
+    const actions = item.actions ?? [];
+    const mimeTypes = item.mimeTypes ?? [];
+    if (!Array.isArray(actions) || actions.length > 32 ||
+        new Set(actions).size !== actions.length ||
+        actions.some(action => typeof action !== "string" || !ACTION_ID.test(action)) ||
+        !Array.isArray(mimeTypes) || mimeTypes.length > 32 ||
+        new Set(mimeTypes).size !== mimeTypes.length ||
+        mimeTypes.some(type => typeof type !== "string" || !MIME_TYPE.test(type))) {
+      fail("EINVAL", "Activity actions or MIME types are invalid: " + id);
+    }
+    const launchMode = item.launchMode ?? "standard";
+    if (!["standard", "singleTask"].includes(launchMode)) {
+      fail("EINVAL", "Activity launchMode must be standard or singleTask: " + id);
+    }
+    const activity = Object.freeze({
+      id, entry, exported: item.exported ?? id === "main",
+      embeddable, embeddableTo: Object.freeze([...embeddableTo]),
+      screen: item.screen === true,
+      defaultRoles: Object.freeze([...activityDefaultRoles]),
+      actions: Object.freeze([...actions]), mimeTypes: Object.freeze([...mimeTypes]),
+      launchMode, inputSchema: validateActivityInputSchema(item.inputSchema)
+    });
+    if (id === "main" && entry !== mainEntry) {
+      fail("EINVAL", "The main activity entry must match manifest.entry");
+    }
+    seen.add(id);
+    activities.push(activity);
+  }
+  if (!seen.has("main")) {
+    activities.unshift(Object.freeze({
+      id: "main", entry: mainEntry, exported: true, embeddable: false,
+      embeddableTo: Object.freeze([]), screen: false, defaultRoles: Object.freeze([]), actions: Object.freeze([]),
+      mimeTypes: Object.freeze([]), launchMode: "singleTask", inputSchema: null
+    }));
+  }
+  return Object.freeze(activities);
 }
 
 function validateDataMigration(value) {
@@ -210,8 +449,8 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
   if (manifest.requested !== undefined && !Array.isArray(manifest.requested)) {
     fail("EINVAL", "manifest.requested must be an array");
   }
-  if (!Array.isArray(manifest.requested) || manifest.requested.length > APP_PERMISSION_IDS.length ||
-      manifest.requested.some(capability => typeof capability !== "string" || !APP_PERMISSION_IDS.includes(capability)) ||
+  if (!Array.isArray(manifest.requested) || manifest.requested.length > REQUESTABLE_PERMISSION_IDS.length ||
+      manifest.requested.some(capability => typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability)) ||
       new Set(manifest.requested).size !== manifest.requested.length) {
     fail("EACCES", "Manifest requests an unknown, duplicate or unsupported application permission");
   }
@@ -235,7 +474,31 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
   }
   const provides = validateProvides(manifest.provides);
   const locales = validateLocales(manifest.locales, entries);
+  const defaultRoles = manifest.defaultRoles ?? [];
+  if (!Array.isArray(defaultRoles) || defaultRoles.length > 12 ||
+      new Set(defaultRoles).size !== defaultRoles.length ||
+      defaultRoles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,31}$/.test(role))) {
+    fail("EINVAL", "manifest.defaultRoles must be a unique list of valid role IDs");
+  }
+  const activities = validateActivities(manifest.activities, entry, entries, defaultRoles);
   const dataMigration = validateDataMigration(manifest.dataMigration);
+  for (const role of defaultRoles) {
+    const providers = activities.filter(activity => activity.defaultRoles.includes(role));
+    if (!providers.length) {
+      fail("EINVAL", "An application that declares default role " + role + " must assign it to a screen activity");
+    }
+    if (providers.length > 1) {
+      fail("EINVAL", "A default application role must identify exactly one screen activity: " + role);
+    }
+  }
+  const system = validateSystemPackage(manifest.system, manifest.requested);
+  if (system?.desktopProvider === true &&
+      (!defaultRoles.includes("desktop") || !activities.some(activity => activity.defaultRoles.includes("desktop")))) {
+    fail("EINVAL", "A signed system desktop provider must declare the desktop role on one screen activity");
+  }
+  if (system?.workerEntry && !(entries.get(system.workerEntry) instanceof Uint8Array)) {
+    fail("EINVAL", "Signed system workerEntry must reference an existing package code file");
+  }
 
   let totalBytes = 0;
   let fileCount = 0;
@@ -268,10 +531,13 @@ export function validateBapManifest(manifest, entries, { expectedId = null } = {
     requested: Object.freeze([...manifest.requested]),
     provides: structuredClone(provides),
     locales,
+    activities,
     dataMigration,
+    system,
     entry,
     icon: typeof manifest.icon === "string" ? manifest.icon : null,
     desktop: manifest.desktop !== false,
+    defaultRoles: Object.freeze([...defaultRoles]),
     fileCount,
     totalUncompressedBytes: totalBytes
   });

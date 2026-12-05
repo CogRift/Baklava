@@ -4,7 +4,6 @@ export const settingsCategories = [
     label: 'Экран и оформление',
     icon: 'display_settings',
     group: 'Оформление',
-    description: 'Яркость, масштаб, тема и фон Baklava',
     keywords: 'яркость тема обои акцент цвет масштаб'
   },
   {
@@ -12,7 +11,6 @@ export const settingsCategories = [
     label: 'Специальные возможности',
     icon: 'accessibility_new',
     group: 'Оформление',
-    description: 'Контраст, размер текста и движение интерфейса',
     keywords: 'контраст движение шрифт интерфейс доступность'
   },
   {
@@ -20,7 +18,6 @@ export const settingsCategories = [
     label: 'Приложения',
     icon: 'apps',
     group: 'Управление',
-    description: 'Установленные приложения и состояние их загрузки',
     keywords: 'установленные приложения запуск модули'
   },
   {
@@ -28,7 +25,6 @@ export const settingsCategories = [
     label: 'Уведомления',
     icon: 'notifications',
     group: 'Система',
-    description: 'Уведомления Baklava и режим «Не беспокоить»',
     keywords: 'не беспокоить уведомления'
   },
   {
@@ -36,7 +32,6 @@ export const settingsCategories = [
     label: 'Хранилище',
     icon: 'database',
     group: 'Данные',
-    description: 'Данные Baklava и управление локальным хранилищем',
     keywords: 'место данные экспорт резервная копия память'
   },
   {
@@ -44,7 +39,6 @@ export const settingsCategories = [
     label: 'О системе',
     icon: 'settings_suggest',
     group: 'Система',
-    description: 'Версия, состояние модулей, ошибки и обслуживание',
     keywords: 'версия состояние модули ошибки сброс диагностика'
   }
 ];

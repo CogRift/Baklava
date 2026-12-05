@@ -2848,9 +2848,7 @@ function createAccentApp(ctx) {
       const copy = document.createElement('div');
       const heading = document.createElement('h2');
       heading.textContent = 'Акцентный цвет';
-      const description = document.createElement('p');
-      description.textContent = 'Цвет кнопок, выделения и активных элементов';
-      copy.append(heading, description);
+      copy.append(heading);
 
       const reset = document.createElement('button');
       reset.type = 'button';
@@ -2903,9 +2901,7 @@ function createAccentApp(ctx) {
       const customCopy = document.createElement('div');
       const customTitle = document.createElement('strong');
       customTitle.textContent = 'Свой цвет';
-      const customHint = document.createElement('span');
-      customHint.textContent = 'Выбери оттенок вручную';
-      customCopy.append(customTitle, customHint);
+      customCopy.append(customTitle);
 
       const picker = document.createElement('input');
       picker.id = 'accent-picker';
@@ -3205,7 +3201,7 @@ function createDownloadsApp() {
 
       const note = document.createElement('p');
       note.className = 'downloads-browser-note';
-      note.textContent = 'Фактическое скачивание выполняет браузер. Здесь хранятся ссылки; прогресс и история загрузок доступны в браузере.';
+      note.hidden = true;
 
       const list = document.createElement('section');
       list.className = 'downloads-list';
@@ -3245,15 +3241,18 @@ function createDownloadsApp() {
         try {
           parsed = new URL(raw);
         } catch {
-          note.textContent = 'Проверь ссылку: нужен полный адрес http:// или https://.';
+          note.hidden = false;
+          note.textContent = 'Нужен полный HTTP(S)-адрес.';
           return;
         }
         if (!['http:', 'https:'].includes(parsed.protocol)) {
-          note.textContent = 'Поддерживаются только ссылки HTTP и HTTPS.';
+          note.hidden = false;
+          note.textContent = 'Поддерживаются только HTTP и HTTPS.';
           return;
         }
         if (items.some(item => item.url === parsed.href)) {
-          note.textContent = 'Эта ссылка уже есть в списке.';
+          note.hidden = false;
+          note.textContent = 'Ссылка уже добавлена.';
           return;
         }
         items.unshift({
@@ -3264,7 +3263,8 @@ function createDownloadsApp() {
         });
         save();
         render();
-        note.textContent = 'Ссылка добавлена. Нажми «Скачать», чтобы передать её браузеру.';
+        note.hidden = false;
+        note.textContent = 'Ссылка добавлена.';
       };
 
       const makeButton = (label, className, action) => {
@@ -3525,7 +3525,6 @@ function createScreenrecordApp() {
       const root = document.createElement('section');
       root.className = 'capture-app capture-record-app';
       root.innerHTML = '<div class="capture-heading"><span class="material-icons">screen_record</span><div><h2>Запись экрана</h2><p>Записать выбранный экран или вкладку в WebM</p></div></div>' +
-        '<div class="capture-note">Перед началом браузер запросит разрешение. Запись можно остановить здесь или через системное уведомление браузера.</div>' +
         '<div class="capture-actions"><button type="button" class="button button-primary" data-action="start"><span class="material-icons">fiber_manual_record</span> Начать запись</button>' +
         '<button type="button" class="button button-danger" data-action="stop" disabled><span class="material-icons">stop</span> Остановить</button></div>' +
         '<div class="capture-record-indicator" hidden><span></span> Идёт запись</div>' +
@@ -3637,7 +3636,6 @@ function createScreenshotApp() {
       const root = document.createElement('section');
       root.className = 'capture-app';
       root.innerHTML = '<div class="capture-heading"><span class="material-icons">photo_camera</span><div><h2>Снимок экрана</h2><p>Сохранить выбранный экран или окно в PNG</p></div></div>' +
-        '<div class="capture-note">Браузер попросит выбрать экран, окно или вкладку. Baklava не начинает захват без твоего разрешения.</div>' +
         '<div class="capture-actions"><button type="button" class="button button-primary" data-action="capture"><span class="material-icons">camera</span> Сделать скриншот</button></div>' +
         '<p class="capture-status" aria-live="polite">Готово к захвату</p>';
 
@@ -3788,12 +3786,8 @@ function createSettingsWindow(ctx) {
 
   const pageHeader = document.createElement('header');
   pageHeader.className = 'settings-page-header';
-  const breadcrumb = document.createElement('div');
-  breadcrumb.className = 'settings-breadcrumb';
-  breadcrumb.textContent = 'Baklava  /  Настройки';
   const title = document.createElement('h1');
-  const subtitle = document.createElement('p');
-  pageHeader.append(breadcrumb, title, subtitle);
+  pageHeader.append(title);
 
   const pageContent = document.createElement('div');
   pageContent.className = 'settings-page-content';
@@ -3894,8 +3888,6 @@ function createSettingsWindow(ctx) {
     activeCategory = id;
     renderNavigation();
     title.textContent = category.label;
-    breadcrumb.textContent = 'Baklava  /  Настройки  /  ' + category.label;
-    subtitle.textContent = category.description || 'Параметры интерфейса Baklava';
     try { localStorage.setItem('baklava-settings-category', id); } catch {}
     sidebar.classList.remove('settings-sidebar-open');
 
@@ -3987,7 +3979,6 @@ const settingsCategories = [
     label: 'Экран и оформление',
     icon: 'display_settings',
     group: 'Оформление',
-    description: 'Яркость, масштаб, тема и фон Baklava',
     keywords: 'яркость тема обои акцент цвет масштаб'
   },
   {
@@ -3995,7 +3986,6 @@ const settingsCategories = [
     label: 'Специальные возможности',
     icon: 'accessibility_new',
     group: 'Оформление',
-    description: 'Контраст, размер текста и движение интерфейса',
     keywords: 'контраст движение шрифт интерфейс доступность'
   },
   {
@@ -4003,7 +3993,6 @@ const settingsCategories = [
     label: 'Приложения',
     icon: 'apps',
     group: 'Управление',
-    description: 'Установленные приложения и состояние их загрузки',
     keywords: 'установленные приложения запуск модули'
   },
   {
@@ -4011,7 +4000,6 @@ const settingsCategories = [
     label: 'Уведомления',
     icon: 'notifications',
     group: 'Система',
-    description: 'Уведомления Baklava и режим «Не беспокоить»',
     keywords: 'не беспокоить уведомления'
   },
   {
@@ -4019,7 +4007,6 @@ const settingsCategories = [
     label: 'Хранилище',
     icon: 'database',
     group: 'Данные',
-    description: 'Данные Baklava и управление локальным хранилищем',
     keywords: 'место данные экспорт резервная копия память'
   },
   {
@@ -4027,7 +4014,6 @@ const settingsCategories = [
     label: 'О системе',
     icon: 'settings_suggest',
     group: 'Система',
-    description: 'Версия, состояние модулей, ошибки и обслуживание',
     keywords: 'версия состояние модули ошибки сброс диагностика'
   }
 ];
@@ -4057,12 +4043,6 @@ function createGroup(parent, title, description = '') {
   const heading = document.createElement('h3');
   heading.textContent = title;
   section.appendChild(heading);
-  if (description) {
-    const hint = document.createElement('p');
-    hint.className = 'settings-group-description';
-    hint.textContent = description;
-    section.appendChild(hint);
-  }
   parent.appendChild(section);
   return section;
 }
@@ -4084,12 +4064,6 @@ function createToggle(parent, title, description, checked, onChange, options = {
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.className = 'settings-switch-input';
@@ -4119,12 +4093,6 @@ function createRange(parent, title, description, value, min, max, onChange, suff
   output.className = 'settings-range-value';
   output.textContent = value + suffix;
   copy.append(label, output);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'range';
   input.className = 'settings-range';
@@ -4149,12 +4117,6 @@ function createSelect(parent, title, description, value, options, onChange) {
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const select = document.createElement('select');
   select.className = 'settings-select';
   options.forEach(option => {
@@ -4179,12 +4141,6 @@ function createAction(parent, title, description, buttonLabel, onClick, options 
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const button = document.createElement('button');
   button.type = 'button';
   button.className = options.danger ? 'button button-danger' : 'button button-secondary';
@@ -4208,12 +4164,6 @@ function createValue(parent, title, value, description = '') {
   valueElement.className = 'settings-value';
   valueElement.textContent = value;
   copy.append(label, valueElement);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   row.appendChild(copy);
   parent.appendChild(row);
   return valueElement;
@@ -4228,12 +4178,6 @@ function createTextInput(parent, title, description, value, placeholder, onChang
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'settings-text-input';
@@ -4273,23 +4217,22 @@ const { createGroup, createToggle, createRange, createNote, persistPreferences }
 function renderPage(ctx, root) {
   const prefs = ctx.state.systemPreferences;
   const visuals = createGroup(root, 'Отображение');
-  createToggle(visuals, 'Повышенный контраст', 'Усилить различимость границ и текста', prefs.highContrast ?? false, value => {
+  createToggle(visuals, 'Повышенный контраст', '', prefs.highContrast ?? false, value => {
     prefs.highContrast = value;
     document.documentElement.classList.toggle('high-contrast', value);
     persistPreferences(ctx);
   });
-  createRange(visuals, 'Размер текста', 'Масштаб текста в интерфейсе', prefs.textScale ?? 100, 90, 140, value => {
+  createRange(visuals, 'Размер текста', '', prefs.textScale ?? 100, 90, 140, value => {
     prefs.textScale = value;
     document.documentElement.style.setProperty('--text-scale', value / 100);
     persistPreferences(ctx);
   });
   const motion = createGroup(root, 'Движение');
-  createToggle(motion, 'Уменьшить движение', 'Сократить анимации и переходы', prefs.reducedMotion ?? false, value => {
+  createToggle(motion, 'Уменьшить движение', '', prefs.reducedMotion ?? false, value => {
     prefs.reducedMotion = value;
     document.documentElement.classList.toggle('reduced-motion', value);
     persistPreferences(ctx);
   });
-  createNote(root, 'Системные настройки доступности устройства остаются под управлением операционной системы.', 'info');
 }
 
 Object.assign(module.exports, { renderPage: renderPage });
@@ -4298,7 +4241,7 @@ Object.assign(module.exports, { renderPage: renderPage });
 "apps/builtin/settings/pages/applications.js": function(module, exports, __require, __dynamicImportFrom) {
 const { createGroup, createNote } = __require("apps/builtin/settings/controls.js");
 function renderPage(ctx, root) {
-  const group = createGroup(root, 'Установленные приложения', 'Запуск и состояние приложений Baklava');
+  const group = createGroup(root, 'Установленные приложения');
   const apps = [...ctx.state.installedApps.values()].filter(app => !app.hidden);
   apps.forEach(app => {
     const row = document.createElement('div');
@@ -4339,7 +4282,6 @@ function renderPage(ctx, root) {
       failed.appendChild(row);
     });
   }
-  createNote(root, 'Приложения загружаются по требованию. Ошибка отдельного приложения не должна блокировать рабочий стол или остальные разделы.', 'info');
 }
 
 Object.assign(module.exports, { renderPage: renderPage });
@@ -4357,17 +4299,17 @@ function setTheme(ctx, dark) {
 function renderPage(ctx, root) {
   const prefs = ctx.state.systemPreferences;
   const brightness = createGroup(root, 'Яркость и масштаб');
-  createRange(brightness, 'Яркость интерфейса', 'Изменяет затемнение рабочего пространства Baklava', ctx.state.brightness ?? 80, 10, 100, value => {
+  createRange(brightness, 'Яркость интерфейса', '', ctx.state.brightness ?? 80, 10, 100, value => {
     ctx.state.brightness = value;
     persistValue('brightness', value);
     const overlay = document.getElementById('brightness-overlay');
     if (overlay) overlay.style.opacity = String((100 - value) / 100 * 0.6);
   });
-  createSelect(brightness, 'Масштаб интерфейса', 'Изменяет масштаб текста и основных компонентов', String(prefs.displayScale ?? 100), [
+  createSelect(brightness, 'Масштаб интерфейса', '', String(prefs.displayScale ?? 100), [
     { value:'90', label:'Компактный — 90%' }, { value:'100', label:'Стандартный — 100%' }, { value:'110', label:'Увеличенный — 110%' }, { value:'125', label:'Крупный — 125%' }
   ], value => { prefs.displayScale = Number(value); persistPreferences(ctx); document.documentElement.style.setProperty('--ui-scale', value / 100); });
   const appearance = createGroup(root, 'Оформление');
-  createToggle(appearance, 'Тёмная тема', 'Использовать тёмную палитру интерфейса', document.body.classList.contains('dark-theme'), value => setTheme(ctx, value));
+  createToggle(appearance, 'Тёмная тема', '', document.body.classList.contains('dark-theme'), value => setTheme(ctx, value));
   const wallpaperRow = document.createElement('div');
   wallpaperRow.className = 'settings-choice-grid';
   [{id:'grad1',label:'Лиловый градиент'},{id:'grad2',label:'Холодный градиент'}].forEach(wallpaper => {
@@ -4385,7 +4327,7 @@ function renderPage(ctx, root) {
     wallpaperRow.appendChild(button);
   });
   appearance.appendChild(wallpaperRow);
-  createAction(appearance, 'Акцентный цвет', 'Цвет кнопок, переключателей и выделения', 'Выбрать цвет', () => ctx.focusOrCreate('accent'));
+  createAction(appearance, 'Акцентный цвет', '', 'Выбрать цвет', () => ctx.focusOrCreate('accent'));
   createValue(appearance, 'Текущий акцент', ctx.state.accentColor);
 }
 
@@ -4401,7 +4343,7 @@ function renderPage(ctx, root) {
   createToggle(
     notifications,
     'Показывать уведомления',
-    'Включает или скрывает уведомления во внутренней панели Baklava',
+    '',
     ctx.state.notificationsEnabled,
     value => {
       ctx.state.notificationsEnabled = value;
@@ -4417,7 +4359,7 @@ function renderPage(ctx, root) {
   createToggle(
     dnd,
     'Не беспокоить',
-    'Скрывает уведомления Baklava до повторного отключения режима',
+    '',
     Boolean(dndTile?.active),
     value => {
       if (dndTile) dndTile.active = value;
@@ -4429,7 +4371,6 @@ function renderPage(ctx, root) {
     }
   );
 
-  createNote(root, 'Эти параметры относятся только к уведомлениям внутри Baklava и не меняют системные уведомления браузера.', 'info');
 }
 
 Object.assign(module.exports, { renderPage: renderPage });
@@ -4451,12 +4392,11 @@ function renderPage(ctx, root) {
   createValue(storage, 'Настройки и данные браузера', formatBytes(localBytes));
   createValue(storage, 'Установленные приложения', String(Object.keys(ctx.fs?.getApps?.() || {}).length));
   const actions = createGroup(root, 'Очистка данных');
-  createAction(actions, 'История загрузок', 'Удалить только список загрузок Baklava', 'Очистить список', () => {
+  createAction(actions, 'История загрузок', '', 'Очистить список', () => {
     if (!confirm('Удалить список загрузок?')) return;
     try { localStorage.removeItem('downloads_list'); } catch {}
     root.dispatchEvent(new CustomEvent('settings-storage-refresh', { bubbles:true }));
   }, { danger:true });
-  createNote(root, 'Очищаются только данные Baklava. Данные браузера, файлы компьютера и данные других сайтов не затрагиваются.', 'info');
 }
 
 Object.assign(module.exports, { renderPage: renderPage });
@@ -4512,13 +4452,12 @@ function renderPage(ctx, root) {
     });
   }
   const maintenance = createGroup(root, 'Обслуживание');
-  createAction(maintenance, 'Перезапустить интерфейс', 'Повторно загрузить оболочку и системные модули', 'Перезапустить', () => location.reload());
-  createAction(maintenance, 'Сбросить настройки Baklava', 'Сбросить тему, палитру и пользовательские параметры. Приложения и список загрузок сохранятся.', 'Сбросить настройки', () => {
+  createAction(maintenance, 'Перезапустить интерфейс', '', 'Перезапустить', () => location.reload());
+  createAction(maintenance, 'Сбросить настройки Baklava', '', 'Сбросить настройки', () => {
     if (!confirm('Сбросить настройки Baklava?')) return;
     ['android16-theme','accent','wallpaper','brightness','baklava-system-preferences','notifications-enabled'].forEach(key => localStorage.removeItem(key));
     location.reload();
   }, { danger:true });
-  createNote(root, 'Ошибки необязательных модулей отображаются здесь и не должны останавливать загрузку всей системы.', 'info');
 }
 
 Object.assign(module.exports, { renderPage: renderPage });
@@ -6471,8 +6410,10 @@ ctx.createWindow = function createWindow(appType, customContent, intent, sourceR
   const appDefinition = ctx.state.installedApps.get(appType);
   const preferred = appDefinition?.preferredSize || {};
   const compact = innerWidth <= 760 || desktopRect.height <= 520;
-  const targetWidth = compact ? desktopRect.width : Math.min(preferred.width || 480, desktopRect.width - 40);
-  const targetHeight = compact ? desktopRect.height : Math.min(preferred.height || 420, desktopRect.height - 40);
+  const defaultWidth = Math.min(1680, Math.round(desktopRect.width * 0.78));
+  const defaultHeight = Math.min(980, Math.round(desktopRect.height * 0.82));
+  const targetWidth = compact ? desktopRect.width : Math.min(preferred.width || defaultWidth, desktopRect.width - 24);
+  const targetHeight = compact ? desktopRect.height : Math.min(preferred.height || defaultHeight, desktopRect.height - 24);
   const offset = (ctx.state.windows.size % 6) * 24;
   const targetLeft = compact ? desktopRect.left : Math.max(desktopRect.left + 12, desktopRect.left + (desktopRect.width - targetWidth) / 2 + offset - 48);
   const targetTop = compact ? desktopRect.top : Math.max(desktopRect.top + 12, desktopRect.top + (desktopRect.height - targetHeight) / 2 + offset - 48);
@@ -7008,8 +6949,10 @@ async function installFallbackAppServices(ctx) {
       const bounds = desktop?.getBoundingClientRect() || { left: 0, top: 48, width: innerWidth, height: innerHeight - 112 };
       const compact = bounds.width <= 760 || bounds.height <= 520;
       const app = state.installedApps.get(appId);
-      const width = compact ? bounds.width : Math.min(app?.preferredSize?.width || 620, bounds.width - 32);
-      const height = compact ? bounds.height : Math.min(app?.preferredSize?.height || 480, bounds.height - 32);
+      const defaultWidth = Math.min(1680, Math.round(bounds.width * 0.78));
+      const defaultHeight = Math.min(980, Math.round(bounds.height * 0.82));
+      const width = compact ? bounds.width : Math.min(app?.preferredSize?.width || defaultWidth, bounds.width - 24);
+      const height = compact ? bounds.height : Math.min(app?.preferredSize?.height || defaultHeight, bounds.height - 24);
       win.style.left = (compact ? bounds.left : bounds.left + (bounds.width - width) / 2) + 'px';
       win.style.top = (compact ? bounds.top : bounds.top + (bounds.height - height) / 2) + 'px';
       win.style.width = width + 'px';

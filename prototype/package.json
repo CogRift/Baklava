@@ -8,6 +8,6 @@
     "test": "node --test ./tests/*.test.js",
     "check": "for f in $(find . -name '*.js' -not -path './node_modules/*'); do node --check \"$f\" || exit 1; done",
     "verify": "npm run check && npm test",
-    "verify:browser": "npm run verify && node tools/browser-migration-smoke.mjs"
+    "verify:browser": "npm run verify && node tools/browser-migration-smoke.mjs && node tools/activity-browser-smoke.mjs"
   }
 }

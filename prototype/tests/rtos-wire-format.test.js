@@ -42,3 +42,26 @@ test("RTOS wire format refuses excessive payload, cycles and exotic objects", ()
   assert.throws(() => encodeRtosEnvelope({ date: new Date() }), /plain objects/);
   assert.throws(() => encodeRtosEnvelope({ "__proto__": { polluted: true } }), /plain objects|unsafe/);
 });
+
+
+test("RTOS wire format keeps JSON objects and arrays compact and escapes the reserved marker", () => {
+  const markerLike = {
+    $rtos: "baklava.rtos.v1",
+    type: "BigInt",
+    data: "12345678901234567890"
+  };
+  const input = {
+    list: [{ id: "app.one", enabled: true }, { id: "app.two", enabled: false }],
+    markerLike
+  };
+  const encoded = encodeRtosEnvelope(input);
+  const json = JSON.parse(encoded);
+
+  assert.ok(Array.isArray(json.list));
+  assert.equal(json.list[0].id, "app.one");
+  assert.equal(json.markerLike.$rtos, "baklava.rtos.v1");
+  assert.equal(json.markerLike.type, "Object",
+    "a caller-supplied marker must be escaped as a plain-object payload");
+  assert.ok(Array.isArray(json.markerLike.data));
+  assert.deepEqual(decodeRtosEnvelope(encoded), input);
+});

@@ -50,6 +50,9 @@ export class RtosRouterRuntime {
   #watchdogMs;
   #callTimeoutMs;
   #maxPayloadBytes;
+  #deferredResponseBytes = 0;
+  #maxDeferredResponseBytes = 64 * 1024 * 1024;
+  #maxDeferredResponseBytesPerCall = 16 * 1024 * 1024;
   #setTimeout;
   #clearTimeout;
   #onFailure;
@@ -281,7 +284,7 @@ export class RtosRouterRuntime {
     return true;
   }
 
-  async prepareGeneration(generation, { activePaths = null } = {}) {
+  async prepareGeneration(generation, { activePaths = null, isolateFailures = false } = {}) {
     if (!Number.isSafeInteger(generation) || generation < 1) {
       throw new KernelError("EINVAL", "Router generation must be a positive integer");
     }
@@ -293,25 +296,52 @@ export class RtosRouterRuntime {
       this.#scheduleStart(thread.session, { ...thread.descriptor, generation }, false)
     ));
     const staged = stagedResults.filter(result => result.status === "fulfilled").map(result => result.value);
-    const failure = stagedResults.find(result => result.status === "rejected");
-    if (failure) {
-      for (const thread of staged) this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
-      throw failure.reason;
+    const failed = stagedResults.flatMap((result, index) => result.status === "rejected"
+      ? [{ routePath: retained[index].routePath, error: toError(result.reason) }]
+      : []);
+    if (failed.length && !isolateFailures) {
+      for (const thread of staged) {
+        this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
+      }
+      throw stagedResults.find(result => result.status === "rejected").reason;
     }
+    const failedPaths = new Set(failed.map(item => item.routePath));
+    const removedAtCommit = [
+      ...removed,
+      ...retained.filter(thread => failedPaths.has(thread.routePath))
+    ];
     let settled = false;
     return Object.freeze({
       generation,
       count: staged.length,
-      removed: removed.length,
+      removed: removedAtCommit.length,
+      failed: Object.freeze(failed),
       commit: () => {
         if (settled) throw new KernelError("EALREADY", "Router generation transaction is already settled");
-        if (staged.some(thread => thread.state !== "ready")) {
+        const lateFailures = staged.filter(thread => thread.state !== "ready");
+        if (lateFailures.length && !isolateFailures) {
           throw new KernelError("EWORKER", "A staged Router Worker stopped before generation commit");
         }
-        for (const thread of staged) this.#activateThread(thread);
-        for (const thread of removed) this.#retireActiveThread(thread);
+        const activeStaged = staged.filter(thread => thread.state === "ready");
+        const lateFailedPaths = new Set(lateFailures.map(thread => thread.routePath));
+        const routesToRetire = [
+          ...removedAtCommit,
+          ...retained.filter(thread => lateFailedPaths.has(thread.routePath))
+        ];
+        for (const thread of activeStaged) this.#activateThread(thread);
+        for (const thread of routesToRetire) this.#retireActiveThread(thread);
         settled = true;
-        return Object.freeze({ generation, active: staged.length, removed: removed.length });
+        const commitFailures = [
+          ...failed,
+          ...lateFailures.map(thread => ({
+            routePath: thread.routePath,
+            error: thread.lastError || { code: "EWORKER", message: "Worker stopped before generation commit" }
+          }))
+        ];
+        return Object.freeze({
+          generation, active: activeStaged.length, removed: routesToRetire.length,
+          failed: Object.freeze(commitFailures)
+        });
       },
       rollback: () => {
         if (settled) return false;
@@ -324,7 +354,7 @@ export class RtosRouterRuntime {
     });
   }
 
-  async dispatch(session, routePath, payload, { signal = null } = {}) {
+  async dispatch(session, routePath, payload, { signal = null, timeoutMs = null } = {}) {
     const thread = this.#threads.get(routePath);
     if (!thread || thread.state !== "ready") {
       throw new KernelError("ENOTCONN", "Router path has no active WASM RTOS thread");
@@ -333,6 +363,10 @@ export class RtosRouterRuntime {
       throw new KernelError("EINVAL", "Router call requires a bound Kernel session");
     }
     if (thread.retired) throw new KernelError("ESTALE", "Router thread generation is retired");
+    const callTimeoutMs = timeoutMs ?? this.#callTimeoutMs;
+    if (!Number.isInteger(callTimeoutMs) || callTimeoutMs < 10 || callTimeoutMs > 120000) {
+      throw new KernelError("EINVAL", "Router call timeout must be within 10..120000 ms");
+    }
 
     if (signal?.aborted) {
       const reason = signal.reason instanceof Error ? signal.reason : new Error("Router call was cancelled");
@@ -344,13 +378,17 @@ export class RtosRouterRuntime {
     try { encodeRtosEnvelope(payload, this.#maxPayloadBytes); }
     catch (error) {
       throw new KernelError(error instanceof RangeError ? "E2BIG" : "EINVAL",
-        error?.message || "Router payload cannot cross the RTOS IPC boundary");
+        `Router request "${routePath}": ${error?.message || "payload cannot cross the RTOS IPC boundary"}`);
     }
 
     const callId = this.#nextCall++;
     thread.inFlight += 1;
     return await new Promise((resolve, reject) => {
-      const pending = { resolve, reject, timer: null, session, signal, onAbort: null };
+      const pending = {
+        resolve, reject, timer: null, session, signal, onAbort: null,
+        hasDeferredResponse: false, deferredResponseValue: null,
+        deferredResponseBytes: 0, deferredResponseRef: null
+      };
       const settleAbort = () => {
         if (thread.pending.get(callId) !== pending) return;
         const reason = signal?.reason instanceof Error ? signal.reason :
@@ -358,6 +396,7 @@ export class RtosRouterRuntime {
         reason.name = "AbortError";
         if (typeof reason.code !== "string") reason.code = "ECANCELED";
         thread.pending.delete(callId);
+        this.#releaseDeferredResponse(pending);
         this.#clearTimeout(pending.timer);
         signal?.removeEventListener("abort", pending.onAbort);
         thread.ipc.get(callId)?.abort(reason);
@@ -370,9 +409,9 @@ export class RtosRouterRuntime {
       };
       pending.onAbort = settleAbort;
       pending.timer = this.#setTimeout(() => {
-        const error = new KernelError("ETIMEDOUT", "Router RTOS thread call watchdog expired");
+        const error = new KernelError("ETIMEDOUT", `Router RTOS thread "${routePath}" call watchdog expired after ${callTimeoutMs} ms`);
         this.#failThread(thread, error);
-      }, this.#callTimeoutMs);
+      }, callTimeoutMs);
       thread.pending.set(callId, pending);
       signal?.addEventListener("abort", pending.onAbort, { once: true });
       if (signal?.aborted) {
@@ -401,6 +440,19 @@ export class RtosRouterRuntime {
       transaction.rollback();
       throw error;
     }
+  }
+
+  abortPath(session, routePath, error = new KernelError("ENOTCONN", "Router route is disconnected")) {
+    const thread = this.#threads.get(routePath);
+    if (!thread) return false;
+    if (thread.session !== session) {
+      throw new KernelError("EACCES", "Router thread belongs to another session");
+    }
+    const failure = error instanceof Error ? error :
+      new KernelError("ENOTCONN", String(error || "Router route is disconnected"));
+    if (typeof failure.code !== "string") failure.code = "ENOTCONN";
+    this.#failThread(thread, failure);
+    return true;
   }
 
   stopPath(session, routePath) {
@@ -455,6 +507,17 @@ export class RtosRouterRuntime {
     });
   }
 
+  #releaseDeferredResponse(pending) {
+    if (!pending?.hasDeferredResponse) return;
+    this.#deferredResponseBytes = Math.max(
+      0, this.#deferredResponseBytes - pending.deferredResponseBytes
+    );
+    pending.hasDeferredResponse = false;
+    pending.deferredResponseValue = null;
+    pending.deferredResponseBytes = 0;
+    pending.deferredResponseRef = null;
+  }
+
   #onWorkerMessage(thread, message) {
     if (!message || typeof message !== "object") return;
     if (message.type === "READY") {
@@ -501,8 +564,27 @@ export class RtosRouterRuntime {
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       thread.inFlight = Math.max(0, thread.inFlight - 1);
-      if (message.ok) pending.resolve(clone(message.value));
-      else pending.reject(new KernelError(message.error?.code || "EIO", message.error?.message || "Router thread failed"));
+      if (message.ok && pending.hasDeferredResponse) {
+        const marker = message.value;
+        if (marker?.__baklavaSupervisorResponseRef !== pending.deferredResponseRef) {
+          this.#releaseDeferredResponse(pending);
+          pending.reject(new KernelError("EINTEGRITY", "Router Worker returned an invalid deferred response reference"));
+        } else {
+          try {
+            const value = clone(pending.deferredResponseValue);
+            this.#releaseDeferredResponse(pending);
+            pending.resolve(value);
+          } catch (error) {
+            this.#releaseDeferredResponse(pending);
+            pending.reject(new KernelError("EIO", "Cannot clone deferred Router response: " + (error?.message || error)));
+          }
+        }
+      } else if (message.ok) {
+        pending.resolve(clone(message.value));
+      } else {
+        this.#releaseDeferredResponse(pending);
+        pending.reject(new KernelError(message.error?.code || "EIO", message.error?.message || "Router thread failed"));
+      }
       this.#drainRetired(thread);
     }
   }
@@ -533,8 +615,41 @@ export class RtosRouterRuntime {
         signal: controller.signal,
         threadId: thread.id
       });
-      if (result !== undefined) encodeRtosEnvelope(result, this.#maxPayloadBytes);
-      this.#replyKernelIpc(thread, callId, true, result);
+      if (!thread.pending.has(callId) || controller.signal.aborted) return;
+
+      let ipcResult = result;
+      if (result !== undefined) {
+        try {
+          encodeRtosEnvelope(result, this.#maxPayloadBytes);
+        } catch (error) {
+          if (!(error instanceof RangeError)) {
+            throw new KernelError("EINVAL",
+              "Router response " + thread.routePath + ": " + (error?.message || "invalid RTOS payload"));
+          }
+          let encoded;
+          try {
+            encoded = encodeRtosEnvelope(result, this.#maxDeferredResponseBytesPerCall);
+          } catch (largeError) {
+            throw new KernelError(largeError instanceof RangeError ? "E2BIG" : "EINVAL",
+              "Router response " + thread.routePath + " exceeds the bounded supervisor response capacity: " +
+              (largeError?.message || "invalid payload"));
+          }
+          const encodedBytes = new TextEncoder().encode(encoded).byteLength;
+          const activeCall = thread.pending.get(callId);
+          if (!activeCall) return;
+          if (this.#deferredResponseBytes + encodedBytes > this.#maxDeferredResponseBytes) {
+            throw new KernelError("ENOBUFS", "Kernel deferred Router response memory budget is exhausted");
+          }
+          const reference = thread.id + ":" + thread.generation + ":" + callId;
+          activeCall.hasDeferredResponse = true;
+          activeCall.deferredResponseValue = result;
+          activeCall.deferredResponseBytes = encodedBytes;
+          activeCall.deferredResponseRef = reference;
+          this.#deferredResponseBytes += encodedBytes;
+          ipcResult = { __baklavaSupervisorResponseRef: reference };
+        }
+      }
+      this.#replyKernelIpc(thread, callId, true, ipcResult);
     } catch (error) {
       this.#replyKernelIpc(thread, callId, false, undefined, error);
     } finally {
@@ -568,6 +683,7 @@ export class RtosRouterRuntime {
     for (const controller of thread.ipc.values()) controller.abort(error);
     thread.ipc.clear();
     for (const pending of thread.pending.values()) {
+      this.#releaseDeferredResponse(pending);
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);
@@ -589,6 +705,7 @@ export class RtosRouterRuntime {
     if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
     for (const controller of thread.ipc.values()) controller.abort(error);
     for (const pending of thread.pending.values()) {
+      this.#releaseDeferredResponse(pending);
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);

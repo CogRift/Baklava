@@ -14,8 +14,8 @@ const manifest = JSON.parse(readFileSync(
 ));
 
 test("Permission Center declares every ordinary-app permission exactly once", () => {
-  assert.deepEqual(manifest.requested, APP_PERMISSION_IDS);
-  assert.deepEqual(APP_PERMISSIONS.map(item => item.id), APP_PERMISSION_IDS);
+  assert.deepEqual([...manifest.requested].sort(), [...APP_PERMISSION_IDS].sort());
+  assert.deepEqual(APP_PERMISSIONS.map(item => item.id).sort(), [...APP_PERMISSION_IDS].sort());
   assert.equal(new Set(manifest.requested).size, manifest.requested.length);
 });
 

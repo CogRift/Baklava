@@ -4,9 +4,14 @@ import { KernelError, toBytes } from "./contracts.js";
 // Privileged registries and control planes remain in the desktop supervisor and
 // are available only through the corresponding Router service/capability.
 const APPLICATION_METHODS = Object.freeze([
-  "layout", "animation", "vdom", "cache", "router",
-  "policy", "network", "scopedStore", "fs"
+  "process", "layout", "animation", "vdom", "cache", "router",
+  "policy", "network", "scopedStore", "fs", "activities", "design"
 ]);
+
+// A non-enumerable supervisor-only hook. The opaque app iframe never receives
+// the host target or a DesignPipeline instance; application-sandbox binds this
+// hook to the window root and the exact authenticated process session.
+export const APPLICATION_API_SURFACE_BINDER = Symbol.for("baklava.application.surface-binder");
 
 const APP_CACHE_QUOTA = 4 * 1024 * 1024;
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -52,8 +57,8 @@ function pickMethods(target, names, overrides = {}) {
 function createApplicationRouter(router) {
   return pickMethods(router, [
     "list", "status", "detach", "process", "processMap",
-    "visualGraphRead", "visualGraphCommit", "unregisterGraphHandler",
-    "detachPipelineNode", "executeGraph"
+    "visualGraphRead", "visualGraphCommit", "toolboxNodes", "registerToolboxNodes", "unregisterToolboxNode", "registerNode", "unregisterNode",
+    "unregisterGraphHandler", "detachPipelineNode", "executeGraph"
   ], {
     list: () => router.list().map(item => typeof item === "string" ? ({ id: item, pathId: item }) : ({
       id: item.id ?? item.pathId,
@@ -61,6 +66,16 @@ function createApplicationRouter(router) {
       capability: item.capability,
       enabled: item.enabled
     })),
+    registerNode: nodeDef => router.registerToolboxNodes([{
+      id: nodeDef.id, label: nodeDef.title, kind: "registered",
+      category: nodeDef.category, schemaLevel: nodeDef.schemaLevel,
+      inputs: nodeDef.inputs, outputs: nodeDef.outputs,
+      hasInnerCanvas: nodeDef.hasInnerCanvas,
+      dynamicPorts: nodeDef.dynamicPorts || { enabled: false },
+      systemApi: nodeDef.systemApi, requiresCapabilities: nodeDef.requiresCapabilities,
+      capabilityCheck: nodeDef.capabilityCheck
+    }]),
+    unregisterNode: nodeId => router.unregisterToolboxNode(nodeId),
     status: () => {
       const value = router.status();
       return {
@@ -86,12 +101,21 @@ function createApplicationNetwork(network) {
   });
 }
 
-export function createApplicationApi(core, { appId } = {}) {
+export function createApplicationApi(core, {
+  appId, activities = null, requestedCapabilities = []
+} = {}) {
   if (!core || typeof core !== "object") throw new TypeError("Core API is required");
   if (!APP_ID.test(appId || "")) throw new KernelError("EINVAL", "Application API requires a bound appId");
   const router = createApplicationRouter(core.router);
   const api = {
     version: core.version,
+    process: pickMethods(core.process, [
+      "status", "reserveMemory", "releaseMemory",
+      "storeRenderObject", "readRenderObject", "releaseRenderObject",
+      "spawn", "signal", "exit",
+      "heapAllocate", "heapWrite", "heapRead", "heapStoreObject",
+      "heapLoadObject", "heapRelease"
+    ]),
     layout: core.layout,
     animation: pickMethods(core.animation, ["getSharedElementTransform", "springKeyframes"]),
     vdom: core.vdom,
@@ -102,6 +126,94 @@ export function createApplicationApi(core, { appId } = {}) {
     scopedStore: core.scopedStore,
     fs: core.fs
   };
+  if (activities) {
+    api.activities = Object.freeze({
+      startActivity: (session, intent) => activities.startActivity(session, intent),
+      finishActivity: (session, result = null) => activities.finishActivity(session, result),
+      embedActivity: (session, intent, slotId, bounds) =>
+        activities.embedActivity(session, intent, slotId, bounds),
+      updateEmbeddedSurface: (session, surfaceId, bounds) =>
+        activities.updateEmbeddedSurface(session, surfaceId, bounds),
+      unembedActivity: (session, surfaceId) => activities.unembedActivity(session, surfaceId)
+    });
+  }
+  if (Array.isArray(requestedCapabilities) && requestedCapabilities.includes("ui.design")) {
+    Object.defineProperty(api, APPLICATION_API_SURFACE_BINDER, {
+      enumerable: false,
+      value: ({ root, session: boundSession } = {}) => {
+        if (!root || !boundSession || typeof core.design?.openPopup !== "function" ||
+            typeof core.design?.openDialog !== "function") {
+          throw new KernelError("ENOSYS", "The system Design surface is unavailable");
+        }
+        const popups = new Map();
+        const assertSession = caller => {
+          if (caller !== boundSession) {
+            throw new KernelError("EACCES", "Design popup belongs to another application session");
+          }
+        };
+        const getTarget = (options = {}) => {
+          const parentId = options?.parentId;
+          if (parentId === undefined || parentId === null || parentId === "") return root;
+          const parent = popups.get(parentId);
+          if (!parent) throw new KernelError("ESTALE", "Parent Design popup is no longer active");
+          return parent.handle;
+        };
+        const cleanOptions = options => {
+          const { parentId: _parentId, ...rest } = options || {};
+          return rest;
+        };
+        const remember = (handle, options = {}) => {
+          if (popups.size >= 32) {
+            handle.close();
+            throw new KernelError("EBUSY", "Application Design popup limit reached");
+          }
+          popups.set(handle.id, {
+            handle,
+            parentId: options?.parentId ? String(options.parentId) : null
+          });
+          return Object.freeze({ id: handle.id });
+        };
+        return Object.freeze({
+          async openPopup(caller, tree, options = {}) {
+            assertSession(caller);
+            const handle = await core.design.openPopup(
+              tree, getTarget(options), caller, cleanOptions(options)
+            );
+            return remember(handle, options);
+          },
+          async openDialog(caller, tree, options = {}) {
+            assertSession(caller);
+            const handle = await core.design.openDialog(
+              tree, getTarget(options), caller, cleanOptions(options)
+            );
+            return remember(handle, options);
+          },
+          async updatePopup(caller, popupId, tree) {
+            assertSession(caller);
+            const record = popups.get(popupId);
+            if (!record) throw new KernelError("ESTALE", "Design popup is no longer active");
+            await record.handle.update(tree);
+            return true;
+          },
+          closePopup(caller, popupId) {
+            assertSession(caller);
+            const record = popups.get(popupId);
+            if (!record) return false;
+            const closeDescendants = parentId => {
+              for (const [childId, child] of [...popups]) {
+                if (child.parentId !== parentId) continue;
+                closeDescendants(childId);
+                popups.delete(childId);
+              }
+            };
+            closeDescendants(popupId);
+            popups.delete(popupId);
+            return record.handle.close();
+          }
+        });
+      }
+    });
+  }
   if (core.kernel) {
     api.kernel = Object.freeze({
       router,

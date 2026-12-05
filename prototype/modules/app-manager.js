@@ -25,8 +25,8 @@ export class AppManager {
   }
 
   // Forward a signed .bap archive to Kernel, then publish the committed app record.
-  async install(stream, signature) {
-    const app = await this.#services.installPackage(stream, signature);
+  async install(stream, signature, options = {}) {
+    const app = await this.#services.installPackage(stream, signature, options);
     this.#emit("installed", app);
     return app;
   }

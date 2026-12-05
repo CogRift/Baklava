@@ -6,7 +6,11 @@ import {
   createApplicationRpcBroker,
   prepareSandboxModules
 } from "../modules/application-sandbox.js";
-import { APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments } from "../modules/application-rpc-schema.js";
+import {
+  APPLICATION_RPC_SCHEMAS, APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments
+} from "../modules/application-rpc-schema.js?v=0.9.8";
+import { createApplicationApi } from "../modules/application-api.js";
+import { createPrototypeEnvironment } from "../bootstrap.js";
 
 function rpc(port, request) {
   return new Promise(resolve => {
@@ -21,17 +25,58 @@ function rpc(port, request) {
   });
 }
 
+test("every method in the real Application API has an RPC schema and session policy", () => {
+  const router = {
+    list: () => [],
+    status: () => ({ generation: 1, visualGraphGeneration: 1 }),
+    registerToolboxNodes: () => ({ status: "registered" }),
+    unregisterToolboxNode: () => true
+  };
+  const api = createApplicationApi({
+    version: "0.9.0",
+    router,
+    layout: {},
+    animation: {},
+    vdom: {},
+    cache: {},
+    policy: {},
+    network: { status: () => ({ enabled: true }) },
+    scopedStore: {},
+    fs: {},
+    kernel: { objects: {} }
+  }, { appId: "com.test.rpc-contract" });
+  const shape = createApplicationApiShape(api);
+
+  for (const [moduleName, methods] of Object.entries(shape)) {
+    for (const methodName of methods) {
+      const key = moduleName + "." + methodName;
+      assert.ok(APPLICATION_RPC_SCHEMAS[key], "missing RPC schema for " + key);
+    }
+  }
+
+  assert.ok(shape.router.includes("registerNode"));
+  assert.ok(APPLICATION_RPC_SESSION_METHODS.has("router.registerNode"),
+    "router node registration must always receive the supervisor-bound session");
+  assert.ok(APPLICATION_RPC_SCHEMAS["kernel.router.registerNode"]);
+  assert.ok(APPLICATION_RPC_SESSION_METHODS.has("kernel.router.registerNode"));
+});
+
 test("sandbox API shape exposes only approved modules and nested Kernel facades", () => {
   const shape = createApplicationApiShape({
     version: "0.5.0",
     router: { list() {}, process() {}, hiddenValue: 1 },
     kernel: { router: { list() {}, process() {} }, objects: { get() {}, set() {} } },
-    installer: { install() {} }
+    installer: { install() {} },
+    rootConsole: { execute() {} }
   });
   assert.deepEqual(shape.router, ["list", "process"]);
   assert.deepEqual(shape["kernel.router"], ["list", "process"]);
   assert.deepEqual(shape["kernel.objects"], ["get", "set"]);
   assert.equal(shape.installer, undefined);
+  assert.equal(shape.rootConsole, undefined,
+    "host-realm Root Console execution is never part of the application API shape");
+  assert.equal(APPLICATION_RPC_SCHEMAS["rootConsole.execute"], undefined,
+    "no RPC schema may dispatch application-supplied source into the host realm");
 });
 
 test("sandbox RPC binds the real session instead of trusting an app-supplied identity", async () => {
@@ -309,4 +354,45 @@ test("application RPC exposes only app-relative durable filesystem operations", 
     assert.throws(() => validateApplicationRpcArguments("fs", "readFile", [bad]), error => error.code === "EINVAL");
   }
   assert.equal(APPLICATION_RPC_SESSION_METHODS.has("fs.writeFile"), true);
+  for (const method of ["beginRead", "readChunk", "closeRead", "beginWrite", "writeChunk", "commitWrite", "abortWrite"]) {
+    assert.equal(APPLICATION_RPC_SESSION_METHODS.has("fs." + method), true, "fs." + method + " must be session-bound");
+    assert.ok(APPLICATION_RPC_SCHEMAS["fs." + method], "fs." + method + " must have an RPC schema");
+  }
+  assert.equal(APPLICATION_RPC_SCHEMAS["fs.writeChunk"][2].maxBytes, 12 * 1024);
+});
+test("Activity RPC facade exposes only schema-backed session-bound activity methods", async () => {
+  const env = createPrototypeEnvironment();
+  const calls = [];
+  const activityManager = {
+    startActivity: async (...args) => { calls.push(["start", ...args]); return { windowId: "window-1" }; },
+    finishActivity: async (...args) => { calls.push(["finish", ...args]); return true; },
+    embedActivity: async (...args) => { calls.push(["embed", ...args]); return { surfaceId: "surface-1" }; },
+    updateEmbeddedSurface: async (...args) => { calls.push(["update", ...args]); return true; },
+    unembedActivity: async (...args) => { calls.push(["unembed", ...args]); return true; }
+  };
+  const api = createApplicationApi(env.core, {
+    appId: "com.test.activity-client", activities: activityManager
+  });
+  const shape = createApplicationApiShape(api);
+  assert.deepEqual(shape.activities, [
+    "startActivity", "finishActivity", "embedActivity", "updateEmbeddedSurface", "unembedActivity"
+  ]);
+  for (const method of shape.activities) {
+    assert.ok(APPLICATION_RPC_SCHEMAS["activities." + method]);
+    assert.ok(APPLICATION_RPC_SESSION_METHODS.has("activities." + method));
+  }
+
+  const { port1, port2 } = new MessageChannel();
+  const session = Object.freeze({ appId: "com.test.activity-client", uid: "alice", processId: "activity-caller" });
+  const close = createApplicationRpcBroker({ api, session, apiShape: shape, port: port1 });
+  const response = await rpc(port2, {
+    type: "RPC_REQUEST", id: 901, module: "activities", method: "startActivity",
+    args: [{ appId: "com.target", activityId: "details", data: { itemId: "x" } }]
+  });
+  assert.equal(response.ok, true);
+  assert.deepEqual(calls[0], ["start", session, {
+    appId: "com.target", activityId: "details", data: { itemId: "x" }
+  }]);
+  close();
+  port2.close();
 });

@@ -1,9 +1,12 @@
 {
   "id": "com.baklava.redteam-lab",
   "name": "Red-Team Lab",
-  "version": "1.0.5",
+  "version": "1.2.4",
   "execution_model": "main",
-  "requested": [],
+  "requested": [
+    "ui.design",
+    "audio.out.speaker"
+  ],
   "entry": "code/main.js",
   "locales": {
     "default": "ru",
@@ -12,5 +15,6 @@
       "en"
     ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "icon": "assets/icon.svg"
 }

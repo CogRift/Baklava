@@ -1,7 +1,7 @@
 {
   "id": "com.system.dynarouter.ui",
   "name": "Graph Editor",
-  "version": "0.2.0",
+  "version": "0.2.8",
   "execution_model": "main",
   "trusted_role": "system-router-ui",
   "requested": [

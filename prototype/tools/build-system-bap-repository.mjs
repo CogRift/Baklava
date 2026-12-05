@@ -1,0 +1,222 @@
+#!/usr/bin/env node
+import { createPrivateKey, sign as signBytes, webcrypto } from "node:crypto";
+import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
+import { resolve, relative, dirname, isAbsolute, sep, extname } from "node:path";
+import { homedir } from "node:os";
+import { PRIV_APP_MANIFESTS } from "../modules/priv-app-manifests.js";
+import { createStoredZip, packageSignaturePayload, readBapArchive } from "../modules/bap-archive.js";
+
+const projectRoot = resolve("prototype");
+const outputRoot = resolve(projectRoot, "system-packages");
+const keyPath = process.env.BAKLAVA_BAP_PRIVATE_KEY ||
+  resolve(homedir(), ".config/baklava/keys/dev-publisher-private.pem");
+const privateKey = createPrivateKey(await readFile(keyPath));
+if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("System package publisher key must be Ed25519");
+
+const roles = {
+  "com.system.app-manager": { role: "service", service: "service.js", serviceExport: "startAppManagerService", bootOrder: 40 },
+  "com.system.cache": { role: "service", service: "service.js", serviceExport: "startCacheService", bootOrder: 80 },
+  "com.system.design": { role: "service", service: "service.js", serviceExport: "startDesignService", bootOrder: 20 },
+  "com.system.defaults": { role: "service", service: "service.js", serviceExport: "startDefaultAppsService", bootOrder: 55 },
+  "com.system.desktop.grid": { role: "ui", ui: "entry.js", uiExport: "mountDesktopGrid", bootOrder: 500, desktopProvider: true, desktopDefault: true },
+  "com.system.desktop.compact": { role: "ui", ui: "entry.js", uiExport: "mountDesktopCompact", bootOrder: 500, desktopProvider: true },
+  "com.system.dynarouter.ui": { role: "ui", ui: "entry.js", uiExport: "mountGraphEditor", bootOrder: 500 },
+  "com.system.installer": { role: "ui", ui: "entry.js", uiExport: "mountInstaller", bootOrder: 500 },
+  "com.system.localization": { role: "service", service: "service.js", serviceExport: "startLocalizationService", bootOrder: 10 },
+  "com.system.network": { role: "service", service: "service.js", serviceExport: "startNetworkService", bootOrder: 90 },
+  "com.system.permissions": {
+    role: "permissions-manager", service: "service.js", serviceExport: "startPermissionsService",
+    ui: "entry.js", uiExport: "mountPermissions", bootOrder: 50
+  },
+  "com.system.process-monitor": {
+    role: "service-ui", service: "service.js", serviceExport: "startProcessMonitorService",
+    ui: "entry.js", uiExport: "mountResourceMonitor",
+    worker: "worker.js", workerExport: "runResourceMonitorWorker", uiMode: "worker-vdom", bootOrder: 100
+  },
+  "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", bootOrder: 500 },
+  "com.system.settings": { role: "ui", ui: "entry.js", uiExport: "mountSettings", bootOrder: 500 },
+  "com.system.window-manager": { role: "service", service: "service.js", serviceExport: "startWindowManagerService", bootOrder: 30 },
+  "com.system.windows": { role: "ui", ui: "entry.js", uiExport: "mountWindows", bootOrder: 500 }
+};
+
+const descriptors = [];
+await mkdir(outputRoot, { recursive: true });
+
+function normalizeSpecifier(specifier) {
+  return specifier.split(/[?#]/, 1)[0];
+}
+
+function resolveProjectImport(fromPath, specifier) {
+  if (!specifier.startsWith(".")) return null;
+  const target = resolve(dirname(fromPath), normalizeSpecifier(specifier));
+  const rel = relative(projectRoot, target);
+  if (!rel || rel.startsWith(".." + sep) || rel === ".." || isAbsolute(rel)) {
+    throw new Error("System package import escapes prototype root: " + fromPath + " -> " + specifier);
+  }
+  return target;
+}
+
+const importPatterns = [
+  /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']/g,
+  /\bimport\s*["']([^"']+)["']/g,
+  /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g
+];
+
+async function collectDependencyGraph(roots) {
+  const files = new Map();
+  const visiting = new Set();
+  async function visit(path) {
+    if (files.has(path)) return;
+    if (visiting.has(path)) return;
+    visiting.add(path);
+    const content = await readFile(path);
+    files.set(path, new Uint8Array(content));
+    const source = content.toString("utf8");
+    const imports = new Set();
+    for (const pattern of importPatterns) {
+      pattern.lastIndex = 0;
+      for (const match of source.matchAll(pattern)) imports.add(match[1]);
+    }
+    for (const specifier of imports) {
+      const target = resolveProjectImport(path, specifier);
+      if (!target) continue;
+      const extension = extname(target);
+      if (![".js", ".json", ".css"].includes(extension)) {
+        throw new Error("Unsupported system package dependency " + target);
+      }
+      try {
+        await stat(target);
+      } catch {
+        throw new Error("Missing system package dependency: " + target +
+          " imported from " + relative(projectRoot, path));
+      }
+      await visit(target);
+    }
+    visiting.delete(path);
+  }
+  for (const root of roots) await visit(resolve(projectRoot, root));
+  return files;
+}
+
+for (const manifest of PRIV_APP_MANIFESTS) {
+  const id = manifest.id;
+  const spec = roles[id];
+  if (!spec) throw new Error("No package entry descriptor for " + id);
+  const roots = [];
+  if (spec.service) roots.push("priv-app/" + id + "/" + spec.service);
+  if (spec.ui) roots.push("priv-app/" + id + "/" + spec.ui);
+  if (spec.worker) roots.push("priv-app/" + id + "/" + spec.worker);
+  const graph = await collectDependencyGraph(roots);
+
+  const entries = new Map();
+  for (const [absolute, content] of graph) {
+    const packagePath = "code/" + relative(projectRoot, absolute).split(sep).join("/");
+    entries.set(packagePath, content);
+  }
+
+  const exports = [];
+  if (spec.service) exports.push("export { " + spec.serviceExport +
+    " } from \"./priv-app/" + id + "/" + spec.service + "\";");
+  if (spec.ui) exports.push("export { " + spec.uiExport +
+    " } from \"./priv-app/" + id + "/" + spec.ui + "\";");
+  entries.set("code/main.js", new TextEncoder().encode(exports.join("\n") + "\n"));
+  if (spec.worker) {
+    entries.set("code/worker.js", new TextEncoder().encode(
+      "export { " + spec.workerExport + " as run } from \"./priv-app/" + id + "/" + spec.worker + "\";\n"
+    ));
+  }
+
+  const system = {
+    role: spec.role,
+    bootstrapCapabilities: [...manifest.bootstrapCapabilities],
+    bootOrder: spec.bootOrder,
+    ...(spec.serviceExport ? { serviceExport: spec.serviceExport } : {}),
+    ...(spec.uiExport ? { uiExport: spec.uiExport } : {}),
+    ...(spec.worker ? { workerEntry: "code/worker.js" } : {}),
+    ...(spec.uiMode ? { uiMode: spec.uiMode } : {}),
+    ...(spec.desktopProvider ? { desktopProvider: true, defaultAppRoles: ["desktop"] } : {}),
+    ...(spec.desktopDefault ? { desktopDefault: true } : {})
+  };
+  const manifestJson = {
+    id,
+    name: manifest.name,
+    version: manifest.version,
+    entry: "code/main.js",
+    requested: [...manifest.requested],
+    provides: [],
+    desktop: manifest.desktop === true,
+    description: "Publisher-signed Baklava system application package",
+    system,
+    ...(spec.desktopProvider ? {
+      defaultRoles: ["desktop"],
+      activities: [{
+        id: "main", entry: "code/main.js", exported: true,
+        screen: true, defaultRoles: ["desktop"], launchMode: "singleTask"
+      }]
+    } : {})
+  };
+  entries.set("manifest.json", new TextEncoder().encode(JSON.stringify(manifestJson, null, 2) + "\n"));
+
+  const payload = await packageSignaturePayload(entries, webcrypto);
+  const signature = signBytes(null, Buffer.from(payload), privateKey).toString("hex");
+  entries.set("signature.sig", new TextEncoder().encode(JSON.stringify({
+    algorithm: "Ed25519",
+    publisher: "com.baklava.dev",
+    key_id: "baklava-dev-local",
+    signature
+  }) + "\n"));
+
+  const archive = createStoredZip(entries);
+  const filename = id + ".bap";
+  const output = resolve(outputRoot, filename);
+  await writeFile(output, new Uint8Array(await archive.arrayBuffer()), { mode: 0o644 });
+  descriptors.push({
+    id,
+    version: manifest.version,
+    filename,
+    url: "/system-packages/" + filename,
+    systemPackage: true
+  });
+  console.log("Built", filename, entries.size, "entries", (await stat(output)).size, "bytes");
+}
+
+const catalogue = {
+  schema: "baklava-bap-repository-v1",
+  generatedAt: new Date().toISOString(),
+  packages: descriptors.sort((a, b) => a.id.localeCompare(b.id))
+};
+await writeFile(resolve(outputRoot, "index.json"), JSON.stringify(catalogue, null, 2) + "\n");
+
+// The same catalogue includes ordinary installable packages, allowing the
+// per-app update checker to compare every installed BAP with repository versions.
+const repositoryPackages = [...descriptors];
+for (const [directory, filename] of [
+  ["system-packages", "com.baklava.redteam-lab.bap"],
+  ["releases", "com.baklava.permission-center-1.0.2.bap"],
+  ["releases", "com.baklava.files-1.0.2.bap"]
+]) {
+  const path = resolve(projectRoot, directory, filename);
+  try {
+    const archive = await readBapArchive(new Blob([await readFile(path)]));
+    const app = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
+    if (!repositoryPackages.some(item => item.id === app.id)) {
+      repositoryPackages.push({
+        id: app.id,
+        version: app.version,
+        filename,
+        url: "/" + directory + "/" + filename,
+        systemPackage: false
+      });
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+await mkdir(resolve(projectRoot, "repository"), { recursive: true });
+await writeFile(resolve(projectRoot, "repository/index.json"), JSON.stringify({
+  schema: "baklava-bap-repository-v1",
+  generatedAt: new Date().toISOString(),
+  packages: repositoryPackages.sort((a, b) => a.id.localeCompare(b.id))
+}, null, 2) + "\n");
+console.log("Wrote system package catalogue with", descriptors.length,
+  "system packages and repository index with", repositoryPackages.length, "packages");

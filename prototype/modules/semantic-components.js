@@ -1,8 +1,13 @@
 function node(component, props = {}, children = []) {
+  // Optional semantic props are omitted at the IPC boundary instead of leaking
+  // JavaScript `undefined` into the Kernel's strict JSON render-object contract.
+  const dataProps = Object.fromEntries(
+    Object.entries(props).filter(([, value]) => value !== undefined)
+  );
   return Object.freeze({
     kind: "component",
     component,
-    props: Object.freeze({ ...props }),
+    props: Object.freeze(dataProps),
     children: Object.freeze(children)
   });
 }
@@ -16,6 +21,7 @@ export function Button(props = {}) {
     onColorToken: props.onColorToken ?? "md.sys.color.onPrimary",
     action: props.action,
     appId: props.appId,
+    anchorId: props.anchorId,
     disabled: props.disabled === true
   });
 }
@@ -25,6 +31,14 @@ export function Text(props = {}) {
     value: String(props.value ?? ""),
     tone: props.tone ?? "normal",
     size: props.size ?? "body"
+  });
+}
+
+export function CodeBlock(props = {}) {
+  return node("CodeBlock", {
+    value: String(props.value ?? ""),
+    label: String(props.label ?? "Output"),
+    tone: props.tone ?? "normal"
   });
 }
 
@@ -44,6 +58,54 @@ export function Select(props = {}) {
     label: String(props.label ?? "Select"),
     value: String(props.value ?? options[0]?.value ?? ""),
     fieldKey: props.fieldKey,
+    disabled: props.disabled === true,
+    options
+  });
+}
+
+export function SegmentedControl(props = {}) {
+  const options = Array.isArray(props.options) ? props.options.map(item =>
+    typeof item === "string" ? { value: item, label: item } : {
+      value: String(item.value ?? ""),
+      label: String(item.label ?? item.value ?? "")
+    }
+  ) : [];
+  if (!options.length || options.length > 8) throw new RangeError("SegmentedControl requires 1–8 options");
+  return node("SegmentedControl", {
+    label: String(props.label ?? "Select mode"),
+    value: String(props.value ?? options[0].value),
+    fieldKey: props.fieldKey,
+    disabled: props.disabled === true,
+    options
+  });
+}
+
+/**
+ * System Design API: a bounded N-position switch. The renderer owns the shared
+ * track/indicator; callers provide only the stable option values and labels.
+ */
+export function NSwitch(props = {}) {
+  const options = Array.isArray(props.options) ? props.options.map(item =>
+    typeof item === "string" ? { value: item, label: item, disabled: false } : {
+      value: String(item.value ?? ""),
+      label: String(item.label ?? item.value ?? ""),
+      disabled: item.disabled === true
+    }
+  ) : [];
+  if (options.length < 2 || options.length > 12 ||
+      options.some(item => !item.value || item.value.length > 64 || !item.label || item.label.length > 80) ||
+      new Set(options.map(item => item.value)).size !== options.length) {
+    throw new RangeError("NSwitch requires 2–12 unique, labeled options");
+  }
+  const value = String(props.value ?? options[0].value);
+  if (!options.some(item => item.value === value)) {
+    throw new RangeError("NSwitch value must match one of its options");
+  }
+  return node("NSwitch", {
+    label: String(props.label ?? "Select value"),
+    value,
+    fieldKey: props.fieldKey,
+    appId: props.appId,
     disabled: props.disabled === true,
     options
   });
@@ -78,13 +140,55 @@ export function TextField(props = {}) {
   });
 }
 
-/** MD3 modal surface; children are semantic components rendered by ui.design. */
+/**
+ * System Design API anchored confirmation surface. The UI pipeline positions
+ * this semantic dialog against the matching Button anchor and morphs it from
+ * that control; applications do not create or position their own modal DOM.
+ */
+export function AnchoredDialog(props = {}, children = []) {
+  const anchorId = String(props.anchorId ?? "");
+  if (!anchorId || anchorId.length > 160) {
+    throw new TypeError("AnchoredDialog requires a stable anchorId");
+  }
+  if (!Array.isArray(children)) throw new TypeError("AnchoredDialog children must be an array");
+  return node("AnchoredDialog", {
+    anchorId,
+    title: String(props.title ?? "Confirm action"),
+    body: String(props.body ?? ""),
+    placement: ["auto", "above", "below"].includes(props.placement) ? props.placement : "auto",
+    dismissOnOutside: props.dismissOnOutside !== false,
+    containerToken: "md.sys.color.surfaceContainerHigh",
+    contentToken: "md.sys.color.onSurface"
+  }, children);
+}
+
+/**
+ * System modal dialog. It is a semantic surface, not an app-created DOM overlay;
+ * open it with `core.design.openDialog()` or embed it in `core.design.openPopup()`.
+ */
 export function Dialog(props = {}, children = []) {
+  if (!Array.isArray(children)) throw new TypeError("Dialog children must be an array");
   return node("Dialog", {
     title: String(props.title ?? "Dialog"),
     body: String(props.body ?? ""),
-    containerToken: "md.sys.color.surface",
+    dismissOnOutside: props.dismissOnOutside === true,
+    dismissOnEscape: props.dismissOnEscape !== false,
+    alert: props.alert === true,
+    containerToken: "md.sys.color.surfaceContainerHigh",
     contentToken: "md.sys.color.onSurface"
+  }, children);
+}
+
+/**
+ * Popup container supplied by the system Design API. Popup instances may be
+ * nested by passing a parent popup handle to `core.design.openPopup()`.
+ */
+export function Popup(props = {}, children = []) {
+  if (!Array.isArray(children)) throw new TypeError("Popup children must be an array");
+  return node("Popup", {
+    label: String(props.label ?? "Popup"),
+    modal: props.modal !== false,
+    placement: ["center", "top", "bottom"].includes(props.placement) ? props.placement : "center"
   }, children);
 }
 
@@ -99,6 +203,15 @@ export function TopAppBar(props = {}) {
 export function Column(children = []) {
   if (!Array.isArray(children)) throw new TypeError("Column children must be an array");
   return node("Column", {}, children);
+}
+
+/** System-owned, reusable graph/editor workspace with an isolated camera and viewport. */
+export function EditorField(props = {}) {
+  const variant = props.variant === "nested" ? "nested" : "graph";
+  return node("EditorField", {
+    label: String(props.label ?? (variant === "nested" ? "Вложенный граф" : "Рабочая область графа")),
+    variant
+  });
 }
 
 /** Showcase exercises the semantic nodes through the same MD3 Router path. */

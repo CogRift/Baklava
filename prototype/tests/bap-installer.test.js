@@ -5,6 +5,7 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createStoredZip, readBapArchive, normalizeBapPath, packageSignaturePayload } from "../modules/bap-archive.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
+import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
 
 function named(blob, name = "test.bap") {
   Object.defineProperty(blob, "name", { value: name, configurable: true });
@@ -46,6 +47,74 @@ function replaceBytes(buffer, fromText, toText) {
   assert.ok(replaced >= 2, "both local and central ZIP names must be replaced");
   return bytes;
 }
+
+test("BAP: installed locale catalogs are readable only for declared locales", async () => {
+  const env = createPrototypeEnvironment();
+  const manifest = {
+    id: "localized.sample",
+    name: "Localized Sample",
+    version: "1.0.0",
+    requested: [],
+    locales: { default: "en", available: ["en", "ru"], path: "locales/{locale}.json" }
+  };
+  const catalogs = {
+    en: { title: "Application" },
+    ru: { title: "Приложение" }
+  };
+  const entries = new Map([
+    ["manifest.json", JSON.stringify(manifest)],
+    ["code/main.js", "export const entry = true;"],
+    ["locales/en.json", JSON.stringify(catalogs.en)],
+    ["locales/ru.json", JSON.stringify(catalogs.ru)]
+  ]);
+  const signature = await env.systemServices.signDemoPackage(entries);
+  entries.set("signature.sig", signature);
+  const installed = await env.core.installer.install(named(createStoredZip(entries)), true);
+
+  assert.deepEqual(installed.locales, manifest.locales);
+  assert.deepEqual(JSON.parse(env.systemServices.readInstalledLocale(installed.id, "en")), catalogs.en);
+  assert.deepEqual(JSON.parse(env.systemServices.readInstalledLocale(installed.id, "ru")), catalogs.ru);
+  assert.throws(() => env.systemServices.readInstalledLocale(installed.id, "fr"),
+    error => error.code === "EACCES");
+  assert.throws(() => env.systemServices.readInstalledLocale(installed.id, "../manifest"),
+    error => error.code === "EINVAL");
+});
+
+test("BAP: trusted app-manager Router serves the active package locale", async () => {
+  const env = createPrototypeEnvironment();
+  const manifest = {
+    id: "localized.route",
+    name: "Localized Route",
+    version: "1.0.0",
+    requested: [],
+    locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" }
+  };
+  const entries = new Map([
+    ["manifest.json", JSON.stringify(manifest)],
+    ["code/main.js", "export const entry = true;"],
+    ["locales/ru.json", JSON.stringify({ title: "Приложение" })],
+    ["locales/en.json", JSON.stringify({ title: "Application" })]
+  ]);
+  entries.set("signature.sig", await env.systemServices.signDemoPackage(entries));
+  await env.core.installer.install(named(createStoredZip(entries)), true);
+
+  const managerSession = env.kernel.createSession({
+    appId: "com.system.app-manager", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantCritical(managerSession, "system.app-manager");
+  const dispose = await startAppManagerService({
+    core: env.core, session: managerSession, systemServices: env.systemServices
+  });
+  try {
+    const serialized = await env.core.kernel.router.process(managerSession, "system.app-manager", {
+      action: "read-locale", appId: manifest.id, locale: "en"
+    });
+    assert.deepEqual(JSON.parse(serialized), { title: "Application" });
+    await assert.rejects(env.core.kernel.router.process(managerSession, "system.app-manager", {
+      action: "read-locale", appId: manifest.id, locale: "fr"
+    }), error => error.code === "EACCES");
+  } finally { await dispose(); }
+});
 
 test("BAP: installer previews manifest in memory and requires explicit confirmation", async () => {
   const env = createPrototypeEnvironment();
@@ -318,6 +387,35 @@ test("Permission recovery quarantines grants with a modified HMAC-sealed scope",
   assert.equal((await storage.list("security/quarantine/grants/")).length, 1);
 });
 
+
+test("BAP update cannot add priv-app-only permissions while the package remains in /apps", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const initial = await createDemoBap(env.systemServices, {
+    id: "update.priv.boundary",
+    name: "Update Privilege Boundary",
+    version: "1.0.0",
+    requested: ["audio.out.speaker"]
+  });
+  const installed = await env.core.installer.install(initial, true, {
+    mode: "isolation",
+    target: "apps"
+  });
+
+  const update = await createDemoBap(env.systemServices, {
+    id: "update.priv.boundary",
+    name: "Update Privilege Boundary",
+    version: "1.0.1",
+    requested: ["system-api.dynarouter.edit"]
+  });
+  await assert.rejects(
+    env.core.installer.update(update, true),
+    error => error.code === "EACCES"
+  );
+  const unchanged = env.core.apps.get(installed.id);
+  assert.equal(unchanged.version, "1.0.0");
+  assert.deepEqual(unchanged.requested, ["audio.out.speaker"]);
+});
 
 test("BAP manifest cannot request system-only Kernel and extension management capabilities", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });

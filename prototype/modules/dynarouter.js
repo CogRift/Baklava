@@ -1,7 +1,12 @@
 import { KernelError } from "./contracts.js";
-import { graphSchema } from "./graph-model.js";
+import { UserFilesystemApi, createKernelFilesystemRouterHandler } from "./user-filesystem.js";
+import { graphSchema, mergeMissingRoutes } from "./graph-model.js";
 import { compileVisualGraph } from "./visual-graph-runtime.js";
-import { GraphExecutionEngine } from "./graph-runtime.js";
+import { compileVisualGraphBundle } from "./graph-compiler-client.js?v=0.1.0";
+import { GraphExecutionEngine } from "./graph-runtime.js?v=0.1.2";
+import {
+  compileExecutionGraph, compileExecutionGraphUnchecked, compileVisualRouterExecutionGraph
+} from "./graph-compiler.js";
 
 const PATHS = new Map([
   ["audio.out.speaker", Object.freeze({
@@ -12,6 +17,16 @@ const PATHS = new Map([
     id: "fs.io.transform", kind: "map", mode: "transform", transport: "connection",
     frame: "payload+request_token", input: "FileFrame", output: "FileFrame",
     schedulingClass: "background", failurePolicy: "fail-closed", statePolicy: "stateless"
+  })],
+  ["system.filesystem", Object.freeze({
+    id: "system.filesystem", kind: "line", mode: "kernel-filesystem-api",
+    transport: "connection", frame: "FilesystemRequest",
+    schedulingClass: "background", failurePolicy: "fail-closed", statePolicy: "stateless",
+    // Initial file reads may need to hydrate the file from durable storage before
+    // the first bounded chunk is available. Keep this allowance local to the FS route.
+    callTimeoutMs: 60000,
+    delegatedAuthorization: true,
+    systemProviders: ["kernel"]
   })],
   ["ui.design", Object.freeze({
     id: "ui.design", kind: "line", mode: "ordered-render-pipeline",
@@ -39,6 +54,20 @@ const PATHS = new Map([
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
     systemProviders: ["com.system.design"]
   })],
+  ["system.desktop", Object.freeze({
+    id: "system.desktop", kind: "line", mode: "system-service",
+    transport: "connection", frame: "DesktopConfigurationRequest",
+    schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    delegatedAuthorization: true,
+    systemProviders: ["com.system.desktop"]
+  })],
+  ["system.default-apps", Object.freeze({
+    id: "system.default-apps", kind: "line", mode: "system-service",
+    transport: "connection", frame: "DefaultApplicationRequest",
+    schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    delegatedAuthorization: true,
+    systemProviders: ["com.system.defaults"]
+  })],
   ["system.window-manager", Object.freeze({
     id: "system.window-manager", kind: "line", mode: "system-service",
     transport: "connection", frame: "WindowRequest",
@@ -55,6 +84,7 @@ const PATHS = new Map([
     id: "system.permissions", kind: "line", mode: "system-service",
     transport: "connection", frame: "PermissionUiRequest",
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    callTimeoutMs: 20000,
     systemProviders: ["com.system.permissions"]
   })],
   ["device.location", Object.freeze({
@@ -80,41 +110,152 @@ const PATHS = new Map([
     transport: "connection", frame: "CacheServiceRequest",
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
     systemProviders: ["com.system.cache"]
+  })],
+  ["system.processes", Object.freeze({
+    id: "system.processes", kind: "line", mode: "system-service",
+    transport: "connection", frame: "ProcessMonitorRequest",
+    schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    systemProviders: ["com.system.process-monitor"]
   })]
+]);
+
+const execIn = { name: "activate", type: "ExecutionSignal", channel: "execution", cardinality: "many" };
+const execOut = { name: "completed", type: "ExecutionSignal", channel: "execution", cardinality: "many" };
+const apiNode = (id, label, category, path, action, inputs, output, requiresCapabilities = []) => Object.freeze({
+  id: "kernel::" + id, localId: id, owner: "kernel", label,
+  description: "Kernel Router API · " + path, kind: "registered", category,
+  schemaLevel: "isolation", inputs: [...inputs, execIn], outputs: [output, execOut],
+  dynamicPorts: { enabled: false },
+  systemApi: { service: "kernel.router", method: "process", path, action },
+  requiresCapabilities
+});
+const BUILTIN_API_NODES = Object.freeze([
+  apiNode("system.device.camera.capture", "Камера · получить кадр", "System API / Device",
+    "device.camera", "capture", [{ name: "mockId", type: "String" }], { name: "image", type: "ImageFrame" }, ["device.camera"]),
+  apiNode("system.device.location.read", "Геолокация · получить данные", "System API / Device",
+    "device.location", "read", [{ name: "mockId", type: "String" }], { name: "location", type: "Location" }, ["device.location"]),
+  apiNode("system.filesystem.read", "Файловая система · открыть чтение", "System API / Filesystem",
+    "system.filesystem", "beginRead", [{ name: "path", type: "String" }], { name: "file", type: "FileReference" }, ["files.user.read"]),
+  apiNode("system.filesystem.read-chunk", "Файловая система · прочитать блок", "System API / Filesystem",
+    "system.filesystem", "readChunk", [{ name: "file", type: "FileReference" }, { name: "offset", type: "Number" }, { name: "length", type: "Number" }], { name: "chunk", type: "FileChunk" }, ["files.user.read"]),
+  apiNode("system.filesystem.write", "Файловая система · начать запись", "System API / Filesystem",
+    "system.filesystem", "beginWrite", [{ name: "path", type: "String" }, { name: "size", type: "Number" }], { name: "file", type: "FileWriteHandle" }, ["files.user.write"]),
+  apiNode("system.filesystem.write-chunk", "Файловая система · записать блок", "System API / Filesystem",
+    "system.filesystem", "writeChunk", [{ name: "file", type: "FileWriteHandle" }, { name: "offset", type: "Number" }, { name: "data", type: "Bytes" }], { name: "written", type: "WriteChunkResult" }, ["files.user.write"]),
+  apiNode("system.filesystem.commit", "Файловая система · зафиксировать запись", "System API / Filesystem",
+    "system.filesystem", "commitWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "committed", type: "FileWriteResult" }, ["files.user.write"]),
+  apiNode("system.filesystem.abort", "Файловая система · отменить запись", "System API / Filesystem",
+    "system.filesystem", "abortWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "aborted", type: "Boolean" }, ["files.user.write"]),
+  apiNode("system.filesystem.list", "Файловая система · список", "System API / Filesystem",
+    "system.filesystem", "list", [{ name: "path", type: "String" }], { name: "entries", type: "Array<Any>" }, ["files.user.read"]),
+  apiNode("system.filesystem.stat", "Файловая система · сведения", "System API / Filesystem",
+    "system.filesystem", "stat", [{ name: "path", type: "String" }], { name: "metadata", type: "FileStat" }, ["files.user.read"]),
+  apiNode("system.filesystem.remove", "Файловая система · удалить", "System API / Filesystem",
+    "system.filesystem", "unlink", [{ name: "path", type: "String" }], { name: "removed", type: "Boolean" }, ["files.user.write"]),
+  apiNode("system.filesystem.rename", "Файловая система · переименовать", "System API / Filesystem",
+    "system.filesystem", "rename", [{ name: "from", type: "String" }, { name: "to", type: "String" }], { name: "renamed", type: "Boolean" }, ["files.user.write"]),
+  apiNode("system.filesystem.mkdir", "Файловая система · создать каталог", "System API / Filesystem",
+    "system.filesystem", "mkdir", [{ name: "path", type: "String" }], { name: "created", type: "Boolean" }, ["files.user.write"])
 ]);
 
 function cloneRoutes(routes) {
   return new Map(routes);
 }
 
+function includeRouteCompilationErrors(visualPlan, executionPlan) {
+  const routes = { ...(visualPlan?.routes || {}) };
+  for (const [pathId, error] of Object.entries(executionPlan?.routeErrors || {})) {
+    routes[pathId] = Object.freeze({
+      enabled: false,
+      reason: "route_compile_error",
+      error
+    });
+  }
+  return Object.freeze({
+    ...visualPlan,
+    routes: Object.freeze(routes)
+  });
+}
+
 function routeKey(pathId, handlerId) {
   return pathId + "::" + handlerId;
+}
+
+function graphHasPath(graph, startId, endId, channel) {
+  if (!startId || !endId) return false;
+  const edges = (graph?.edges || []).filter(edge =>
+    channel === "execution"
+      ? edge?.channel === "execution"
+      : (edge?.channel || "data") !== "execution"
+  );
+  const adjacency = new Map();
+  for (const edge of edges) {
+    if (!adjacency.has(edge.from)) adjacency.set(edge.from, []);
+    adjacency.get(edge.from).push(edge.to);
+  }
+  const pending = [startId];
+  const visited = new Set();
+  while (pending.length) {
+    const current = pending.shift();
+    if (current === endId) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    pending.push(...(adjacency.get(current) || []));
+  }
+  return false;
+}
+
+function assertRouterRouteExecutable(routePlan, pathId) {
+  const graph = routePlan?.graph;
+  if (!graph || !graph.sourceNodeId || !graph.outputNodeId ||
+      !graphHasPath(graph, graph.sourceNodeId, graph.outputNodeId, "data") ||
+      !graphHasPath(graph, graph.sourceNodeId, graph.outputNodeId, "execution")) {
+    throw new KernelError("ENOTCONN", "Applied Router path has no connected Data/ExecutionSignal route: " + pathId);
+  }
+}
+
+function requiredPathScope(pathId) {
+  return pathId === "audio.out.speaker" ? { path: pathId } : {};
 }
 
 export class KernelRouter {
   #kernel;
   #services;
   #visualGraphPlan = compileVisualGraph(graphSchema, 0);
+  #executionGraphPlan = compileVisualRouterExecutionGraph(graphSchema, { generation: 0, knownRoutes: [...PATHS.keys()] });
   #visualGraphGeneration = 0;
   #current = {
     generation: 1,
     routes: new Map(),
     inFlight: 0,
-    visualGraphPlan: compileVisualGraph(graphSchema, 0)
+    visualGraphPlan: compileVisualGraph(graphSchema, 0),
+    executionGraphPlan: compileVisualRouterExecutionGraph(graphSchema, { generation: 0, knownRoutes: [...PATHS.keys()] })
   };
   #retired = new Set();
   #stagedGraphs = new Map();
   #drops = 0;
   #nextHandler = 1;
   #graphHandlers = new Map();
+  #toolboxNodes = new Map();
   #graphEngine;
   #rtosRuntime = null;
   #rtosOwnerSession = null;
   #rtosLastFailure = null;
+  #visualGraphListeners = new Set();
 
   constructor(kernel, systemServices) {
     this.#kernel = kernel;
     this.#services = systemServices;
+    for (const item of BUILTIN_API_NODES) this.#toolboxNodes.set(item.id, item);
+    this.#current.routes.set("system.filesystem", Object.freeze({
+      id: "kernel-filesystem-provider",
+      appId: "kernel",
+      uid: "system",
+      pathId: "system.filesystem",
+      role: "mutator",
+      handler: createKernelFilesystemRouterHandler(new UserFilesystemApi(kernel)),
+      stateless: true
+    }));
     this.#graphHandlers.set("system.identity", Object.freeze({
       id: "system.identity",
       appId: "kernel",
@@ -129,8 +270,7 @@ export class KernelRouter {
         get: (...args) => kernel.readGraphObject(...args),
         set: (...args) => kernel.writeGraphObject(...args)
       },
-      resolveHandler: (session, handlerId) => this.#resolveGraphHandler(session, handlerId),
-      kernelDispatch: (session, requests, context) => this.#dispatchKernelRequests(session, requests, context)
+      resolveHandler: (session, handlerId) => this.#resolveGraphHandler(session, handlerId)
     });
   }
 
@@ -190,16 +330,20 @@ export class KernelRouter {
     signal = null
   } = {}) {
     if (!this.#rtosRuntime || !this.#rtosOwnerSession) throw new KernelError("ENOSYS", "Router RTOS runtime is not attached");
-    if (!PATHS.has(pathId)) throw new KernelError("ENOENT", "Unknown Router path");
+    const path = PATHS.get(pathId);
+    if (!path) throw new KernelError("ENOENT", "Unknown Router path");
     const requiredScope = capabilityScope ||
       (pathId === "audio.out.speaker" ? { path: pathId } : {});
-    if (!this.#kernel.hasGrant(session, pathId, requiredScope)) {
+    if (!path.delegatedAuthorization && !this.#kernel.hasGrant(session, pathId, requiredScope)) {
       await this.#services.auditDenied(session, "router.rtos.dispatch", pathId, "capability_missing");
       throw new KernelError("EACCES", "Router path capability is not granted");
     }
     await this.#rtosRuntime.startPath(this.#rtosOwnerSession,
       this.#rtosDescriptor(pathId, generation));
-    return this.#rtosRuntime.dispatch(session, pathId, payload, { signal });
+    return this.#rtosRuntime.dispatch(session, pathId, payload, {
+      signal,
+      timeoutMs: path.callTimeoutMs
+    });
   }
 
   stopRtosPath(session, pathId) {
@@ -248,9 +392,35 @@ export class KernelRouter {
       [...this.#retired].find(graph => graph.generation === generation) || null;
   }
 
+  subscribeVisualGraph(listener) {
+    if (typeof listener !== "function") throw new TypeError("VisualGraph listener must be a function");
+    this.#visualGraphListeners.add(listener);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.#visualGraphListeners.delete(listener);
+    };
+  }
+
+  #notifyVisualGraph(event) {
+    for (const listener of [...this.#visualGraphListeners]) {
+      try { listener(Object.freeze({ ...event })); }
+      catch (error) { console.error("VisualGraph subscriber failed", error); }
+    }
+  }
+
   // List registered builtin paths and their line/map contracts.
   list() {
     return [...PATHS.values()].map(path => ({ ...path }));
+  }
+
+  #processAccounting(session) {
+    return {
+      begin: () => this.#services.processWorkBegin?.(session) ?? null,
+      finish: ticket => this.#services.processWorkFinish?.(session, ticket),
+      fail: error => this.#services.processRecordFault?.(session, error)
+    };
   }
 
   // Attach one line mutator after a capability grant.
@@ -364,7 +534,9 @@ export class KernelRouter {
   }
 
   // Pin one graph generation across request middleware, kernel transport and response middleware.
-  async processPipeline(session, pathId, payload, transport, { origin, method, generation = null, signal = null } = {}) {
+  async processPipeline(session, pathId, payload, transport, {
+    origin, method, generation = null, signal = null, runMiddleware = true
+  } = {}) {
     const throwIfAborted = () => {
       if (!signal?.aborted) return;
       const reason = signal.reason instanceof Error ? signal.reason : new Error("Router pipeline was cancelled");
@@ -386,9 +558,11 @@ export class KernelRouter {
     if (pathId === "network.egress" && !graph.visualGraphPlan?.network?.enabled) {
       throw new KernelError("ENOTCONN", "Network path is disconnected in the active VisualGraph");
     }
-    const records = [...graph.routes.values()]
-      .filter(record => record.pathId === pathId)
-      .sort((a, b) => a.order - b.order);
+    const records = runMiddleware
+      ? [...graph.routes.values()]
+          .filter(record => record.pathId === pathId)
+          .sort((a, b) => a.order - b.order)
+      : [];
     graph.inFlight += 1;
     try {
       let request = payload;
@@ -448,7 +622,10 @@ export class KernelRouter {
     if (!current.stateless || nextHandler?.stateless !== true || typeof nextHandler.process !== "function") {
       throw new KernelError("EINVAL", "Both handlers must declare stateless=true");
     }
-    if (!this.#kernel.hasGrant(session, pathId)) throw new KernelError("EACCES", "Path capability revoked");
+    if (!this.#kernel.hasGrant(session, pathId, requiredPathScope(pathId))) {
+      await this.#services.auditDenied(session, "router.replace", pathId, "capability_missing_or_scope_mismatch");
+      throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
+    }
     const routes = cloneRoutes(this.#current.routes);
     routes.set(pathId, Object.freeze({
       id: "handler-" + this.#nextHandler++,
@@ -473,7 +650,10 @@ export class KernelRouter {
     if (!current.stateless || nextHandler?.stateless !== true || current.role !== nextHandler.role) {
       throw new KernelError("EINVAL", "Map branch replacement requires same role and stateless handlers");
     }
-    if (!this.#kernel.hasGrant(session, pathId)) throw new KernelError("EACCES", "Path capability revoked");
+    if (!this.#kernel.hasGrant(session, pathId, requiredPathScope(pathId))) {
+      await this.#services.auditDenied(session, "router.replace-map", pathId, "capability_missing_or_scope_mismatch");
+      throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
+    }
     const nextId = nextHandler.id || handlerId;
     if (!/^[a-z0-9][a-z0-9._-]{1,63}$/i.test(nextId)) throw new KernelError("EINVAL", "Invalid replacement handler id");
     const nextKey = routeKey(pathId, nextId);
@@ -507,21 +687,31 @@ export class KernelRouter {
     return { generation: this.#current.generation, detached: true };
   }
 
-  async #preparePublish(routes, visualGraphPlan = this.#current.visualGraphPlan) {
+  async #preparePublish(
+    routes,
+    visualGraphPlan = this.#current.visualGraphPlan,
+    executionGraphPlan = this.#current.executionGraphPlan,
+    { isolateWorkerFailures = false } = {}
+  ) {
     const previous = this.#current;
     const candidate = {
       generation: previous.generation + 1,
       routes,
       inFlight: 0,
-      visualGraphPlan
+      visualGraphPlan,
+      executionGraphPlan
     };
     this.#stagedGraphs.set(candidate.generation, candidate);
 
     let workerTransaction = null;
     try {
       if (this.#rtosRuntime) {
-        const activePaths = [...new Set([...candidate.routes.values()].map(item => item.pathId))];
-        workerTransaction = await this.#rtosRuntime.prepareGeneration(candidate.generation, { activePaths });
+        const activePaths = [...new Set([...candidate.routes.values()].map(item => item.pathId))]
+          .filter(pathId => PATHS.has(pathId));
+        workerTransaction = await this.#rtosRuntime.prepareGeneration(candidate.generation, {
+          activePaths,
+          isolateFailures: isolateWorkerFailures
+        });
       }
     } catch (error) {
       this.#rtosLastFailure = [{
@@ -539,12 +729,18 @@ export class KernelRouter {
       commit: () => {
         if (settled) throw new KernelError("EALREADY", "Router publication transaction is already settled");
         // Worker transaction validates every staged Worker before changing any active route.
-        workerTransaction?.commit();
+        const workerCommit = workerTransaction?.commit();
         this.#current = candidate;
         this.#stagedGraphs.delete(candidate.generation);
         if (previous.inFlight > 0) this.#retired.add(previous);
         else this.#cleanupGraph(previous);
-        this.#rtosLastFailure = null;
+        this.#rtosLastFailure = workerCommit?.failed?.length
+          ? workerCommit.failed.map(item => ({
+              routePath: item.routePath,
+              code: item.error?.code || "EIO",
+              message: String(item.error?.message || item.error).slice(0, 1000)
+            }))
+          : null;
         settled = true;
         return Object.freeze({
           previousGeneration: previous.generation,
@@ -580,18 +776,39 @@ export class KernelRouter {
   }
 
   // Process one typed line frame against the graph generation pinned at admission.
-  async process(session, pathId, frame, { generation = null, fromRtos = false } = {}) {
+  async process(session, pathId, frame, {
+    generation = null,
+    fromRtos = false,
+    fromGraph = false
+  } = {}) {
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown route path");
-    if (!this.#kernel.hasGrant(session, pathId, pathId === "audio.out.speaker" ? { path: pathId } : {})) {
+    if (!path.delegatedAuthorization &&
+        !this.#kernel.hasGrant(session, pathId, pathId === "audio.out.speaker" ? { path: pathId } : {})) {
       await this.#services.auditDenied(session, "router.process", pathId, "capability_missing");
       throw new KernelError("EACCES", "Route capability is not granted");
     }
     const graph = generation === null ? this.#current : this.#graphForGeneration(generation);
     if (!graph) throw new KernelError("ESTALE", "Router graph generation is no longer available");
     const routeState = graph.visualGraphPlan?.routes?.[pathId];
-    if (routeState && !routeState.enabled && pathId !== "ui.design") {
-      throw new KernelError("ENOTCONN", "Route is disconnected in the applied VisualGraph");
+    if (routeState && !routeState.enabled) {
+      const error = new KernelError("ENOTCONN",
+        "Route is disconnected in the applied VisualGraph: " + pathId);
+      if (fromRtos) {
+        this.#rtosRuntime?.abortPath(this.#rtosOwnerSession, pathId, error);
+        throw error;
+      }
+      if (!fromGraph && this.#rtosRuntime) {
+        try {
+          return await this.dispatchRtosPath(session, pathId, frame, {
+            generation: graph.generation
+          });
+        } catch (failure) {
+          if (pathId === "ui.design" && failure?.code === "ENOTCONN") return null;
+          throw failure;
+        }
+      }
+      throw error;
     }
     const record = graph.routes.get(pathId);
     if (!record) throw new KernelError("ENOTCONN", "No handler attached");
@@ -603,22 +820,69 @@ export class KernelRouter {
         (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096)) {
       throw new KernelError("EINVAL", "Audio frame must be a bounded Float32Array");
     }
-    if (!fromRtos && this.#rtosRuntime) {
+    // Browser File/Blob package bodies stay in the trusted Kernel supervisor.
+    // They can be arbitrarily larger than the bounded 32 KiB RTOS envelope and
+    // must not be copied through Worker/WASM IPC. This narrow exception is only
+    // for the immutable base-image Installer calling its own App Manager provider;
+    // the request still traverses the compiled Router ExecutionGraph and all
+    // normal session/capability/provider checks above.
+    const packageFile = frame?.file;
+    const nativePackageBlob = typeof Blob === "function" &&
+      (Object.prototype.toString.call(packageFile) === "[object File]" ||
+       Object.prototype.toString.call(packageFile) === "[object Blob]") &&
+      typeof packageFile.arrayBuffer === "function" &&
+      Number.isSafeInteger(packageFile.size) &&
+      typeof packageFile.name === "string" &&
+      packageFile.name.toLowerCase().endsWith(".bap");
+    const trustedLocalPackageTransfer = pathId === "system.app-manager" &&
+      providerCall && record.appId === "com.system.app-manager" &&
+      record.uid === "system" && session?.appId === "com.system.installer" &&
+      session?.uid === "system" && nativePackageBlob &&
+      ["preview", "install", "update"].includes(frame?.action);
+
+    if (!fromRtos && this.#rtosRuntime && !trustedLocalPackageTransfer) {
       return this.dispatchRtosPath(session, pathId, frame, { generation: graph.generation });
+    }
+    if (!fromGraph) {
+      const routePlan = graph.executionGraphPlan?.routerRoutes?.[pathId];
+      if (routePlan) {
+        try {
+          return await this.#executeRouterRoute(graph, session, pathId, frame, routePlan, {
+            preserveNativeBlobs: trustedLocalPackageTransfer
+          });
+        } catch (error) {
+          if (fromRtos && error?.code === "ENOTCONN") {
+            this.#rtosRuntime?.abortPath(this.#rtosOwnerSession, pathId, error);
+          }
+          throw error;
+        }
+      }
+      if (path.kind !== "pipeline" && pathId !== "ui.design") {
+        throw new KernelError("ENOTCONN", "Applied ExecutionGraph has no executable Router path: " + pathId);
+      }
     }
     graph.inFlight += 1;
     try {
-      const result = await record.handler.process(frame, {
-        generation: graph.generation,
-        handlerId: record.id,
-        session,
-        visualGraphGeneration: graph.visualGraphPlan?.generation ?? 0,
-        visualGraphPlan: graph.visualGraphPlan
-      });
+      let result;
+      try {
+        result = await record.handler.process(frame, {
+          generation: graph.generation,
+          handlerId: record.id,
+          session,
+          visualGraphGeneration: graph.visualGraphPlan?.generation ?? 0,
+          visualGraphPlan: graph.visualGraphPlan
+        });
+      } catch (error) {
+        if (fromRtos && error?.code === "ENOTCONN") {
+          this.#rtosRuntime?.abortPath(this.#rtosOwnerSession, pathId, error);
+        }
+        throw error;
+      }
       // Permission prompt queue reads are background polling, not a permission
       // use or a security state change. Request/grant/deny events are audited by
       // Kernel itself; journaling every poll would flood IndexedDB and delay decisions.
-      if (!(pathId === "system.permissions" && frame?.action === "pending")) {
+      if (!((pathId === "system.permissions" && frame?.action === "pending") ||
+            (pathId === "system.processes" && frame?.action === "snapshot"))) {
         await this.#services.auditPermissionUse?.(session, pathId, "router.process");
       }
       return result;
@@ -631,8 +895,65 @@ export class KernelRouter {
     }
   }
 
+  async #executeRouterRoute(graph, session, pathId, frame, routePlan, {
+    routeAction = null,
+    preserveNativeBlobs = false
+  } = {}) {
+    // Compilation is unconditional; route topology is consulted only when this
+    // particular API is invoked, so broken paths do not block Apply or siblings.
+    assertRouterRouteExecutable(routePlan, pathId);
+    // Router ExecutionGraph is an asynchronous supervisor orchestration path.
+    // Its wall-clock duration includes IndexedDB, package I/O, crypto and other
+    // awaited services; charging that entire interval as process CPU causes
+    // ordinary UI/installer activity to exhaust the 150 ms/s cooperative budget.
+    // CPU-bound application work must use the explicit process work API around
+    // synchronous/cooperative compute sections, not around this whole async call.
+    graph.inFlight += 1;
+    try {
+      const result = await this.#graphEngine.execute(routePlan, {
+        [routePlan.graph.sourceNodeId]: { routePath: pathId, frame }
+      }, {
+        session,
+        scopeId: session?.sessionId || "router",
+        generation: routePlan.generation,
+        routerGeneration: graph.generation,
+        routePath: pathId,
+        routeAction,
+        preserveNativeBlobs,
+        processAccounting: this.#processAccounting(session),
+        routerDispatch: async (endpointPath, endpointFrame) => {
+          if (endpointPath !== pathId) {
+            throw new KernelError("EACCES", "Router endpoint attempted to dispatch a different route");
+          }
+          const dispatched = await this.#dispatchKernelRequests(session, {
+            routerRequests: [{ routePath: pathId, frame: endpointFrame }]
+          }, {
+            routerGeneration: graph.generation,
+            routeAction,
+            preserveNativeBlobs
+          });
+          return dispatched.routerResponses;
+        }
+      });
+      if (!Array.isArray(result.value) || result.value.length !== 1) {
+        throw new KernelError("EPROTO", "Router ExecutionGraph must return exactly one service response");
+      }
+      return result.value[0];
+    } finally {
+      graph.inFlight -= 1;
+      if (graph.inFlight === 0) {
+        this.#retired.delete(graph);
+        this.#cleanupGraph(graph);
+      }
+    }
+  }
+
   // Split a map input and run its mutator branches concurrently; observers receive immutable copies.
-  async processMap(session, pathId, frame, { generation = null, fromRtos = false } = {}) {
+  async processMap(session, pathId, frame, {
+    generation = null,
+    fromRtos = false,
+    fromGraph = false
+  } = {}) {
     if (!this.#kernel.hasGrant(session, pathId)) {
       await this.#services.auditDenied(session, "router.processMap", pathId, "capability_missing");
       throw new KernelError("EACCES", "Map path capability is not granted");
@@ -650,6 +971,11 @@ export class KernelRouter {
     );
     if (!fromRtos && this.#rtosRuntime) {
       return this.dispatchRtosPath(session, pathId, frame, { generation: graph.generation });
+    }
+    if (!fromGraph) {
+      const routePlan = graph.executionGraphPlan?.routerRoutes?.[pathId];
+      if (routePlan) return this.#executeRouterRoute(graph, session, pathId, frame, routePlan);
+      throw new KernelError("ENOTCONN", "Applied ExecutionGraph has no executable map Router path: " + pathId);
     }
     const splitters = handlers.filter(item => item.role === "splitter");
     if (splitters.length !== 1) throw new KernelError("EINVAL", "Map graph requires exactly one explicit splitter");
@@ -683,12 +1009,7 @@ export class KernelRouter {
     }
   }
 
-  // Run a capability-protected transform using a Kernel-issued one-shot request token.
-  async transform(session, handler, payload) {
-    const activeTransformRoute = this.#current.visualGraphPlan?.routes?.["fs.io.transform"];
-    if (activeTransformRoute && !activeTransformRoute.enabled) {
-      throw new KernelError("ENOTCONN", "fs.io.transform is disconnected in the applied VisualGraph");
-    }
+  async #runTransformHandler(session, handler, payload) {
     if (!this.#kernel.hasGrant(session, "fs.io.transform")) {
       await this.#services.auditDenied(session, "router.transform", "fs.io.transform", "capability_missing");
       throw new KernelError("EACCES", "Path capability is not granted");
@@ -716,26 +1037,193 @@ export class KernelRouter {
     return response.payload;
   }
 
+  // Filesystem transforms enter the same compiled Router graph as all other
+  // service requests. The trusted Kernel supervisor performs token creation and commit checks.
+  async transform(session, handler, payload) {
+    const graph = this.#current;
+    const activeTransformRoute = graph.visualGraphPlan?.routes?.["fs.io.transform"];
+    const routePlan = graph.executionGraphPlan?.routerRoutes?.["fs.io.transform"];
+    if (!activeTransformRoute?.enabled || !routePlan) {
+      throw new KernelError("ENOTCONN", "fs.io.transform has no active compiled ExecutionGraph");
+    }
+    if (!this.#kernel.hasGrant(session, "fs.io.transform")) {
+      await this.#services.auditDenied(session, "router.transform", "fs.io.transform", "capability_missing");
+      throw new KernelError("EACCES", "Path capability is not granted");
+    }
+    return this.#executeRouterRoute(
+      graph,
+      session,
+      "fs.io.transform",
+      { operation: "transform" },
+      routePlan,
+      { routeAction: { kind: "filesystem-transform", routePath: "fs.io.transform", handler, payload } }
+    );
+  }
+
+  // Read the app-contributed Toolbox catalog. Reading is separate from editing
+  // the applied system graph and can therefore be granted by the safe install profile.
+  toolboxNodes(session) {
+    if (!this.#kernel.hasGrant(session, "system-api.dynarouter.read")) {
+      throw new KernelError("EACCES", "Router read capability is not granted");
+    }
+    const levels = {
+      quarantine: ["quarantine", "isolation"],
+      isolation: ["quarantine", "isolation"],
+      elevated: ["quarantine", "isolation", "elevated"],
+      root: ["quarantine", "isolation", "elevated", "root"],
+      system: ["quarantine", "isolation", "elevated", "root", "system"]
+    };
+    const visible = new Set(levels[session.schemaLevel || "isolation"] || levels.isolation);
+    return [...this.#toolboxNodes.values()]
+      .filter(item => visible.has(item.schemaLevel || "isolation"))
+      .map(item => structuredClone(item))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  // Publish declarative Toolbox node templates owned by the calling application.
+  // A batch over ten nodes requires a second, explicit dangerous capability.
+  async registerToolboxNodes(session, definitions) {
+    const knownKinds = new Set([
+      "multi-execution", "set-container", "array-input", "global-variable",
+      "local-variable", "constant", "handler", "value-output", "object-output", "array-output", "registered"
+    ]);
+    if (!Array.isArray(definitions) || definitions.length < 1 || definitions.length > 128) {
+      throw new KernelError("EINVAL", "Toolbox registration expects 1..128 node definitions");
+    }
+    if (!this.#kernel.hasGrant(session, "system-api.dynarouter.node.register")) {
+      const request = this.#kernel.requestGrant(session, "system-api.dynarouter.node.register");
+      return { ...request, requiredCapability: "system-api.dynarouter.node.register" };
+    }
+    const prepared = definitions.map((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item) ||
+          typeof item.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/.test(item.id) ||
+          typeof item.label !== "string" || !item.label.trim() || item.label.length > 96 ||
+          !knownKinds.has(item.kind) ||
+          (item.schemaLevel !== undefined && !["quarantine", "isolation", "elevated", "root", "system"].includes(item.schemaLevel)) ||
+          (item.toolboxCategory !== undefined && ![
+            "flow", "data", "containers", "network", "devices", "storage", "interface", "custom"
+          ].includes(item.toolboxCategory))) {
+        throw new KernelError("EINVAL", "Invalid Toolbox node descriptor at index " + index);
+      }
+      if (item.description !== undefined &&
+          (typeof item.description !== "string" || item.description.length > 512)) {
+        throw new KernelError("EINVAL", "Toolbox node description is invalid");
+      }
+      return Object.freeze({
+        id: session.appId + "::" + item.id,
+        localId: item.id,
+        owner: session.appId,
+        label: item.label.trim(),
+        description: item.description || "",
+        kind: item.kind,
+        inputs: Array.isArray(item.inputs) ? structuredClone(item.inputs) : [],
+        outputs: Array.isArray(item.outputs) ? structuredClone(item.outputs) : [],
+        category: typeof item.category === "string" ? item.category : "Application",
+        toolboxCategory: item.toolboxCategory || null,
+        schemaLevel: item.schemaLevel || "isolation",
+        hasInnerCanvas: item.hasInnerCanvas === true,
+        dynamicPorts: structuredClone(item.dynamicPorts || { enabled: false }),
+        systemApi: item.systemApi ? structuredClone(item.systemApi) : null,
+        requiresCapabilities: structuredClone(item.requiresCapabilities || []),
+        capabilityCheck: item.capabilityCheck ? structuredClone(item.capabilityCheck) : null
+      });
+    });
+    if (new Set(prepared.map(item => item.id)).size !== prepared.length) {
+      throw new KernelError("EEXIST", "A Toolbox node ID is duplicated in this batch");
+    }
+    const collisions = prepared.filter(item => {
+      const old = this.#toolboxNodes.get(item.id);
+      return old && old.owner !== session.appId;
+    });
+    if (collisions.length) throw new KernelError("EEXIST", "A Toolbox node ID belongs to another application");
+
+    const ownedBeforeCommit = [...this.#toolboxNodes.values()]
+      .filter(item => item.owner === session.appId).length;
+    const newBeforeCommit = prepared.filter(item => !this.#toolboxNodes.has(item.id)).length;
+    if (ownedBeforeCommit + newBeforeCommit > 10 &&
+        !this.#kernel.hasGrant(session, "system-api.dynarouter.nodes.bulk-register")) {
+      const request = this.#kernel.requestGrant(session, "system-api.dynarouter.nodes.bulk-register");
+      return {
+        ...request,
+        requiredCapability: "system-api.dynarouter.nodes.bulk-register",
+        requestedCount: ownedBeforeCommit + newBeforeCommit
+      };
+    }
+
+    return this.#kernel.commitWithCapability(session, "system-api.dynarouter.node.register", async () => {
+      const ownedNow = [...this.#toolboxNodes.values()]
+        .filter(item => item.owner === session.appId).length;
+      const bulkRequired = ownedNow + prepared.filter(item => !this.#toolboxNodes.has(item.id)).length > 10;
+      if (ownedNow + prepared.filter(item => !this.#toolboxNodes.has(item.id)).length > 128) {
+        throw new KernelError("EFBIG", "An application may register at most 128 Toolbox nodes");
+      }
+      if (bulkRequired && !this.#kernel.hasGrant(session, "system-api.dynarouter.nodes.bulk-register")) {
+        throw new KernelError("EACCES", "Bulk Toolbox registration permission was revoked before commit");
+      }
+      for (const item of prepared) this.#toolboxNodes.set(item.id, item);
+      return {
+        status: "registered",
+        count: prepared.length,
+        nodes: prepared.map(item => ({ ...item }))
+      };
+    });
+  }
+
+  async unregisterToolboxNode(session, nodeId) {
+    if (!this.#kernel.hasGrant(session, "system-api.dynarouter.node.register")) {
+      throw new KernelError("EACCES", "Toolbox registration capability is not granted");
+    }
+    if (typeof nodeId !== "string" || !nodeId.trim()) {
+      throw new KernelError("EINVAL", "Toolbox node ID is required");
+    }
+    const key = session.appId + "::" + nodeId;
+    const existing = this.#toolboxNodes.get(key);
+    if (!existing) return { status: "not-found" };
+    if (existing.owner !== session.appId) {
+      throw new KernelError("EACCES", "Application cannot unregister another publisher's node");
+    }
+    return this.#kernel.commitWithCapability(session, "system-api.dynarouter.node.register", async () => {
+      this.#toolboxNodes.delete(key);
+      return { status: "unregistered", id: nodeId };
+    });
+  }
+
   // Read the single source VisualGraph through the trusted system capability.
   async visualGraphRead(session) {
     if (!this.#kernel.hasGrant(session, "system-api.dynarouter.read")) {
       await this.#services.auditDenied(session, "router.visualGraph.read", "visual", "capability_missing");
       throw new KernelError("EACCES", "VisualGraph read capability is not granted");
     }
-    const stored = await this.#services.visualGraphRead();
+    let stored = await this.#services.visualGraphRead();
+    if (stored.graph && (stored.graph.schemaVersion || 0) < graphSchema.schemaVersion) {
+      const migration = mergeMissingRoutes(stored.graph, graphSchema);
+      if (migration.migrated) {
+        stored = await this.#services.visualGraphCommit(migration.graph, stored.generation);
+      }
+    }
     if (stored.graph && stored.generation >= this.#visualGraphGeneration) {
-      const plan = compileVisualGraph(stored.graph, stored.generation);
+      const { visualPlan, executionPlan } = await compileVisualGraphBundle(
+        stored.graph, stored.generation, [...PATHS.keys()]
+      );
+      const plan = includeRouteCompilationErrors(visualPlan, executionPlan);
       if (stored.generation !== this.#visualGraphGeneration ||
-          plan.nodeCount !== this.#visualGraphPlan.nodeCount ||
-          plan.edgeCount !== this.#visualGraphPlan.edgeCount) {
+          executionPlan.fingerprint !== this.#executionGraphPlan.fingerprint) {
         const previousPlan = this.#visualGraphPlan;
+        const previousExecutionPlan = this.#executionGraphPlan;
         const previousGeneration = this.#visualGraphGeneration;
         try {
-          await this.#publish(cloneRoutes(this.#current.routes), plan);
+          const prepared = await this.#preparePublish(
+            cloneRoutes(this.#current.routes), plan, executionPlan,
+            { isolateWorkerFailures: true }
+          );
+          prepared.commit();
           this.#visualGraphPlan = plan;
+          this.#executionGraphPlan = executionPlan;
           this.#visualGraphGeneration = stored.generation;
+          this.#notifyVisualGraph({ generation: stored.generation, routerGeneration: this.#current.generation, source: "restore" });
         } catch (error) {
           this.#visualGraphPlan = previousPlan;
+          this.#executionGraphPlan = previousExecutionPlan;
           this.#visualGraphGeneration = previousGeneration;
           throw error;
         }
@@ -755,9 +1243,19 @@ export class KernelRouter {
 
     const nextGraph = structuredClone(graph);
     const nextVisualGeneration = expectedGeneration + 1;
-    const nextPlan = compileVisualGraph(nextGraph, nextVisualGeneration);
-    const prepared = await this.#preparePublish(cloneRoutes(this.#current.routes), nextPlan);
+    // VisualGraph is an editable source artifact: persist it even when a route
+    // is broken. Runtime health and ExecutionGraph compilation are isolated per
+    // route, so one malformed path cannot reject the graph or poison siblings.
+    const { visualPlan, executionPlan: nextExecutionPlan } = await compileVisualGraphBundle(
+      nextGraph, nextVisualGeneration, [...PATHS.keys()]
+    );
+    const nextPlan = includeRouteCompilationErrors(visualPlan, nextExecutionPlan);
+    const prepared = await this.#preparePublish(
+      cloneRoutes(this.#current.routes), nextPlan, nextExecutionPlan,
+      { isolateWorkerFailures: true }
+    );
     const previousPlan = this.#visualGraphPlan;
+    const previousExecutionPlan = this.#executionGraphPlan;
     const previousVisualGeneration = this.#visualGraphGeneration;
 
     try {
@@ -773,16 +1271,20 @@ export class KernelRouter {
         }
       );
       this.#visualGraphPlan = nextPlan;
+      this.#executionGraphPlan = nextExecutionPlan;
       this.#visualGraphGeneration = committed.generation;
+      this.#notifyVisualGraph({ generation: committed.generation, routerGeneration: this.#current.generation, source: "apply" });
       return {
         ...committed,
         routerGeneration: this.#current.generation,
         executionGraphGeneration: this.#visualGraphGeneration,
-        executionGraph: this.#visualGraphPlan
+        executionGraph: this.#executionGraphPlan,
+        visualGraphPlan: this.#visualGraphPlan
       };
     } catch (error) {
       prepared.rollback();
       this.#visualGraphPlan = previousPlan;
+      this.#executionGraphPlan = previousExecutionPlan;
       this.#visualGraphGeneration = previousVisualGeneration;
       throw error;
     }
@@ -804,11 +1306,29 @@ export class KernelRouter {
       const results = [];
       for (const message of Array.isArray(routerMessages) ? routerMessages : [routerMessages]) {
         if (!message || typeof message.routePath !== "string") {
-          throw new KernelError("EINVAL", "Kernel Router node expects { routePath, frame } messages");
+          throw new KernelError("EINVAL", "Router endpoint expects { routePath, frame } messages");
         }
-        results.push(await this.process(session, message.routePath, message.frame, {
-          graphGeneration: context.generation
-        }));
+        const path = PATHS.get(message.routePath);
+        if (!path) throw new KernelError("ENOENT", "Router endpoint references an unknown route");
+        const dispatchOptions = {
+          generation: Number.isSafeInteger(context.routerGeneration)
+            ? context.routerGeneration : null,
+          fromRtos: true,
+          fromGraph: true
+        };
+        const action = context.routeAction;
+        if (action) {
+          if (action.kind !== "filesystem-transform" ||
+              action.routePath !== message.routePath ||
+              message.routePath !== "fs.io.transform") {
+            throw new KernelError("EACCES", "Invalid internal Kernel route action");
+          }
+          results.push(await this.#runTransformHandler(session, action.handler, action.payload));
+          continue;
+        }
+        results.push(path.kind === "map"
+          ? await this.processMap(session, message.routePath, message.frame, dispatchOptions)
+          : await this.process(session, message.routePath, message.frame, dispatchOptions));
       }
       const checks = requests.capabilityChecks || [];
       const capabilityResults = (Array.isArray(checks) ? checks : [checks]).map(check =>
@@ -885,10 +1405,25 @@ export class KernelRouter {
       sourceGraph = stored.graph;
       generation = stored.generation;
     }
-    const result = await this.#graphEngine.execute(sourceGraph, inputs, {
+    const executionPlan = sourceGraph === this.#executionGraphPlan?.graph
+      ? this.#executionGraphPlan
+      : compileExecutionGraphUnchecked(sourceGraph, { generation });
+    const result = await this.#graphEngine.execute(executionPlan, inputs, {
       session,
       scopeId,
-      generation
+      generation,
+      executionPlan,
+      processAccounting: this.#processAccounting(session),
+      apiDispatch: async (api, input) => {
+        if (!api || api.service !== "kernel.router" || api.method !== "process" ||
+            typeof api.path !== "string" || !PATHS.has(api.path)) {
+          throw new KernelError("EACCES", "Graph node requested an unregistered Kernel API");
+        }
+        if (api.action !== undefined && typeof api.action !== "string") {
+          throw new KernelError("EINVAL", "Kernel API action is malformed");
+        }
+        return this.process(session, api.path, { ...(input || {}), action: api.action });
+      }
     });
     await this.#services.graphHandlerAudit?.(session, "execute", {
       graphId: sourceGraph.id || "anonymous",
@@ -918,7 +1453,8 @@ export class KernelRouter {
     return {
       generation: this.#current.generation,
       visualGraphGeneration: this.#current.visualGraphPlan?.generation ?? 0,
-      executionGraph: this.#current.visualGraphPlan,
+      executionGraph: this.#current.executionGraphPlan,
+      executionGraphMetrics: this.#current.executionGraphPlan?.metrics || null,
       graphHandlers: [...this.#graphHandlers.values()].map(({ id, appId, inputType, outputType, stateless }) => ({
         id, appId, inputType, outputType, stateless
       })),

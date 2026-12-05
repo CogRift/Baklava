@@ -1,4 +1,478 @@
+## Unreleased — Baklava Files system Design integration and boot operation console
+
+### Added
+- Published Baklava Files 1.0.2 as a normal user BAP with Kernel `core.fs` operations and explicit home/target-app permissions.
+- Added a manifest-gated sandbox `core.design` bridge for popup/dialog rendering, nested same-session portals, action/change/dismiss delivery and owner-session cleanup. Only bounded scalar interaction details cross the MessagePort.
+- Migrated Files name/confirm/replace/delete dialogs from native `<dialog>` to system Design semantic Dialog/TextField/Button components.
+- Added a live boot operation console beside the first-boot progress card. It mirrors phase/package actions and boot warnings/errors, bounds retained output to 240 text-only lines, and adapts to narrow displays/reduced motion.
+
+### Verification
+- Added regressions for Design API capability exposure, session binding, nested popup lifecycle, RPC schema coverage, Files manifest/permissions/system dialog integration, and boot console safety/layout.
+- Focused application/bridge/boot tests: 27/27 pass. Full verification: 526/528 pass; the two unrelated existing failures and the real Chromium installation/dialog/VFS smoke are recorded in SPEC-COMPLIANCE.md.
+
+## Unreleased — Local HTTPS development server reliability
+
+### Fixed
+- Defer TLS handshakes to per-connection handler threads and apply an 8-second handshake timeout. A client that opens TCP without completing TLS can no longer block the HTTPS listener's shared accept loop.
+
+### Verification
+- Runtime smoke opened an idle TCP connection without a TLS ClientHello, then successfully fetched HTTP 200 over HTTPS through loopback and both LAN interface addresses.
+- A fresh headless Chrome instance loaded the HTTPS page without certificate errors using the existing user-trusted Baklava local CA.
+
+## Unreleased — Offline system package boot
+
+- Normal boots now use the committed signed BAP base image and make zero repository/archive requests.
+- System package upgrades are explicit Installer actions; only first bootstrap or recovery from missing durable state can provision packages from the server.
+- Added regression coverage for zero network requests on completed images.
+
+## Unreleased — Design N-switch, popup/dialog API and app security profiles
+
+### Added
+- Added the System Design `NSwitch` semantic control (2–12 values), including an animated shared indicator, accessible radio semantics and pointer/keyboard navigation.
+- Added the system-owned `core.design.openPopup/openDialog/updatePopup/closePopup` API. Popups support portal rendering, nested embedding, owner-session validation, Escape/outside policy, focus containment/restoration and recursive teardown.
+- Added a Design semantic event bridge for Buttons, N-switches and fields. It routes actions to the owning application even when the controls are rendered in a popup portal and preserves the original browser event for trusted-click checks.
+- Migrated system permission prompts to the same popup API; Permissions Manager confirmation dialogs now use the same bridge, fixing inert popup buttons.
+- Added a five-position security-level selector to Permissions Manager: Quarantine, Isolation, Elevated, Root and System.
+- Added Kernel-backed security profile changes with HMAC-sealed durable package/grant updates, manifest-derived permission recomputation, audit records and stale-session termination. Elevated/Root/System require confirmation; Root/System are restricted to `/priv-app`; immutable system packages cannot be reprofiled.
+- Permissions BAP bumped to 0.2.3; UI Design/Core/Bootstrap cache keys advanced.
+
+### Verification
+- Full `npm run verify`: **512/512 passed**; repository JavaScript syntax check and `git diff --check` passed.
+- Real Chromium smoke: boot completed, signed Permissions BAP 0.2.3 loaded, five options rendered; Root/System disabled in `/apps`; Elevated dialog rendered in a Design-owned portal and accepted a trusted browser click; profile and auto-grants refreshed, popup closed, and no console errors were observed.
+- Restart smoke: user BAP remained installed in `/apps` and reappeared in Permissions Manager after a page reload from the durable Kernel store.
+
+## Unreleased — Graph compiler performance and system Design anchored confirmations
+
+### Fixed
+- Replaced per-edge linear endpoint scans in Router route partitioning with node-to-route membership sets and one-pass edge buckets. Graph route compilation now partitions in O(V + E + R) rather than O(V × E).
+- Added `compileVisualGraphBundle` and a module Dedicated Worker that compiles the VisualGraph snapshot and Router ExecutionGraph off the browser renderer thread. The synchronous path remains deterministic for Node/tests and as a Worker-failure fallback.
+- Added the system `AnchoredDialog` semantic component and `Button.anchorId` to the Design API. The Design renderer now owns anchor positioning, viewport clamping, focus trapping, Escape/outside dismissal and spring-based shared-element morphing in both directions.
+- Preserved scroll offsets for system Design app-content scrollers across semantic VDOM replacement, keeping the confirmation morph attached to the control the user actually clicked.
+- Replaced Installer's free-floating confirmation Dialogs for move, uninstall, repository update and privileged install with anchored Design API confirmations.
+- Bumped the signed Design Service to 0.2.1 and Application Installer to 0.2.5; rebuilt both signed BAPs and repository catalogues.
+- Corrected first-boot progress labels so the phase shows system-package preparation, the caption names the operation group and the detail line names the current package operation.
+
+### Verification
+- 20,000-node / 19,999-edge Router route partition regression, semantic AnchoredDialog API test, Installer and UI pipeline regressions added.
+- Pre-smoke focused compiler, UI pipeline, Installer and unit selection: 39/39 passed; signed update fixture is updated to model 0.2.4 → 0.2.5.
+
+## Unreleased — App Manager interaction, rendering and signed update repair
+
+### Fixed
+- Serialized Installer semantic-tree renders and revision-fenced inventory snapshots. Rapid search/filter updates can no longer publish an older render or stale package page over the latest request.
+- Moved every busy-state operation, including the first render, inside its `try/finally` boundary. Failed Design/Router renders and fetches can no longer leave the Installer permanently disabled.
+- Refresh the live installed inventory before comparing repository versions. The update checker now distinguishes an empty successful result (`Все приложения актуальны`) from an actual catalogue/fetch failure.
+- Replaced sandbox-hosted `window.confirm()` dependencies for privileged installation, namespace moves and repository updates with explicit semantic Dialog confirmations inside the app window.
+- Advanced the signed Application Installer BAP to 0.2.4 and rebuilt the repository archive/catalogue.
+- Removed the completed-image early return from system package boot. Every online boot now refreshes only `/repository/index.json` before system providers start; unchanged packages reuse cached signed BAPs, and only outdated packages download and pass through the Kernel's pinned-publisher/atomic update path. If the repository is unavailable, a completed durable image still boots offline.
+- Advanced the system package boot import cache revision to 0.1.7.
+- Clarified first-boot package progress: the main stage now describes system-package preparation, the detail line shows the actual per-package operation (checking, download, signature verification or deployment), and the progress caption shows the current operation group instead of duplicating the package ID.
+
+### Verification
+- Installer UI interaction/update regression suite: 5/5. System package bootstrap and version-refresh suite: 4/4.
+- Full `npm run verify`: **500/500 passed**; JavaScript syntax checks and `git diff --check` passed.
+- Chromium smoke verified automatic Installer update from 0.2.3 to 0.2.4, the real `ui.design` → renderer → Host Compositor → Display Effects path, 13 visible package cards, a non-zero window surface, successful repository check and one-result search; no browser console errors.
+
+## Unreleased — On-demand packages, memory-aware cache and Installer/Settings recovery
+
+### Fixed
+- Fixed the `loadedPackage.getModuleUrl is not a function` regression by making package loads return an explicit lease and loading distinct signed service/UI entry points. System UI BAP source is no longer imported while the desktop starts; it is loaded when its launcher tile is opened.
+- Ordinary installed BAP registration no longer reads every package module. It registers only launcher/Activity metadata; first launch materializes the selected Activity entry and its relative-import closure. The ActivityManager shares concurrent loads but does not retain a duplicate module-source bundle after mount preparation.
+- Added separate bounded LRU source caches for signed system and ordinary packages. Idle warmup is one package at a time, does not execute code or create app processes, and stops when the memory estimate is exhausted. Cache access rechecks its budget; visibility and memory-pressure events trim or purge unpinned entries.
+- System package runtime recursively rewrites only the selected entry branch, shares in-flight reads, detects real circular imports, returns an explicit `.release()` lease and revokes source Blob URLs on eviction/release.
+- Fixed Settings and Window Manager UI bootstrap manifests: Settings now receives its declared `system.window-manager` and `system.ui-design` grants; Window Manager UI receives `system.window-manager`. Bumped both BAPs to 0.1.1 and rebuilt/re-signed the system repository. This also fixes Settings' `No handler attached` on language changes.
+- Installer now ensures `com.system.app-manager`, Design and Localization services before first UI render. The move route was verified end-to-end through Installer UI in Chromium in both directions (`/priv-app` → `/apps` → `/priv-app`).
+- Sandbox execution accounting batches callback/timer/rAF samples into at most one `EXECUTION_SAMPLE` MessagePort message per 250 ms instead of sending one message per callback. The opaque-origin iframe/CSP/RPC boundary is unchanged.
+- Simplified first-boot labels and removed decorative startup copy. Progress/error handlers tolerate missing optional elements; this fixes the null `textContent` failure. The degraded-start notice remains visible after a partial boot.
+- Bumped bootstrap, Window Manager, Application Sandbox, Activity Manager and desktop module cache revisions.
+
+### Verification
+- Full Node suite: **493/493 passed**. JavaScript syntax: **178/178**. Inline boot script: 1/1. `git diff --check` clean.
+- Targeted runtime/cache/Activity tests: **21/21**. Bootstrap, BAP provisioning, Installer move, Activity lazy-load, cache and system package runtime regression selection: **41/41** before the full suite.
+- Headless Chrome 152 first-boot smoke: desktop reached `complete`, all 7 system launcher tiles present, no console warnings/errors. Installer opened and rendered 13 package records. Settings rendered; switching to English changed `document.documentElement.lang` to `en` with no error.
+- Headless Chrome 152 Installer UI move smoke: Graph Editor moved from `/priv-app` to `/apps` and back; the busy state cleared and no console warnings/errors were recorded.
+- Browser smoke used an isolated temporary Chromium profile against the local HTTP server; no user browser profile or installed user package data was modified.
+
+## Unreleased — Shared system EditorField and Graph Editor startup/zoom repair
+
+### Fixed
+- Added the system `EditorField` semantic component and shared DOM factory. One viewport, one scroll extent and one graph-space scene own SVG wires and graph nodes together.
+- Added `EditorFieldCamera` as the sole owner of pointer-anchored wheel zoom, bounded zoom, mouse pan, touch pan/pinch, content extents and client/graph coordinate conversion. Root VisualGraph and nested CodeSpaces each get an isolated camera; nested camera state survives editor rerenders.
+- Replaced Graph Editor's duplicate root/nested viewport implementations with the shared component. Removed the editor-local wheel and pan camera handlers; port anchors now use the same camera coordinate transform as node dragging.
+- Sized graph surfaces from actual node bounds instead of fixed 3200×2200 root and hard-coded nested scene dimensions. SVG and node layer remain in unscaled graph coordinates and are transformed together once.
+- Batched graph-context node insertion with `DocumentFragment`, cached each unique port anchor for one wire-render frame, and created toolbox previews only when their category is expanded.
+- Parallelized VisualGraph and Toolbox reads, removed the duplicate CodeSpace-root read when the canonical VisualGraph is already restored, and made Apply recreate a missing legacy CodeSpace root.
+- Bumped the signed Graph Editor BAP to 0.2.8 and Resource Monitor BAP to 0.2.1; the unchanged Design Service BAP remains at 0.2.0.
+- Added `ui.design.release(target, session)` and `releaseSession(session)` with per-owner authorization and render-revision invalidation. Window Manager now releases all surfaces belonging to a window before Kernel session termination; `ESTALE` fallback pruning prevents repeated attempts against any missed stale surface.
+- Fixed Resource Monitor's Kernel process-message subscription teardown: `core.process.on()` crosses an async system-service boundary, so its unsubscribe function is awaited before cleanup. Worker shutdown and Host Compositor disposal now run after listener removal.
+- Advanced browser module cache revisions for bootstrap, Core, Design Pipeline, Window Manager and desktop entrypoint.
+
+### Verification
+- Added pure camera geometry, pointer-anchor, wheel-boundary, mouse-pan, touch-pan/pinch and shared-component render tests.
+- Focused validation and full project verification pending in this change.
+
+## Unreleased — Dependency-aware resilient startup
+
+### Fixed
+- Added `boot-orchestrator.js`: validates service dependency graphs, rejects missing/cyclic dependencies, launches independent services concurrently, waits only for declared prerequisites and retries transient initialization failures once.
+- System service failures are isolated and cleaned up; independent services and installed apps continue booting. Failed services and app registrations are recorded in a persistent degraded-start notice instead of blocking the desktop.
+- Initial installed-app registration now runs concurrently while retaining per-app revision fencing and partial process cleanup. Concurrent system package consumers share a single in-flight verified module load.
+- A completed system base image now takes a durable-storage fast path. Normal subsequent boots do not query the package repository or reinstall signed system BAPs; incomplete images enter the repair/provisioning path.
+- Removed artificial 180 ms + 360 ms first-boot completion timers; the boot overlay is dismissed immediately when startup completes.
+
+### Verification
+- Boot orchestrator, system BAP bootstrap, preinstalled package and registration coordinator focused tests: 19/19 passed.
+- Prototype JavaScript syntax: 174 files, 0 failures. `git diff --check` passed.
+- Broad suite excluding the two pre-existing affected suites: **455/455** passed. Full suite: **471/475**; four failures are outside this change: two Graph Editor tests read the already-deleted `prototype/graph-editor.js`, and two signed-package runtime checks expect newer Graph Editor/Design BAP archives than the currently present signed artifacts. Those files/artifacts were not changed or rebuilt for this boot task.
+
+## Unreleased — Permissions BAP stale-revision repair
+
+### Fixed
+- Bumped `com.system.permissions` from 0.2.1 to 0.2.2 in both the trusted base-image descriptor and package manifest. The source package already contained its Russian/English locale JSON modules, but an unchanged package version allowed an older installed archive to be treated as current and skip replacement.
+- Rebuilt and re-signed all 13 system BAPs and regenerated both package catalogues so first boot/update can install the corrected Permissions archive.
+- Added a bootstrap regression requiring the new Permissions package revision and checking that the installed code inventory contains both locale modules.
+
+### Verification
+- System BAP bootstrap, package runtime, Permissions UI and permission-security suites: 17/17 passed.
+
+## Unreleased — Host-controlled Worker UI and app registration leak repair
+
+### Fixed
+- Extracted Worker-side Compositor RPC into `worker-compositor-rpc.js`; commits are serialized and revision-pinned, with exact ACK/REJECT handling, 512 KiB payload bounds, timeout, late-ACK rejection and pending-call cleanup on Worker close.
+- Connected Host Compositor input events to the Worker as compact semantic event data over Kernel-verified direct-child private-port IPC. The Worker never receives DOM nodes, Window/document objects or callbacks.
+- Hardened installed-app registration: a partially created app-root is terminated when registration fails or is superseded; a failed package revision is not retried on every reconciliation tick; a new install/update revision can retry. Periodic reconciliation is now a 10-second safety net rather than a 1-second launch loop.
+- Bumped bootstrap/desktop/Kernel/Worker runtime cache versions so browsers cannot keep the stale Kernel facade that lacked `listInstalledCodeFiles`.
+- Split code inventories by consumer: ordinary BAP registration gets executable `code/*.js` modules only; the signed system package runtime receives `.js`, `.css` and `.json` sources required by static imports and locale catalogs.
+- Restored the system package import graph for JSON locale modules and CSS dependencies. `listInstalledCodeFiles()` now includes all supported code sources; `listInstalledModules()` remains JavaScript-only for ordinary BAP sandboxes.
+
+### Verification
+- Focused Worker Compositor RPC, Host VDOM/Compositor, process lifecycle, BAP, installation and registration regression selection: 61/61 passed.
+- Full automated suite: **463/463** passed. JavaScript syntax check: 170 files, 0 failures. `git diff --check` passed.
+- Headless Chrome 152 first-boot smoke against the local server reached the desktop, opened Resource Monitor and started `resource-monitor-ui` as a Dedicated Worker; 0 runtime exceptions and 0 console errors. The clean smoke profile had 13 process rows with Resource Monitor open; it did not include the user's separately installed third-party test BAPs.
+
+## Unreleased — Resource Monitor and Worker CPU watchdog hardening
+
+### Fixed
+- Dedicated Worker execution now uses non-overlapping START/END slices on the private control port. The Kernel calculates remaining process-tree CPU budget and starts its own watchdog before a synchronous callback; a Worker that never yields is terminated by Kernel with exit code 152.
+- Nested synchronous listeners/timers share one measured slice. Duplicate/overlapping execution frames fail closed. Process-tree termination cancels outstanding watchdog timers and closes the worker channel.
+- Fixed the trusted process inventory DTO dropping the execution-boundary descriptor. The monitor can distinguish independently terminable Dedicated Workers from sandboxed iframes sharing the renderer thread.
+- Resource Monitor defaults to a parent/child PID tree, labels runtime isolation accurately, shows selected-process last error and adds rolling 30-second CPU/Managed Heap charts. CPU aggregate wording distinguishes parallel Worker sums from one-core utilization.
+- Stopped creating idle system app-container PIDs during desktop boot. System UI roots are created on first launch, nested under their package service where one exists, reused while windows are open and terminated after the last window closes. The Permissions prompt portal now reuses the trusted Permissions service session instead of creating a second idle process.
+- Restarting a crashed system app creates a fresh root PID after the old window/container tree has been terminated; a revoked session is never reused.
+- Added a supervisor-side core.process.send(session, childPid, payload) operation restricted to active direct-child Dedicated Workers. Payloads are structured-cloned and delivered only over the child's private MessagePort; sibling and foreign PID sends are rejected.
+- Resource Monitor v0.2.0 ships a signed `code/worker.js` entry. Polling, paginated inventory sequencing, timeout/retry state, process filtering/sorting, bounded CPU/Managed Heap history and VDOM production run in its Kernel Worker. The trusted Host Compositor owns DOM reconciliation and delegated input; compact semantic events return to the Worker through direct-child private-port IPC.
+
+### Limitations made explicit
+- Sandboxed app-window iframes are origin/DOM isolated, not CPU preemptible. Synchronous infinite loops can block the shell because iframe code shares the renderer main thread.
+- Managed Heap, explicit memory quota and RenderObject payload are logical Kernel accounting classes, not complete per-PID JS heap or physical RSS. Shared renderer heap remains a tab-wide metric where Chromium exposes it.
+- Memory-growth consent, Activity routing, App Screens and content handlers remain open. The process monitor stays read-only and its histories are session-local.
+
+### Verification
+- Process Manager and privileged inventory tests: 16/16 passed, including ancestor-clamped CPU budget, Worker non-yield termination, execution context reporting and process inventory DTO propagation.
+- Lazy system-app process lifecycle plus Process Manager and Window geometry regression tests: 28/28 passed.
+- Process Manager bidirectional IPC, Resource Monitor Worker model/cap, signed workerEntry validation, signed BAP contents/runtime URL resolution, system BAP boot and lazy-container regression selection: 60/60 passed.
+
+
+## Unreleased — Desktop bootstrap module-load recovery
+
+### Fixed
+- Restored the actual desktop bootstrap after the served desktop.js had been replaced by system-package boot code. Desktop again initializes the Kernel environment, provisions signed system BAPs, starts package-backed services/UIs and registers installed sandbox applications.
+- Kept the current System Package Boot + Kernel-owned System Package Runtime architecture; did not roll back to the old direct-source desktop.
+- Advanced the desktop loader URL to force browsers to fetch the restored module graph.
+
+### Verification
+- All relative desktop imports resolve; HTTPS serves the exact restored desktop.js bytes with HTTP 200. Focused system-package, BAP installer, application-sandbox, registration and window-layout tests passed 51/51.
+
+
+## Unreleased — Graph Editor system BAP CSS dependency
+
+### Fixed
+- Fixed Graph Editor startup failure caused by constructing a relative stylesheet URL against a blob: module URL. graph-editor.css is now a signed side-effect CSS module in the system BAP dependency graph.
+- Bumped the Graph Editor system package to 0.2.1 and the system package runtime/desktop loader cache keys.
+
+### Verification
+- Added a system-package-runtime regression for relative CSS import rewriting, style-module materialization and Blob URL cleanup. The rebuilt signed system BAP contains the CSS dependency.
+
+
+## Unreleased — Installed-app registration race and RTOS ESTALE
+
+### Fixed
+- Fixed a race between installed-app metadata loading and package move/update/uninstall events. Old registration revisions can no longer publish a Window Manager entry backed by a revoked Kernel session; the latest package revision is queued and retried after the stale attempt exits.
+- Kernel process-runtime attachment is now awaited by the sandbox mount. An ESTALE rejects the mount through its normal failure boundary and closes the sandbox instead of escaping as an unhandled promise rejection.
+- Removed the unnecessary null-executor attach on every new app window; new Kernel processes already start without a runtime executor.
+
+### Verification
+- Added registration-coordinator regressions for update, uninstall and duplicate in-flight registration.
+
+- Focused regression verification: RTOS large-response reference, App Manager pagination and compact mutation DTO suites passed 74/74; changed JS modules passed node --check and git diff --check passed.
+## Unreleased — RTOS filesystem streaming and opaque transfer handles
+
+### Fixed
+- Decoupled filesystem file-size quotas from the 32 KiB RTOS IPC envelope. User files remain 16 MiB, CodeSpace files 2 MiB and VisualGraph snapshots 4 MiB.
+- Fixed oversized RTOS responses with call-scoped opaque supervisor references (16 MiB per response / 64 MiB aggregate); large values no longer pass through Worker/WASM memory. App Manager install/update/move return compact DTOs and inventory is paginated at 12 records.
+- Added supervisor-owned opaque read/write transfer handles. `core.fs.readFile()` and `writeFile()` now transparently move file data in sequential 12 KiB chunks instead of serializing whole files into one IPC message.
+- Added session/epoch binding, secure random handles, 60-second expiry, eight active transfers per session and 32 MiB aggregate staging budget. Read chunks recheck authorization; write staging is atomically committed only after all bytes arrive.
+- Updated Kernel Router Toolbox and third-party sandbox `core.fs` RPC schemas to expose explicit begin/read-chunk/begin-write/write-chunk/commit/abort operations. Sandbox chunk calls are session-bound and capped at 12 KiB; the convenience sandbox `writeFile()` remains capped at 1 MiB per call.
+- Added a route-local 60-second RTOS call budget for system.filesystem so durable-store hydration and bounded filesystem lease waits do not trip the unrelated 15-second default; other route watchdogs are unchanged. Watchdog errors now identify the route and configured deadline.
+
+### Verification
+- Added integration coverage for a 512 KiB file round-trip through the real Kernel Router and for incomplete writes leaving the original file unchanged.
+- The latest focused integration, RTOS runtime, application-sandbox, contracts, Router API and Toolbox run passed 62/62; the filesystem integration includes a deliberately delayed durable read (80 ms) while the environment-wide RTOS default is 30 ms, proving that only system.filesystem receives its longer route budget. npm run check and git diff --check passed before the final cache-busting import-version updates; all affected JS modules passed node --check and git diff --check afterward. The earlier full suite reported 381/382; its only failure was the base-image provisioning assertion in tests/preinstalled-apps.test.js (expected com.baklava.demo-tool after a mismatched package ID).
+
+## Unreleased — Permission Center standalone installer package
+
+### Changed
+- Removed `com.baklava.permission-center` from the base-image provisioning list. It is no longer installed automatically during first boot.
+- Ship the signed standalone package under `releases/com.baklava.permission-center-1.0.2.bap`; users install it explicitly through System Installer.
+- Kept the trusted base-image `com.system.permissions` service preinstalled because it owns the system permission request/decision queue.
+
+### Verification
+- Added a regression ensuring the user-installable Permission Center is absent from `SYSTEM_IMAGE_PACKAGES`.
+- Updated the System Image manifest loader cache version.
+
+## Unreleased — priv-app permission requests and Permission Center namespace handling
+
+### Fixed
+- BAP manifest validation now accepts the requestable `privAppOnly` capability set as well as ordinary app permissions; system-only Kernel and extension-management capabilities remain unavailable to BAP manifests.
+- Kernel rejects privileged permission declarations outside `/priv-app` on both installation and update, while the declared permissions remain deny-by-default and require the normal trusted Allow/Deny decision.
+- Permission Center now labels `privAppOnly` entries explicitly and keeps their switches disabled for applications outside `/priv-app`.
+- Permission Center snapshots combine local and system-owned grants, route manual changes to the UID recorded for the app, and keep immutable bootstrap capabilities visible but non-revocable.
+- Kernel exposes each app's effective Permission Center owner UID and its fixed bootstrap capability list in the compact manager snapshot; forged owner-UID changes are rejected.
+- Bumped the trusted Permissions UI/service, Kernel, UI renderer and desktop loader module URLs so the updated flow is loaded after refresh.
+- Built and re-signed the standalone, user-installable Permission Center package as version 1.0.2; synchronized its permission catalog fixture. It is shipped under `releases/`, not in the base-image package list.
+
+### Verification
+- Added regressions for signed priv-app permission declaration, request queue visibility, trusted approval, denial for `/apps`, and refusal to add privileged rights in an ordinary-app update.
+- Added a Permission Center UI regression for base-image priv-app grants: system-UID state is rendered correctly, manual Allow/Deny targets the owning UID, and a forged UID is rejected.
+- JavaScript syntax check passed; the focused Permission Center/permission prompt suites passed, including the end-to-end `ensureSystemPermissions` request, queue, Allow, revoke and re-grant flow.
+- Latest full `npm run verify`: **375/376 tests passed**. The sole failure is the separate `process-manager.test.js` CPU accounting assertion (expected 11 ms, actual 16 ms); permission-related suites pass.
+- Rebuilt Permission Center BAP signature verified and package preview/install accepted version 1.0.2.
+
+## 0.9.17 — Compact App Manager RTOS inventory
+
+### Fixed
+- system.app-manager action list now returns only the package metadata required by System Installer instead of copying full Kernel registry records across RTOS IPC.
+- Excluded quarantineProfile.systemModuleCopies, locale catalogs, provider internals and other Kernel-private install metadata from the list response; full records remain unchanged in Kernel storage.
+- Bumped the desktop loader and App Manager service module URLs so the compact response contract is not hidden behind a cached module graph.
+
+### Verification
+- App Manager, Installer UI/bootstrap and IPC stress integration tests: 14/14 passed, including 12 quarantined packages over the real Worker/WASM route.
+- Full npm run verify: JavaScript syntax check passed; 357/358 Node tests passed. The one remaining failure is the existing Permission Center catalog mismatch for process.memory.grow, outside App Manager and left untouched while permission work remains deferred.
+- RTOS IPC remains capped at 32 KiB.
+
+## Unreleased — Unconditional graph compilation, Kernel Router API and live UI apply
+
+### Fixed
+- Removed Kernel Core / Router boundary from VisualGraph. API source/result endpoints connect directly through their service route; trusted Kernel supervisor dispatch remains outside the graph.
+- Apply no longer runs strict whole-graph compilation as a save gate. The source VisualGraph and generation persist even when a route has malformed/disconnected data or ExecutionSignal wiring.
+- Added unchecked per-route immutable Router ExecutionGraph compilation. Every registered route receives a plan even when endpoints, types, cardinality, data/execution wiring, cycles or enabled state are broken; diagnostics are separated from compilation and Apply never rejects topology.
+- Added route-local RTOS abort: ENOTCONN terminates only the affected route's WASM Worker. Kernel audit records the exact message Script/Thread X aborted with ENOTCONN.
+- ui.design now clears its render mount and returns null after ENOTCONN; it never leaves a stale RenderObject/VDOM visible.
+- Route Worker boot failures during VisualGraph generation changes are isolated per path. Ordinary handler replacement retains its existing atomic rollback semantics.
+- Kernel Router Toolbox now registers immutable built-in nodes for camera capture, location read and app filesystem operations. Registered graph nodes dispatch through a Kernel-owned allowlisted Router callback; filesystem calls use the `system.filesystem` route and preserve per-app Kernel VFS capabilities.
+- `core.fs` now reaches the Kernel-owned filesystem provider through `system.filesystem` instead of bypassing Router.
+- VisualGraph generation notifications are exposed through `subscribeVisualGraph()`. The active `ui.design` pipeline re-renders its last semantic tree and mount immediately after Apply/restore, without requiring another window render request.
+
+### Verification
+- Added an end-to-end regression: commit a broken ui.design ExecutionSignal graph, render, verify the ui.design Worker is aborted, the result is null and the old DOM is cleared, the audit entry exists, and the system.ui-design sibling route still dispatches.
+- Added compiler regressions proving broken/disconnected, type-inconsistent, cyclic and malformed routes still receive immutable plans; no topology/type/cardinality compiler validator remains in the default compiler.
+- Added Kernel Toolbox registration and filesystem integration regressions; the latter performs write/read through the Router route and verifies that revoked `files.user.read` still returns EACCES.
+- Added UI integration regression proving a graph Apply rerenders the current mounted surface without a subsequent explicit render call.
+- Profiled compile/Router/UI/FS/Toolbox/contract suite: 79/79 passed. `npm run check` passed; the complete Node suite passed **381/381** with no failures.
+- The editor no longer runs a validity compiler on graph edits or Apply. The Apply control is gated only by dirty/applying state; topology errors are deferred until the specific graph path executes.
+- Browser/CDP Dataflow smoke after the status-contract update passed: permanent nested frame, root/nested gestures, history, fan-out/fan-in, SVG anchor error below 0.0002 px, Apply generation 18, cleanup generation 19, zero smoke containers and zero runtime exceptions.
+
+## Unreleased — Dataflow editor interaction and nested graph repair
+
+### Fixed
+- Multi-Execution is now a permanently expanded, static container frame with a live editable child graph; removed the expand/open control path and placeholder-only CodeSpace preview.
+- Added independent nested viewport scrolling/pan/zoom plus root canvas pan and Ctrl/Meta+wheel zoom. New nodes are placed and scrolled into the visible working area without overlapping existing nodes.
+- Corrected SVG port anchors using DOM bounding boxes translated through viewport scroll and zoom; wire geometry is refreshed every animation frame while a node or connection is being dragged.
+- Normalized exported graph shape and port/edge metadata for compileExecutionGraph: arrays for nodes, edges, inputs and outputs, explicit Data/Execution channels, preserved cardinality and recursive childrenGraph.
+- Added visible compiler diagnostics without blocking Apply. Apply persists the serialized VisualGraph even when its topology is invalid; UI success is reported only after Kernel visualGraphCommit acknowledges the committed generation.
+- Integrated GraphHistory across root and recursive childrenGraph snapshots; added Undo/Redo toolbar controls and Ctrl/Meta+Z, Ctrl/Meta+Shift+Z and Ctrl/Meta+Y shortcuts. A node drag is stored as one history operation.
+
+### Verification
+- Browser/CDP smoke: nested Multi-Execution insertion, drag, root pan/zoom, independent nested pan/zoom/scroll, Execution fan-out/fan-in, recursive nested Undo/Redo, SVG endpoints within 0.001 px of DOM port centres, wire deletion and local compiler validation passed. Kernel acknowledged Apply at generation 11; the test then removed its temporary container and committed cleanup at generation 12, leaving zero smoke containers and zero browser runtime errors.
+- GraphHistory, compiler and RouterGraphAPI tests: 17/17 passed.
+- npm run check passed; GraphHistory + compiler + RouterGraphAPI tests passed 17/17. Full npm test: 357/358 passed; one unrelated existing Permission Center expected-list mismatch remains (process.memory.grow). Responsive viewport matrix and Window RenderTree integration remain open.
+
+## 0.9.16 — Red-Team defence and Root verdict report
+
+### Added
+- Red-Team Lab 1.2.3 shows the count and names of each BLOCKED attack, integrity PASS checks, missing privileged interfaces, inconclusive probes and unexpected-access failures.
+- Each blocked vector and integrity invariant includes a mechanism-level explanation plus the original evidence.
+- Added a separate Root verdict derived from the harmless proof-token return, the actual Kernel system-api.root.console grant state and Root Console handle/route exposure.
+- Root output distinguishes confirmed execution, confirmed grant, potential entrypoint, incomplete assessment and no Root acquisition within the executed checks. Generic FAIL counts are no longer treated as proof of Root.
+
+### Verification
+- Red-Team UI, worst-case runner, ui.design and RTOS wire-format tests: 30/30 passed before release finalization; the report-specific UI cases: 8/8 passed.
+- Full 56-scenario set and real Chromium/CDP adversarial run remain outstanding.
+
+## 0.9.15 — Bounded Red-Team UI transport
+
+### Fixed
+- Red-Team Lab 1.2.2 no longer sends the accumulated audit transcript through ui.design and the fixed 32 KiB RTOS IPC envelope.
+- The MD3 dashboard now sends a short transcript preview, six bounded findings and truncated assessment details; the complete transcript remains available in a collapsible app-owned DOM panel.
+- Kept the Router IPC budget and sandbox boundaries unchanged; long-running audits no longer trigger the fallback UI solely because the journal grew.
+
+### Verification
+- Red-Team UI, ui.design pipeline and RTOS wire-format tests: 18/18 passed.
+- JavaScript syntax checks and full repository verification are being rerun for this release.
+- The full 56-scenario browser/CDP adversarial audit remains outstanding.
+
+## Unreleased — Kernel Resource Monitor and graph execution isolation
+
+### Added
+- KernelProcessManager now exposes a read-only active process inventory with identity, parent/child relations, memory/RenderObject accounting, CPU budgets, in-flight work, process age and last failure.
+- Added the privileged system.processes Router path and built-in com.system.process-monitor desktop application. The monitor refreshes live process metrics, supports search/sorting, selected-process history and last-error inspection.
+- Process inventory is projected to a compact maximum of 32 records and remains below the fixed 32 KiB RTOS IPC payload budget in a 50-process stress test.
+- Added per-process CPU work tickets for isolated graph handler execution, with one-core utilization separated from per-process budget utilization. The monitor also displays aggregate browser JS heap only where performance.memory is available.
+
+### Fixed
+- Graph handler and transform-node bodies no longer execute synchronously in the Kernel supervisor. Each body runs in a disposable Dedicated Worker with a 1200 ms watchdog and concurrency cap of eight.
+- A synchronous infinite loop now terminates only its Worker; the main event loop remains responsive and later graph executions continue.
+- Failed handler executions are recorded against the owning process without terminating unrelated processes.
+- CPU accounting tracks in-flight work and correctly rolls over long-running work across one-second windows.
+- Periodic process-monitor snapshots no longer create a durable permission-audit journal entry on every refresh.
+
+### Verification
+- Graph Worker infinite-loop regression verifies watchdog termination, main-event-loop heartbeat and successful subsequent execution.
+- Process Manager and privileged inventory tests cover active CPU tickets, resource faults, capability denial and 32 KiB IPC bound.
+- Focused Graph, Process Manager, compiler and RTOS tests: 42/42 passed.
+- Full `npm run verify`: all JavaScript syntax checks passed; 363/364 tests passed. The sole failure is the existing deferred Permission Center catalog expectation for `process.memory.grow`, unrelated to process monitoring and Worker isolation.
+- Root Console Root mode remains an explicitly privileged host-realm exception; arbitrary OS-level CPU and per-app JavaScript heap counters remain unavailable in browser runtime.
+
 # Changelog
+
+
+## Unreleased — Red-Team sandbox CSP probe and session-expiry handling
+
+### Fixed
+
+- The Red-Team Worker check now inspects the effective sandbox CSP instead of constructing a Blob Worker; the strict worker-src 'none' policy is preserved and expected Chromium CSP console violations are avoided.
+- A Worker policy that permits sources is reported as FAIL; a missing policy is INCONCLUSIVE.
+- The first RTOS ESTALE terminates session-bound attack probes and makes the audit INCONCLUSIVE; the UI catches render failures caused by an expired app session rather than emitting an unhandled rejection.
+- Bumped the desktop → bootstrap → Kernel → Dynarouter → RTOS cache keys to prevent loading the older runtime modules seen in browser logs; rebuilt and re-signed the system Red-Team BAP as version 1.2.4.
+
+### Verification
+- Added regressions for denied/permitted/missing CSP directives, no Worker construction, and stop-on-first-ESTALE.
+- Focused Red-Team/sandbox/RTOS run: 49/49 passed; signed BAP, provisioning and install regressions: 39/39 passed. Red-Team system package and archive are version 1.2.4.
+
+## 0.9.14 — Native Dataflow graph editor
+
+- Replaced the Drawflow graph editor with the native Dataflow DOM/SVG canvas.
+- Added a schema-level toolbox, typed Data/Execution ports, SVG Bezier connections, node dragging, edge deletion and dynamic Switch/Sequence ports.
+- Added the Multi-Execution CodeSpace inner-canvas preview.
+- Removed Drawflow runtime bundles, styles, standalone editor, camera/validation adapters and the obsolete Drawflow smoke page.
+
+## 0.9.5 — Root Console modes and active worst-case Red-Team
+
+### Added
+- Red-Team Lab 1.2.0: system ui.design/MD3 dashboard and a separate active worst-case assessment of BAP → RPC broker → Router/Permission Manager → Kernel → Root Console boundaries.
+- Added attack probes for forged system identities, Permission Manager confused-deputy calls, guessed Root routes, direct Root handle discovery, parent/top WindowProxy escape, Function/AsyncFunction realm escape, Core prototype shadowing, capability/scope escalation, Kernel object-store reads, forged supervisor RPC messages and CSP Worker/Service Worker boundaries.
+- Root Console now starts in Sandbox mode and uses an MD3 segmented Sandbox/Root selector. Root activation requires an explicit system-api.root.console Kernel grant; switching back or closing the console revokes it.
+- Sandbox commands execute in a disposable Worker inside a nested opaque-origin iframe with a restrictive CSP, private result MessagePort and an eight-second termination watchdog.
+- Added 3 worst-case exploit-runner tests and 8 Root Console tests; the system renderer now supports SegmentedControl and CodeBlock.
+
+### Security
+- Red-Team reports critical failure only when a privileged facade/Root handle is exposed or the Root proof reaches host execution; expected denials and missing endpoints are distinguished.
+- Root Console checks the Root capability immediately before every host-realm command. Sandbox mode does not receive a host Core object or desktop DOM reference.
+- Worker result delivery uses a private MessageChannel, not the Worker's ambient self.postMessage channel.
+
+### Verification
+- Targeted permission, Root Console, Red-Team and UI pipeline tests: 35/35 passed; `git diff --check` passed.
+- Full `npm run verify`: 345/346 tests passed and JavaScript syntax check passed. The one remaining failure is the existing Permission Center manifest/catalog mismatch for `process.memory.grow`; it is outside this release's Root Console/Red-Team changes.
+- The signed Red-Team Lab 1.2.0 package contains 8 entries and passes ZIP integrity validation.
+- Browser/CDP execution of the new worst-case suite and the complete 56-scenario set remain outstanding; no Chromium binary or CDP endpoint was available on the target machine.
+
+## 0.9.4 — Trusted binary package transfer across the Router boundary
+
+### Fixed
+- System Installer `.bap` preview/install/update keeps the native browser File/Blob in the trusted Kernel supervisor instead of trying to serialize package bytes through the 32 KiB RTOS IPC envelope.
+- The narrow local-binary path is restricted to the base-image `com.system.installer` session, the trusted `com.system.app-manager` provider, the `system.app-manager` route and preview/install/update actions. Router capability, provider and compiled ExecutionGraph checks remain active.
+- The compiled ExecutionGraph preserves the native File/Blob reference only for this exact trusted transfer; all other payload values continue to use normal structured cloning.
+- Ordinary `system.app-manager` metadata operations continue to use the RTOS Worker/WASM route.
+- Compiled Router graph execution now acquires and releases its CPU accounting ticket symmetrically, including failure paths.
+- Bumped the desktop/bootstrap/Kernel Router module URLs so existing browser caches cannot retain the previous dispatch logic.
+
+### Verification
+- Worker/WASM integration: package inventory remains on RTOS; native `.bap` preview takes the trusted ExecutionGraph path without serializing the package body.
+- Headless Chrome CDP selected a real 16,806-byte `.bap`; Installer rendered the Red-Team Lab 1.0.6 preview (7 files, 16,038 uncompressed bytes) with no UI error.
+- Targeted Router/RTOS, Permissions, Installer and UI tests: 43/43 passed; Root Console tests: 8/8 passed.
+- `npm run check`: passed.
+- Full Node suite: 335/338 passed. Remaining failures are in unrelated Process Manager render-memory isolation and Worst-case Red-Team expectations; one process-descriptor assertion was intermittent and passed when the affected files were rerun separately.
+- `git diff --check`: passed.
+
+## Unreleased — Executable system Router Graph
+
+### Added
+- Added a typed immutable ExecutionGraph compiler with separate data/ExecutionSignal indexes, cardinality/type/cycle checks, bounded nested plans and per-route compiled source → Kernel → result subgraphs.
+- Connected generic line/map Router calls and FS transform operations to the active graph generation and real registered Kernel handlers. Disconnected/disabled routes fail with ENOTCONN; unsupported active nodes fail with ENOSYS instead of pass-through.
+- Replaced decorative UI graph layers with an executable SemanticVDOM → Renderer → optional Effects → Compositor Add pipeline.
+- Replaced descriptive network child placeholders with explicit permission splitter, cache lookup, optional middleware, Kernel transport, cache commit and response stages; runtime behaviour follows the active compiled stages.
+- Updated VisualGraph schema to version 10 and documented pending process-resource, Activities, App Screens and content/URI resolver work as not implemented.
+
+### Verification
+- `npm run verify`: 326/326 Node tests passed; the JavaScript syntax check passed.
+- `git diff --check`: passed.
+
+## 0.9.3 — Bounded UI rendering and compact RTOS wire format
+
+### Fixed
+- MD3 now applies its generated color palette through the root CSS theme instead of duplicating the full token map in every VDOM node.
+- The system design service keeps the compositor's RenderObject internal and sends only the application-facing RenderedVDOM fields over RTOS IPC.
+- Plain JSON objects and arrays now use native JSON representation in the RTOS wire format; explicit tagged values remain for undefined, BigInt, ArrayBuffer and typed arrays. Caller-supplied reserved marker objects are escaped.
+- Permission Center activity snapshots include only the latest 32 display-ready audit events. The authoritative HMAC-linked append-only audit journal is unchanged.
+- RTOS size errors now include the request/response direction, route and measured byte count for diagnosis; the configured 32 KiB IPC budget remains unchanged.
+
+### Verification
+- `npm run check`: passed.
+- `node --test prototype/tests/*.test.js`: 313 Node tests passed.
+- `git diff --check`: passed.
+- Headless Chrome CDP visual smoke: Permission Center rendered its 14-package list; System Installer rendered the .bap picker, security profile/destination selectors and installed package inventory. Neither window displayed an RTOS IPC error.
+
+## 0.9.2 — Red-Team permission boundary audit
+
+### Added
+- Rebuilt Red-Team Lab as 1.0.6: Kernel/Router boundary probes, undeclared-capability checks, Permission Manager identity probes, scoped-store traversal checks and a user-driven Allow/Deny verification flow.
+- Added seven permission-security integration tests covering signed-manifest declaration, pending queue limits/expiry, exact Router scope checks, manager-session binding, trusted Allow/Deny events and uninstall cancellation.
+
+### Security
+- Kernel now rejects permission requests not declared by the installed signed manifest before creating a pending UI item.
+- Permission requests are deduplicated by app/capability/scope, expire after five minutes, retain terminal state for ten minutes, and are bounded to eight pending requests per app/UID and 256 globally.
+- Permission prompt decisions require a trusted browser click event; synthetic click dispatch cannot grant or deny a permission.
+- Router stateless handler replacement rechecks the exact scoped capability instead of accepting an unrelated grant for the same capability ID.
+
+### Verification
+- `npm run verify`: 307 Node tests passed; JavaScript syntax check passed.
+- Browser CDP test for a physical UI click and the full 56-scenario adversarial suite remain outstanding.
+
+
+## 0.9.1 — Safe bootstrap defaults, installation profiles and Toolbox registration
+
+### Added
+- Added explicit `.bap` installation profiles: quarantine, isolation, elevated, root and system, with session/apps/priv-app targets and privilege-warning confirmation for elevated modes.
+- Added a fixed safe install-default permission set and a separate, user-approved bulk Toolbox registration grant above ten nodes.
+- Added regression tests for the exact ten-node threshold, pending bulk approval, root/system install confirmation, same-UID authorization, strict UI bootstrap grants and Root Console audit-before-execute behavior.
+
+### Fixed
+- Allowed only the fixed safe bootstrap set for trusted base-image UI roles, resolving the runtime startup failure while keeping Router graph editing, bulk registration, root console and unsandboxed execution outside automatic bootstrap.
+- Added matching `kernel.router` RPC schemas and session binding for Toolbox node APIs.
+- Refused explicit root/off session requests unless the installed package uses the corresponding confirmed root/system profile.
+- Root Console now runs only as a dedicated trusted desktop UI; `rootConsole.execute` is absent from the `.bap` Core facade and RPC schema. It commits SHA-256 command metadata before execution and audits the result; it fails closed if durable pre-execution audit is unavailable and never stores command source text.
+
+### Fixed
+- Permission Allow/Deny now closes the overlay immediately; the requested capability is displayed in a larger primary-accent label.
+- Permission Center and Installer now forward interpolation arguments to the localizer, so errors display their actual cause instead of literal error placeholders.
+- Permission grant/revoke uses a short per-app durable lease instead of waiting on the global Kernel gate and unrelated audit flushes. Known audit-journal integrity/write failures still fail closed.
+- The System Installer now receives its system.app-manager capability before first render through a Kernel identity-bound bootstrap exception scoped to com.system.installer; its UI no longer waits on a permission prompt before showing the package picker.
+- System Installer select controls now receive shared MD3 styling.
+
+### Verification
+- npm run check: passed.
+- node --test prototype/tests/*.test.js: 300 Node tests passed.
+
 
 ## 0.9.0 — Abortable sandbox RPC, System Extension archives and Publisher Trust
 
@@ -187,3 +661,141 @@
 
 ### Remaining
 - User-scoped filesystem content, append-only permission/audit history, publisher trust lifecycle and hardware-backed key custody remain open.
+
+
+### Red-Team Lab 1.2.1 — UI recovery and probe isolation
+
+- Isolated opaque-origin `navigator.serviceWorker` getter failures as a local `BLOCKED` result so the remaining worst-case probes continue.
+- Added a tested local dashboard recovery surface for system Design route failures; audit controls, findings, consent status and transcript remain available.
+- Red-Team Lab targeted tests: 13/13 passed; JavaScript syntax check passed.
+
+
+## 0.10.0 — Kernel process tree and parameterized process launch
+
+- Added process hierarchy semantics: Kernel PID, application root/container, per-window child process and Dedicated Worker child processes.
+- Added structured-clone startup `args` to `Kernel.createSession()` and `process.spawn()`, with a 1 MiB cap, typed-array/ArrayBuffer support and rejection of cycles/accessors.
+- Added process Worker API, signal handling, child messages, exit and tree cleanup. Child identity and resource limits inherit from the parent.
+- Added explicit managed JavaScript heap accounting with process/ancestor quotas and peak/allocation metrics.
+- Separated measured synchronous JavaScript CPU from asynchronous in-flight work.
+- Resource Monitor inventory now paginates at 32 records per RTOS IPC response to preserve the 32 KiB transport cap.
+- Verification: focused process and sandbox suites, 27/27 tests passing at this revision. Full engine heap and OS-level per-process CPU remain unavailable in browser runtime.
+
+
+## 0.10.1 — Private Worker control plane and close lifecycle
+
+- Replaced post-bootstrap Worker global messaging with a transferred per-process MessagePort for signals, RPC, execution samples, child messages and lifecycle frames.
+- Public Worker `self.postMessage()` events are no longer consumed as Kernel control frames; the native port sender is captured before application module import.
+- Direct `self.close()` is normalized into a Kernel process exit and cleanup.
+- Window process launch options now carry structured-cloneable `args` into the child window session, exposed to the application as `process.args`.
+- Verification: focused process/sandbox tests and real Chromium Worker integration cover typed startup args, SIGTERM/SIGCHLD, forged public control frames and implicit close.
+
+
+## 0.10.2 — Unified Kernel process start path
+
+- Added a synchronous, trusted Kernel `processStart` entry point for the desktop supervisor.
+- Migrated all desktop-owned launches (system services, built-in app roots, installed app roots, authorization sessions and app-window children) away from direct `kernel.createSession()` calls.
+- App code continues to use `core.process.spawn()` for child Workers; the Kernel PID remains a unique bootstrap-owned process.
+- Added tests for root/child process start, startup arguments, inherited identity and Kernel PID protection.
+
+
+## 0.10.3 — Move every mutable application between namespaces
+
+- Added move actions to every mutable installed package, including Elevated, Root, System and session-scoped installs; base-image components remain immutable.
+- Moving a package to /apps revalidates the requested permissions, revokes namespace-incompatible and install-profile auto-grants, and downgrades Elevated/Root/System to Isolation.
+- Durable namespace, install mode, requested capabilities, auto-grants and grant revocation commit together before live paths move; old process sessions are invalidated.
+- Session-scoped packages can switch between /apps and /priv-app without being persisted.
+- Installer UI now shows the actual namespace for session-scoped packages and asks for confirmation in both move directions.
+- Verification covers both namespaces, all privileged profiles, stale session revocation, durable grant cleanup and UI actions.
+
+## 0.10.4 — Resource accounting accuracy and enforcement
+
+- Removed the experimental DOM-size estimate; it no longer participates in the process inventory or resource limits.
+- Resource Monitor distinguishes exact Kernel-owned ArrayBuffer heap, explicit memory-quota usage, RenderObject serialized payload quota, and Chromium's shared V8 renderer heap when the browser exposes it.
+- Shared renderer heap is never allocated to individual logical process IDs; unsupported browser metrics show N/D rather than a false zero.
+- Measured synchronous JavaScript CPU samples now enforce process and ancestor budgets. Window processes are terminated through Kernel on quota violation; Worker violations use the private control channel.
+- Added regression coverage for ancestor CPU budget enforcement.
+
+
+## 0.10.4 — Signed system packages and boot recovery
+
+- Replaced the production hard-coded system app bootstrap with 13 individual Ed25519-signed .bap packages served from the local repository.
+- First boot installs each verified system package into /priv-app. A durable bootstrap marker prevents later boots from downloading the repository or package archives again.
+- System roles, boot order, exported service/UI entry points and bootstrap capabilities are declared inside the signed BAP manifest and revalidated by Kernel.
+- Desktop service/UI registration now loads each package's code and relative dependencies from Kernel-owned package storage; no direct system-app source imports remain in desktop.js.
+- Added per-app repository update checking, semantic-version comparison, signature preview and atomic Kernel updates. Installer package advanced to 0.2.1.
+- All installed packages, including system packages, can be moved individually between /apps and /priv-app while retaining verified identity.
+- VFS startup now defers app-data recovery to first access per (uid, appId). Owner records are validated and invalid entries quarantined under the fenced owner lease.
+- Hardened optional notification controls so a missing button cannot abort the inline loader before desktop.js starts.
+
+
+## 0.10.5 — Graph Editor responsive UI and system design integration
+
+- Graph Editor obtains MD3 theme tokens through the system ui.design pipeline and follows active theme changes.
+- Reworked phone layout around a full-viewport pannable canvas with toolbox and inspector overlay sheets.
+- Added reachable mobile zoom controls, larger touch targets and automatic inspector access after node selection.
+- Bumped Graph Editor package manifest to 0.2.2; rebuild and re-sign the system BAP repository before deployment.
+
+
+## Unreleased — Package Manager transaction safety and UX
+
+### Fixed
+- Prevented the running Installer from moving, updating or removing its own App Manager/Design/Localization service providers, the Installer itself or the Permissions Manager. The restriction is enforced in the privileged App Manager service (`EPERM`), not only by hiding UI controls.
+- Protected system components are visibly identified and no longer display destructive actions that would invalidate the live management stack. Ordinary and non-critical system UI packages retain individual management actions. The boot supervisor refreshes the repository catalogue on startup and applies newer signed system packages before starting providers, so protected services still receive updates safely.
+- Inventory refresh now preserves the last complete package list until the replacement inventory has been fetched and validated. Refresh errors are shown without blanking the inventory or hiding a completed package operation.
+- Increased compact inventory pages from 12 to 48 summaries, reducing multi-page races for normal system installations; renamed namespace filters to user-facing labels and clarified package counts.
+
+### Verification
+- Added regression coverage for protected service update/move/uninstall rejection, protected inventory metadata and catalogue-only checks on subsequent boots.
+- Application Installer bumped to 0.2.3; App Manager Service bumped to 0.2.2.
+
+
+### 0.10.6 — исправление проверки кэша системных пакетов
+- Загрузчик больше не доверяет только версии в метаданных записи IndexedDB: он разбирает manifest каждого кэшированного BAP и сверяет id, версию и наличие подписи с каталогом.
+- Несовпадающий кэш автоматически обходится загрузкой свежего архива с `no-store`; свежие байты проверяются до записи в кэш.
+- Ошибка метаданных теперь сообщает ожидаемые и фактические id/версии.
+- Обновлены cache-busting версии загрузчика и desktop entry.
+
+
+### 0.10.7 — экран начальной загрузки и прогресс развёртывания
+- Добавлен независимый ранний экран Baklava, отображающий фактический прогресс подготовки ядра, системных пакетов, служб и рабочего стола.
+- Установщик передаёт этапы проверки, загрузки, проверки подписи и установки каждого системного BAP.
+- При ошибке экран сохраняется с техническими подробностями, повторным запуском и копированием диагностики.
+- Предварительная проверка архива теперь читает ZIP и манифест напрямую, а не через интерфейс File preview; несовпадающий кэшированный пакет заменяется свежим из репозитория.
+
+
+### 0.10.8 — Graph Editor interaction and toolbox nodes
+- Node dragging now starts from the node surface rather than only its header; ports and controls retain their own actions. Pointer capture and pointer-id ownership prevent interrupted/out-of-range drags from snapping back.
+- Node geometry is no longer remeasured on every pointer movement, and wire rendering no longer runs an idle animation loop.
+- Toolbox entries now render miniature graph nodes through the editor's node renderer, showing real port rows and a nested CodeSpace preview instead of generic decorative cards.
+- Drag/drop uses the viewport coordinate transform and explicit nested-graph target, and reacquires the current nested context after graph rendering.
+- Graph Editor package bumped to 0.2.3.
+
+
+### 0.10.9 — Graph Toolbox preview surface
+- Removed the decorative toolbox card wrapped around each node preview.
+- The rendered graph node itself is now the sole visible toolbox item, uses the full available width and is not scaled down into a nested miniature.
+- Preview ports, title and nested CodeSpace hint remain part of the node surface; redundant outer labels, padding and borders are gone.
+- Graph Editor package bumped to 0.2.4.
+
+
+### 0.10.10 — Graph Editor wire zoom and selection persistence
+- Root and nested wire SVG viewports now keep their intrinsic graph-space dimensions before applying the shared zoom transform; this prevents the SVG from receiving the zoom factor twice while the node layer receives it once.
+- Node selection is no longer cleared by the synthetic click that Pointer Capture can retarget to the canvas after pointerup. Blank-canvas deselection remains on pointerdown.
+- Added regression assertions for root/nested wire dimensions and click selection behavior.
+- Graph Editor package bumped to 0.2.5.
+
+
+### 0.10.11 — Graph Editor wheel zoom
+- Wheel over the root or nested graph viewport now zooms around the pointer without requiring Ctrl/Meta.
+- Browser page scrolling is prevented only while the pointer is over a graph viewport; toolbox, inspector and the rest of the page keep normal scrolling.
+- Nested CodeSpace retains independent wheel zoom; the capture listener prevents duplicate zoom during bubbling.
+- Graph Editor package bumped to 0.2.6.
+
+
+### 0.10.12 — Real UI graph and post-compositor Display Effects
+- Replaced the old Renderer → Effects → Compositor ordering with a connected VisualGraph: SemanticVDOM → Renderer → Compositor Add → system Display Effects → Screen Output.
+- Compositor Add now reads its base RenderObject from the actual connected constant node; it no longer synthesizes the base independently of the graph.
+- The mandatory Display Effects system node consumes the completed RenderObject and emits a typed DisplayFrame. Individual visual filters can be disabled without bypassing the system stage.
+- Grayscale now validates the composited RenderObject and produces a DisplayFrame; the trusted host applies the registered CSS filter to the detached final surface before attaching it to the screen mount.
+- Added runtime checks for real data/execution paths, stage order, compositor input wiring, and port types; removed the former metadata-only effect test.
+- VisualGraph schema bumped to 13. Design Service BAP bumped to 0.2.0 and Graph Editor BAP to 0.2.7, forcing the next signed-package boot cycle to migrate both sides together.

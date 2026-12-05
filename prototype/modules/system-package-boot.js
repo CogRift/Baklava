@@ -1,0 +1,358 @@
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js";
+import { readBapArchive } from "./bap-archive.js";
+
+const BOOTSTRAP_KEY = "system/packages/bootstrap";
+const REPOSITORY_PATH = "/repository/index.json";
+const MAX_SYSTEM_PACKAGES = 64;
+const ARCHIVE_CACHE_DB = "baklava-system-bap-cache-v2";
+const ARCHIVE_CACHE_STORE = "entries";
+
+function validateCatalogue(catalogue, repositoryUrl) {
+  if (catalogue?.schema !== "baklava-bap-repository-v1" ||
+      !Array.isArray(catalogue.packages) ||
+      catalogue.packages.length < 1 || catalogue.packages.length > 512) {
+    throw new Error("Invalid Baklava BAP repository catalogue");
+  }
+  const seen = new Set();
+  const packages = [];
+  for (const item of catalogue.packages) {
+    if (!item || typeof item.id !== "string" ||
+        !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(item.id) ||
+        typeof item.version !== "string" ||
+        typeof item.filename !== "string" || !item.filename.endsWith(".bap") ||
+        typeof item.url !== "string" || seen.has(item.id)) {
+      throw new Error("Invalid or duplicated BAP repository descriptor");
+    }
+    seen.add(item.id);
+    const url = new URL(item.url, repositoryUrl);
+    if (url.origin !== repositoryUrl.origin ||
+        !/^\/(?:system-packages|releases)\/[a-z0-9._/-]+\.bap$/i.test(url.pathname)) {
+      throw new Error("Repository package URL is outside trusted package directories");
+    }
+    if (item.systemPackage === true) {
+      packages.push({
+        id: item.id,
+        version: item.version,
+        filename: item.filename,
+        url: url.href,
+        systemPackage: true
+      });
+    }
+  }
+  if (packages.length < 1 || packages.length > MAX_SYSTEM_PACKAGES) {
+    throw new Error("System package catalogue is empty or too large");
+  }
+  return packages;
+}
+
+async function hasCompleteBootstrap(marker, installedPackages, isSuppressed) {
+  if (marker?.schema !== "baklava-system-package-bootstrap-v2" ||
+      !Array.isArray(marker.packages) ||
+      marker.packages.length > MAX_SYSTEM_PACKAGES) return false;
+  const byId = new Map(installedPackages
+    .filter(record => record.systemPackage === true && record.baseImage === true)
+    .map(record => [record.id, record]));
+  for (const item of marker.packages) {
+    if (await isSuppressed(item.id)) continue;
+    const record = byId.get(item.id);
+    if (!record || compareBapVersions(record.version, item.version) < 0 ||
+        !["apps", "priv-app"].includes(record.namespace)) return false;
+  }
+  return true;
+}
+
+/**
+ * This cache stores only untrusted bytes and repository descriptors. It is not
+ * an identity or grant store: every cached BAP is re-parsed and its pinned
+ * Ed25519 signature is re-verified by Kernel before installation.
+ */
+export function createSystemPackageArchiveCache({
+  indexedDB = globalThis.indexedDB,
+  dbName = ARCHIVE_CACHE_DB
+} = {}) {
+  if (!indexedDB || typeof indexedDB.open !== "function") return null;
+  let databasePromise;
+  const open = () => {
+    if (databasePromise) return databasePromise;
+    databasePromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(ARCHIVE_CACHE_STORE)) {
+          db.createObjectStore(ARCHIVE_CACHE_STORE, { keyPath: "key" });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("System package cache database open failed"));
+      request.onblocked = () => reject(new Error("System package cache database upgrade is blocked"));
+    }).catch(error => {
+      databasePromise = null;
+      throw error;
+    });
+    return databasePromise;
+  };
+
+  return Object.freeze({
+    async get(key) {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(ARCHIVE_CACHE_STORE, "readonly");
+        const request = transaction.objectStore(ARCHIVE_CACHE_STORE).get(key);
+        request.onsuccess = () => resolve(request.result?.value ?? null);
+        request.onerror = () => reject(request.error || new Error("System package cache read failed"));
+        transaction.onabort = () => reject(transaction.error || new Error("System package cache read aborted"));
+      });
+    },
+    async put(key, value) {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(ARCHIVE_CACHE_STORE, "readwrite");
+        transaction.objectStore(ARCHIVE_CACHE_STORE).put({ key, value });
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => reject(transaction.error || new Error("System package cache write failed"));
+        transaction.onabort = () => reject(transaction.error || new Error("System package cache write aborted"));
+      });
+    }
+  });
+}
+
+/**
+ * Bootstrap system BAPs exactly once. Durable Kernel storage is authoritative
+ * when available. On insecure HTTP origins, where Kernel deliberately uses a
+ * volatile state adapter, a separate IndexedDB byte cache prevents repeated
+ * network downloads; its content remains untrusted until Kernel verifies each
+ * publisher signature during install.
+ */
+export async function provisionSystemPackages({
+  durableStore,
+  installer,
+  appRegistry,
+  systemServices,
+  fetcher = globalThis.fetch,
+  baseUrl = globalThis.location?.href || "http://localhost/",
+  archiveCache = createSystemPackageArchiveCache(),
+  onProgress = null
+} = {}) {
+  if (!durableStore || !installer?.listPackages ||
+      typeof installer.installSystemPackage !== "function" ||
+      typeof installer.update !== "function" ||
+      !appRegistry?.list || !systemServices?.isPreinstallSuppressed ||
+      typeof fetcher !== "function") {
+    throw new TypeError("System package bootstrap dependencies are required");
+  }
+
+  const report = progress => { try { onProgress?.(Object.freeze(progress)); } catch { /* Progress UI cannot block boot. */ } };
+  report({ phase: "kernel", percent: 7, title: "Ядро готово", detail: "Проверка состава системного образа" });
+  const installed = installer.listPackages();
+  const marker = await durableStore.get(BOOTSTRAP_KEY);
+  const bootstrapComplete = await hasCompleteBootstrap(
+    marker, installed, systemServices.isPreinstallSuppressed
+  );
+
+  // Once the signed base image has been committed, boot is strictly offline:
+  // no repository index refresh and no BAP archive requests. Updates are an
+  // explicit Installer operation, never an implicit side effect of rebooting.
+  if (bootstrapComplete) {
+    report({ phase: "packages", percent: 84, title: "Системные пакеты готовы", detail: "Используются ранее установленные пакеты · автономный запуск" });
+    return Object.freeze({
+      skippedDownload: true,
+      offline: true,
+      cachedArchives: false,
+      packages: installed.filter(record => record.systemPackage === true)
+    });
+  }
+
+  // A committed base image remains the source of truth, but its small repository
+  // descriptor must be refreshed before services start. This is how signed system
+  // UI and service packages receive updates without allowing a live provider to
+  // replace itself through the ordinary App Manager route. Unchanged BAP archives
+  // are not downloaded again; offline boots fall back to the last verified cache.
+
+  const repositoryUrl = new URL(REPOSITORY_PATH, baseUrl);
+  report({ phase: "packages", percent: 10, title: "Проверка репозитория", detail: "Чтение каталога подписанных системных пакетов" });
+  let catalogue = null;
+  let packages = null;
+  let cacheComplete = false;
+
+  // Refresh only the repository index on every boot. Package archives remain
+  // demand-fetched by the version-aware provisioner below, so an unchanged image
+  // costs one small metadata request and zero BAP downloads.
+  try {
+    const response = await fetcher(repositoryUrl.href, { cache: "no-store" });
+    if (!response?.ok) throw new Error("Repository returned HTTP " + (response?.status || "error"));
+    catalogue = await response.json();
+    packages = validateCatalogue(catalogue, repositoryUrl);
+    try { await archiveCache?.put("catalogue", catalogue); } catch {}
+  } catch (networkError) {
+    try {
+      catalogue = await archiveCache?.get("catalogue");
+      if (catalogue) packages = validateCatalogue(catalogue, repositoryUrl);
+    } catch {
+      catalogue = null;
+      packages = null;
+    }
+    if (!packages) {
+      if (bootstrapComplete) {
+        report({ phase: "packages", percent: 82, title: "Продолжение автономного запуска", detail: "Репозиторий недоступен; используются ранее проверенные системные пакеты" });
+        return Object.freeze({
+          skippedDownload: true,
+          offline: true,
+          cachedArchives: false,
+          packages: installed.filter(record => record.systemPackage === true)
+        });
+      }
+      throw networkError;
+    }
+  }
+
+  if (archiveCache) {
+    const cached = await Promise.all(packages.map(async item => {
+      try { return await archiveCache.get("package:" + item.id); }
+      catch { return null; }
+    }));
+    cacheComplete = cached.every((record, index) =>
+      record && record.version === packages[index].version &&
+      (record.bytes instanceof Uint8Array || record.bytes instanceof ArrayBuffer)
+    );
+  }
+
+  const byUrl = new Map(packages.map(item => [item.url, item]));
+  const archiveFetcher = async (input, options) => {
+    const url = new URL(input, repositoryUrl).href;
+    const descriptor = byUrl.get(url);
+    if (!descriptor) throw new Error("System package fetch is outside the verified repository catalogue");
+    const inspectDescriptor = async blob => {
+      // Inspect the bytes directly. Going through the public File picker API here
+      // made early boot dependent on browser File wrappers and hid parse failures.
+      try {
+        const { entries } = await readBapArchive(blob);
+        const manifestBytes = entries.get("manifest.json");
+        if (!manifestBytes) return { valid: false, reason: "manifest.json is missing" };
+        const manifest = validateBapManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)), entries);
+        const signature = entries.get("signature.sig");
+        const signaturePresent = Boolean(signature && new TextDecoder("utf-8", { fatal: true }).decode(signature).trim());
+        return {
+          valid: manifest.id === descriptor.id && manifest.version === descriptor.version && signaturePresent,
+          id: manifest.id,
+          version: manifest.version,
+          signaturePresent
+        };
+      } catch (error) {
+        return { valid: false, reason: String(error?.message || error) };
+      }
+    };
+
+    if (archiveCache) {
+      try {
+        const cached = await archiveCache.get("package:" + descriptor.id);
+        if (cached && cached.version === descriptor.version &&
+            (cached.bytes instanceof Uint8Array || cached.bytes instanceof ArrayBuffer)) {
+          const bytes = cached.bytes instanceof Uint8Array ? cached.bytes : new Uint8Array(cached.bytes);
+          const blob = new Blob([bytes], { type: "application/vnd.baklava.app+zip" });
+          const inspection = await inspectDescriptor(blob);
+          if (inspection.valid) return { ok: true, status: 200, blob: async () => blob };
+          // Stale or mislabeled cache entry: discard it logically and fetch fresh bytes.
+        }
+      } catch {}
+    }
+
+    const response = await fetcher(url, { ...options, cache: "no-store" });
+    if (!response?.ok || !archiveCache) return response;
+    try {
+      const blob = await response.blob();
+      const inspection = await inspectDescriptor(blob);
+      if (!inspection.valid) {
+        const actual = inspection.id
+          ? String(inspection.id) + "@" + String(inspection.version) + ", signature=" + String(inspection.signaturePresent)
+          : String(inspection.reason || "unreadable archive");
+        throw new Error("Downloaded system package mismatch: expected " + descriptor.id + "@" + descriptor.version + "; received " + actual);
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      try {
+        await archiveCache.put("package:" + descriptor.id, {
+          version: descriptor.version,
+          filename: descriptor.filename,
+          bytes
+        });
+      } catch {
+        // Cache write failure must not block a verified network installation.
+      }
+      return {
+        ok: true,
+        status: response.status || 200,
+        blob: async () => new Blob([bytes], { type: blob.type || "application/octet-stream" })
+      };
+    } catch (error) {
+      if (String(error?.message || "").includes("metadata does not match")) throw error;
+      return response;
+    }
+  };
+
+  const { provisionPreinstalledApps } = await import("./preinstalled-apps.js");
+  const stageOffset = { checking: 0.02, downloading: 0.18, verifying: 0.48, installing: 0.72, complete: 1, failed: 0.96 };
+  const stageText = {
+    checking: "Проверка установленной версии",
+    downloading: "Загрузка системного пакета",
+    verifying: "Проверка манифеста и подписи",
+    installing: "Установка и развёртывание пакета",
+    complete: "Пакет готов",
+    failed: "Ошибка установки пакета"
+  };
+  const results = await provisionPreinstalledApps({
+    packages,
+    appRegistry,
+    installer,
+    isSuppressed: systemServices.isPreinstallSuppressed,
+    fetcher: archiveFetcher,
+    onProgress: event => {
+      const offset = stageOffset[event.stage] ?? 0;
+      const ratio = (event.index + offset) / Math.max(1, event.total);
+      report({
+        phase: "packages",
+        percent: Math.min(78, 13 + ratio * 64),
+        title: "Установка системных пакетов",
+        progressLabel: event.id || "Системные компоненты",
+        detail: (event.id || "Системный пакет") + " · " + (stageText[event.stage] || event.stage)
+      });
+    }
+  });
+  const failed = results.filter(result => result.failed === true);
+  if (failed.length) {
+    throw new Error("System package provisioning failed: " +
+      failed.map(item => item.id + " (" + item.error?.message + ")").join("; "));
+  }
+
+  report({ phase: "packages", percent: 80, title: "Проверка системного образа", detail: "Сверка установленных пакетов с каталогом" });
+  const finalPackages = installer.listPackages();
+  const byId = new Map(finalPackages.map(record => [record.id, record]));
+  for (const descriptor of packages) {
+    if (await systemServices.isPreinstallSuppressed(descriptor.id)) continue;
+    const record = byId.get(descriptor.id);
+    if (!record?.systemPackage || !record.baseImage ||
+        compareBapVersions(record.version, descriptor.version) < 0) {
+      throw new Error("System package was not committed to Kernel storage: " + descriptor.id);
+    }
+  }
+
+  report({ phase: "packages", percent: 82, title: "Сохранение системного образа", detail: "Фиксация завершённого развёртывания" });
+  await durableStore.commit([{
+    type: "put",
+    key: BOOTSTRAP_KEY,
+    value: {
+      schema: "baklava-system-package-bootstrap-v2",
+      packages: packages.map(({ id, version }) => ({ id, version })),
+      completedAt: Date.now()
+    }
+  }]);
+
+  report({ phase: "packages", percent: 84, title: "Системные пакеты готовы", detail: "Проверенные компоненты установлены и сохранены" });
+  const changedPackages = results.filter(result =>
+    result.failed !== true && result.suppressed !== true && result.unchanged !== true
+  );
+  return Object.freeze({
+    skippedDownload: bootstrapComplete && changedPackages.length === 0,
+    offline: false,
+    cachedArchives: cacheComplete,
+    packages: finalPackages.filter(record => record.systemPackage === true)
+  });
+}

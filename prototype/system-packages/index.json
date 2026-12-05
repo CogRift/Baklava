@@ -1,0 +1,118 @@
+{
+  "schema": "baklava-bap-repository-v1",
+  "generatedAt": "2026-12-05T14:49:20.284Z",
+  "packages": [
+    {
+      "id": "com.system.app-manager",
+      "version": "0.2.2",
+      "filename": "com.system.app-manager.bap",
+      "url": "/system-packages/com.system.app-manager.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.cache",
+      "version": "0.1.0",
+      "filename": "com.system.cache.bap",
+      "url": "/system-packages/com.system.cache.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.defaults",
+      "version": "0.1.1",
+      "filename": "com.system.defaults.bap",
+      "url": "/system-packages/com.system.defaults.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.design",
+      "version": "0.2.1",
+      "filename": "com.system.design.bap",
+      "url": "/system-packages/com.system.design.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.desktop.compact",
+      "version": "1.0.1",
+      "filename": "com.system.desktop.compact.bap",
+      "url": "/system-packages/com.system.desktop.compact.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.desktop.grid",
+      "version": "1.0.1",
+      "filename": "com.system.desktop.grid.bap",
+      "url": "/system-packages/com.system.desktop.grid.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.dynarouter.ui",
+      "version": "0.2.8",
+      "filename": "com.system.dynarouter.ui.bap",
+      "url": "/system-packages/com.system.dynarouter.ui.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.installer",
+      "version": "0.2.5",
+      "filename": "com.system.installer.bap",
+      "url": "/system-packages/com.system.installer.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.localization",
+      "version": "0.1.0",
+      "filename": "com.system.localization.bap",
+      "url": "/system-packages/com.system.localization.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.network",
+      "version": "0.1.0",
+      "filename": "com.system.network.bap",
+      "url": "/system-packages/com.system.network.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.permissions",
+      "version": "0.2.3",
+      "filename": "com.system.permissions.bap",
+      "url": "/system-packages/com.system.permissions.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.process-monitor",
+      "version": "0.2.1",
+      "filename": "com.system.process-monitor.bap",
+      "url": "/system-packages/com.system.process-monitor.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.root-console",
+      "version": "0.2.0",
+      "filename": "com.system.root-console.bap",
+      "url": "/system-packages/com.system.root-console.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.settings",
+      "version": "0.1.3",
+      "filename": "com.system.settings.bap",
+      "url": "/system-packages/com.system.settings.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.window-manager",
+      "version": "0.1.0",
+      "filename": "com.system.window-manager.bap",
+      "url": "/system-packages/com.system.window-manager.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.windows",
+      "version": "0.1.1",
+      "filename": "com.system.windows.bap",
+      "url": "/system-packages/com.system.windows.bap",
+      "systemPackage": true
+    }
+  ]
+}

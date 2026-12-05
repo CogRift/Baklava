@@ -23,6 +23,15 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[Baklava HTTP]", fmt % args, flush=True)
 
+    def end_headers(self):
+        # Frontend modules form one ESM dependency graph. Revalidate executable
+        # assets on every page load so stale browser cache entries cannot mix
+        # incompatible Application API and RPC schema versions.
+        path = self.path.split("?", 1)[0].lower()
+        if path.endswith((".html", ".js", ".css")):
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+        super().end_headers()
+
     def list_directory(self, path):
         self.send_error(404, "Directory listing disabled")
         return None
@@ -60,15 +69,32 @@ def lan_addresses():
     return [(interface, address) for _, interface, address in candidates]
 
 
+class TLSHTTPServer(ThreadingHTTPServer):
+    """Keep slow TLS handshakes from blocking the shared accept loop."""
+
+    tls_handshake_timeout = 8.0
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(self.tls_handshake_timeout)
+        return request, client_address
+
+
 def bind_server(port, use_tls=False):
-    server = ThreadingHTTPServer((HOST, port), Handler)
+    server_type = TLSHTTPServer if use_tls else ThreadingHTTPServer
+    server = server_type((HOST, port), Handler)
     server.daemon_threads = True
     server.allow_reuse_address = True
     if use_tls:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=str(CERT_FILE), keyfile=str(KEY_FILE))
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        # Defer the handshake until the per-connection handler thread runs.
+        # A client that connects but never sends ClientHello can then time out
+        # without preventing the server from accepting healthy connections.
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
     return server
 
 

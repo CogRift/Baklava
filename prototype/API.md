@@ -1,4 +1,4 @@
-# Public API — prototype 0.8.0
+# Public API — prototype 0.9.0
 
 All public calls are exposed through createCore({kernel, modules}).
 
@@ -29,6 +29,26 @@ All public calls are exposed through createCore({kernel, modules}).
 Existing APIs remain documented in prototype 0.1.0: layout, animation, VDOM, cache, app manager, Dynarouter line/map routes, permissions, scoped storage, MD3 design pipeline and System Installer. The new core.network methods are additive; router contract adds attachPipelineNode/processPipeline.
 
 
+## Activities and embedded application screens (0.9.0)
+
+The installed .bap runtime exposes the following host-controlled API inside the opaque-origin application iframe:
+
+| API | Contract | Example |
+|---|---|---|
+| core.activities.startActivity(intent) | Launch an exported activity by {appId, activityId, data} or by action / MIME match. The supervisor validates manifest declaration, typed input and target lifecycle. | await core.activities.startActivity({appId:"com.example.viewer",activityId:"details",data:{itemId:"42"}}) |
+| core.activities.finishActivity(result?) | Finish the current window activity or the current embedded activity. | await core.activities.finishActivity({saved:true}) |
+| core.activities.embedActivity(intent, containerElement) | Mount an explicitly embeddable target activity into a DOM container owned by the caller's iframe. Returns a surface handle. | const surface = await core.activities.embedActivity({appId:"com.example.viewer",activityId:"details",data:{itemId:"42"}}, document.querySelector("#preview")) |
+| surface.update() | Request a geometry refresh after programmatic layout changes. Resize and scroll are observed automatically. | surface.update() |
+| surface.dispose() | Remove the embedded surface, terminate its child process and release observers/parent ownership. | await surface.dispose() |
+
+An activity may be declared in `manifest.activities` with `id`, `entry`, `exported`, `screen`, activity-level `defaultRoles`, `embeddable`, `embeddableTo`, `actions`, `mimeTypes`, `launchMode` and `inputSchema`. A package may declare up to 64 activities and may have many `screen: true` activities. The implicit main activity uses `manifest.entry` when no explicit `main` descriptor exists. `inputSchema` supports bounded primitive object properties only; additional properties are rejected. Cross-app launch requires `exported: true`.
+
+Applications declare the array of roles they can provide in `manifest.defaultRoles`. Each role must be assigned to exactly one screen activity through that activity's `defaultRoles` array. For example, an app can set `manifest.defaultRoles: ["desktop"]` and declare a `home` activity with `screen: true, defaultRoles: ["desktop"]`, plus any number of other screen activities for its panels and subviews. The host mounts only the designated `home` activity as the desktop; it does not treat every screen activity as a separate desktop candidate.
+
+Embedding is opt-in. For internal embedding, the target activity must set `screen: true`, `embeddable: true` and `embeddableTo` containing the same app ID; it may remain `exported: false`, and no cross-app embedding capability is required. For cross-app embedding the target must additionally set `exported: true`, allowlist the caller ID (or `*`), and the caller must receive `application.screen.embed` for the exact `{targetAppId, activityId}` scope. Elevated install does not auto-grant this permission globally. Each embedded screen is a separate sandboxed iframe and Kernel process; no DOM, JS object, storage or source-app state is shared. Every screen has its own content layer and child-activity layer, so embedded screens can host further screen activities. Each caller process may own at most four direct embedded surfaces. Closing a parent, unmounting a package or disposing a handle closes descendant surfaces and child processes recursively.
+
+Action/MIME matching currently succeeds only when exactly one activity matches. Per-user default handlers, chooser UI, URI-scheme routing and persistent Activity/task-stack semantics are not implemented yet; ambiguous matching returns EAMBIGUOUS.
+
 ## Window Manager API (0.3.0)
 
 | API | Contract | Example |
@@ -47,11 +67,30 @@ repeat-container with multiplicity:"each" expands an inner graph per input item 
 
 | API | Contract | Example |
 |---|---|---|
-| core.installer.list() | Список установленных .bap с текущим namespace (/apps или /priv-app). | core.installer.list() |
-| core.installer.move(appId, target, confirmed) | Перемещение пакета между apps и priv-app. Для перехода в priv-app требуется confirmed=true; при перемещении старые сессии приложения инвалидируются. | await core.installer.move("example.app", "priv-app", true) |
+| core.installer.install(file, userConfirmed, options?) | Доверенный System Installer устанавливает подписанный .bap после отдельного подтверждения; options = {mode, target, privilegeConfirmed}. | await core.installer.install(file, true, {mode:"quarantine", target:"apps"}) |
+| core.installer.list() | Список установленных пользовательских .bap; base-image службы в этот список не входят. | core.installer.list() |
+| core.installer.listPackages() | Полный инвентарь Package Manager: .bap из /apps и /priv-app плюс неизменяемые base-image priv-app. Не фильтрует по наличию ярлыка. | core.installer.listPackages() |
+| core.installer.move(appId, target, confirmed) | Перемещение пакета между apps и priv-app. Для перехода в priv-app требуется confirmed=true; при перемещении старые сессии приложения инвалидируются. Флаг desktop остаётся неизменным. | await core.installer.move("example.app", "priv-app", true) |
 | core.installer.uninstall(appId) | Удаление пакета, его scope-данных и грантов с инвалидированием активных сессий. | await core.installer.uninstall("example.app") |
 
-Перенос в /priv-app меняет namespace пакета и создаёт новую сессию с isPrivApp=true. Он **не выдаёт root или системные capabilities автоматически**; sandbox остаётся включённым, пока отдельная доверенная политика не разрешит иное.
+Поле manifest.desktop — необязательный boolean, по умолчанию true. false скрывает только ярлык рабочего стола и не скрывает приложение из Package Manager или из программного запуска. Оно независимо от поля icon и namespace, в том числе сохраняется при переносе между /apps и /priv-app.
+
+Перенос в /priv-app меняет namespace пакета и создаёт новую сессию с isPrivApp=true. Сам перенос **не выдаёт root или системные capabilities и не меняет install mode**. Только подписанные доверенные base-image манифесты могут задавать bootstrapCapabilities: для service/Permissions Manager и фиксированный безопасный набор для критического UI (Router read, Toolbox registration до 10 нод, UI design, localization). Graph edit, bulk Toolbox registration, root console и unsandboxed execution не выдаются через UI bootstrap.
+
+### .bap installation profiles
+
+| Mode | Resulting Kernel session | Install-time grants | Restrictions |
+|---|---|---|---|
+| `quarantine` (default) | `strict` | Only requested `DEFAULT_INSTALL_PERMISSION_IDS` | Records a quarantine profile; does not create a host-realm app mount. |
+| `isolation` | `standard` | None | Requested capabilities use the normal permission prompt. |
+| `elevated` | `standard` | All requested capabilities | Requires separate privilege-warning confirmation. |
+| `root` | `root` | Adds `system-api.root.console` | Requires `/priv-app` target and privilege confirmation; package cannot move back to `/apps`. |
+| `system` | `off` after a confirmed same-app/same-UID authorizer flow | Adds `system-api.root.console` and `system-api.execution.unsandboxed` | Requires `/priv-app`, explicit confirmation, active grants and `rootConfirmed`; package cannot move back to `/apps`. |
+
+Target `session` is volatile to the current runtime and cannot be moved into persistent storage. `apps` and `priv-app` targets publish through the durable signed-package registry when IndexedDB/WebCrypto persistence is available. Update grants are reconciled against the new signed manifest; new update permissions are not auto-granted. These are Kernel session/install-profile semantics: direct host-realm mounting of the whole application entry module is not yet implemented. Quarantine stores a per-package copy of Router module descriptors and an emulated private-FS profile; executable copies of system service code and a native independent filesystem are not implemented by this browser prototype. Quarantine/isolation/elevated/root UI runs in the sandboxed iframe. System mode removes the iframe sandbox attribute and CSP, but the application still runs in its own same-origin iframe browsing context rather than the desktop realm.
+System Installer is a trusted base-image UI. It alone receives system.app-manager through an identity-bound critical bootstrap grant before its first render; it does not wait for a user permission prompt to construct its package picker and installed-package inventory.
+
+The system.app-manager list action returns a metadata-only package inventory (id, name, version, lifecycle state, namespace/install target, install mode when present, desktop visibility, base-image flag, package file/byte counts and requested capabilities). Kernel-private quarantineProfile snapshots, copied Router descriptors, locale catalogs and provider internals are intentionally excluded from this RTOS response. Full records remain inside the trusted Kernel registry; the route response must fit the fixed 32 KiB IPC budget.
 
 Router endpoint system.permissions предназначен для встроенного приложения Permissions. Действия snapshot и set доступны только сессии com.system.permissions / system:
 - snapshot возвращает список установленных приложений, grants текущего пользователя и журнал активности;
@@ -68,20 +107,39 @@ A third-party UI app launched from an installed .bap receives a narrow applicati
 
 | Module | Exposed methods | Session handling |
 |---|---|---|
+| activities | startActivity(intent), finishActivity(result?), embedActivity(intent, containerElement) → handle {surfaceId, update(), dispose()} | Broker binds caller process/session; target process and origin identity are created by the supervisor |
+
 | layout | compute(items, options) | No session |
 | animation | getSharedElementTransform(from, to), springKeyframes(options) | No session |
 | vdom | publish(nodeId, descriptor), read(nodeId) | Broker injects the bound session |
 | cache | digest(value), put(key, value), get(key), status() | App-prefixed logical namespace; 4 MiB quota |
-| router | list(), status(), detach(pathId, handlerId?), process(pathId, frame), processMap(pathId, frame), visualGraphRead(), visualGraphCommit(graph, expectedGeneration), unregisterGraphHandler(handlerId), detachPipelineNode(pathId, handlerId), executeGraph(graph?, inputs?, options?) | Broker injects the bound session for session-owned operations |
+| router | list(), status(), detach(pathId, handlerId?), process(pathId, frame), processMap(pathId, frame), visualGraphRead(), visualGraphCommit(graph, expectedGeneration), toolboxNodes(), registerToolboxNodes(definitions), unregisterGraphHandler(handlerId), detachPipelineNode(pathId, handlerId), executeGraph(graph?, inputs?, options?) | Broker injects the bound session for session-owned operations |
 | policy | request(capability, scope?), check(capability, scope?), revoke(capability) | Broker injects the bound session |
 | network | request(url, options?), status(), detachHandler(handlerId) | Broker injects the bound session when required |
 | scopedStore | writeTemp(name, value), readTemp(name), writeCache(name, value), readCache(name) | Broker injects the bound session |
-| kernel.router | Same safe Router methods as router | Broker injects the bound session for session-owned operations |
+| kernel.router | Same safe Router methods as router, including toolboxNodes() and registerToolboxNodes(definitions) | Broker injects the bound session for session-owned operations |
 | kernel.objects | get(scope, name, scopeId?), set(scope, name, value, scopeId?), delete(scope, name, scopeId?) | Broker injects the bound session |
+| i18n | locale, available, has(key), t(key, values?), subscribe(listener) | Package-owned locale catalogs; follows the system language and updates open app windows live |
+
+The `i18n` object is provided locally by the sandbox runtime and does not cross the RPC broker. On mount, the supervisor loads the installed package's signed `locales/{locale}.json` catalog and its declared default fallback. `i18n.t("section.key", values)` resolves the active catalog, `i18n.has(key)` checks the active/fallback catalogs, and `i18n.subscribe(listener)` receives live system-language changes. Locale files are read only when the language is declared by the package manifest; undeclared tags are denied. Apps should render labels through `core.i18n.t(...)` and subscribe when the UI must update while remaining open.
 
 Each exposed method has a declared argument schema. The broker fails closed when an API shape contains a method without a schema. It validates exact argument count, required/optional properties, unknown properties, primitive types, enum/pattern/range constraints, recursive payload depth, plain-object prototypes, dense arrays, cycles, and a 1 MiB structured payload limit. Global RPC limits are 120 requests per second and 32 arguments per call.
 
+`router.toolboxNodes()` requires `system-api.dynarouter.read`. `router.registerToolboxNodes()` requires `system-api.dynarouter.node.register`; the first ten owned nodes fit the safe install default, while additional nodes require a separate `system-api.dynarouter.nodes.bulk-register` permission request. Pending bulk approval does not commit nodes and is not logged as an operation commit.
+
+Root Console is a separate trusted base-image UI (`com.system.root-console`), mounted by the desktop supervisor rather than through the `.bap` iframe. It starts in **Sandbox** mode. The MD3 segmented selector requests `system-api.root.console` only after the user selects **Root**; every command rechecks the grant immediately before calling the internal `core.rootConsole.execute(session, source)`. Returning to Sandbox or closing the window revokes the grant. The method accepts only the exact built-in Root Console session (`uid=system`, `/priv-app`, strict isolation) with that grant; it is not in the standard application Core facade, `.bap` RPC allowlist or iframe API. Before host-realm execution, the trusted Core computes SHA-256 over the UTF-8 source and waits for the HMAC-linked durable audit barrier; it records source hash and byte count, never source text. Completion/error is audited with duration and result status. If the pre-execution audit cannot be committed, code does not run. Sandbox commands run in a disposable Worker hosted by a nested opaque-origin iframe (`sandbox=allow-scripts`) with CSP denying network, nested frames, forms and remote resources; a private result MessagePort prevents user code from forging the output channel, and an eight-second watchdog terminates the Worker. Browser Worker memory is not given a portable hard quota. Root mode is browser host-realm JavaScript, not an operating-system shell, and may access page-visible globals or block the tab with non-yielding synchronous code.
+
 Callback-bearing APIs (for example network.attachHandler, Router handler registration and Window Manager registration) are not serialized as fake function names and are not exposed through this standard RPC facade. They require a separate reverse-callback contract before they can cross the sandbox boundary.
+
+## Kernel Process Resources and Resource Monitor (0.9.x prototype)
+
+Every Kernel app session owns a process descriptor. The ordinary core.process API remains process-scoped: an app can inspect its own status, reserve/release managed memory, store/read/release its own RenderObjects, and bracket explicit CPU work with beginCpuWork / finishCpuWork. Resource limits are inherited through the parent-process tree and checked by Kernel.
+
+The built-in com.system.process-monitor UI reads the bounded Kernel process inventory through its trusted, read-only system service. This keeps diagnostics available even when a user-editable VisualGraph Router path is disconnected. The system.processes Router endpoint remains registered for routed consumers. Inventory returns at most 32 compact process summaries to stay below the fixed 32 KiB RTOS envelope; Kernel rechecks the caller identity and grant, and ordinary apps cannot call the inventory.
+
+The monitor reports active work tickets, measured elapsed time in the current one-second accounting window (one-core percentage and separate quota utilization), Kernel-managed allocations, separate RenderObject memory, process age, parent/child count, failures and the last process error. Graph handler and transform-node bodies are serialized into disposable Dedicated Workers; the default watchdog is 1200 ms and each GraphExecutionEngine allows at most eight concurrent handler Workers. Worker results and context cross the boundary only via structured clone; Kernel/Core objects are not transferred. Handler code must therefore be self-contained rather than closing over supervisor objects.
+
+Measurement boundary: CPU is elapsed execution time for these isolated handlers plus explicitly bracketed cooperative work, not a physical-core/OS CPU counter. Memory is Kernel-managed allocation and RenderObject accounting, not the complete JavaScript heap per app. Browser performance.memory, where available, is a whole-tab metric. Root Console's explicitly granted Root mode remains host-realm JavaScript and can still block the tab; its Sandbox mode uses a disposable Worker.
 
 ## Kernel RTOS Router (0.8.0)
 
@@ -96,8 +154,49 @@ Trusted system services may manage the Kernel-owned RTOS runtime via Router APIs
 
 Ordinary process, processMap and NetworkService.request calls automatically use the active RTOS Worker when the runtime is attached. Internal supervisor dispatch marks the request as fromRtos to avoid recursion. Applications continue to call the normal Router/Network APIs.
 
-The current WASM code is a dispatch trampoline only; handler bodies are still executed by Kernel supervisor JavaScript. Deterministic scheduling, arbitrary graph-bytecode compilation, bypass, state transfer/reconnect and hard real-time guarantees are not part of this prototype API.
+The WASM code is a dispatch trampoline only; it does not compile arbitrary VisualGraph code to WASM bytecode. Custom Graph handler and transform-node bodies are instead serialized into disposable Dedicated Workers by the Kernel Process Resources runtime, with a 1200 ms watchdog and concurrency cap of eight. Specialized trusted UI, Network and system-service stages still execute in the Kernel supervisor. Deterministic scheduling, bypass, state transfer/reconnect and hard real-time guarantees are not part of this prototype API.
 
+Each RTOS IPC envelope is limited to 32 KiB; this is a transport envelope limit, not a file-size limit. Ordinary user files remain limited to 16 MiB, CodeSpace files to 2 MiB, and VisualGraph snapshots to 4 MiB. `core.fs.readFile()` and `writeFile()` transparently use the Kernel-owned `system.filesystem` transfer protocol for all file sizes: `beginRead/readChunk/closeRead` and `beginWrite/writeChunk/commitWrite/abortWrite`. Chunks are capped at 12 KiB to leave room for typed-array/base64 envelope overhead. File bytes stay in the trusted Router provider and never travel as one oversized IPC message; only opaque session/epoch-bound handles, offsets, lengths and bounded chunks cross IPC. Handles expire after 60 seconds, are limited to eight active transfers per session and share a 32 MiB provider staging budget. Every read chunk rechecks the current read grant; writes are staged away from the destination and become visible only after a complete atomic Kernel `writeFile` commit. An incomplete, aborted or expired write leaves the previous file unchanged. These limits are independent of the filesystem file-size quota. Third-party sandbox apps can use the same explicit `core.fs.beginRead(path)`, `readChunk(handle, offset, length)`, `closeRead(handle)`, `beginWrite(path, totalSize)`, `writeChunk(handle, offset, bytes)`, `commitWrite(handle)` and `abortWrite(handle)` methods; these are session-bound RPC methods with a 12 KiB chunk schema. The convenience sandbox `core.fs.writeFile()` RPC remains limited to 1 MiB per call, and a large `readFile()` result would still be one large sandbox response; sandbox apps must use the handle API for both large reads and writes. The handle API keeps each sandbox RPC bounded as well as each RTOS IPC envelope. Ordinary JSON objects and arrays are encoded directly; `undefined`, `BigInt`, `ArrayBuffer` and typed arrays use explicit tagged values, and a caller-supplied `$rtos` property is escaped to prevent marker spoofing. Cyclic data, exotic prototypes and unsafe property names are rejected. Natively selected `.bap` File/Blob bodies are not copied into RTOS IPC: only the trusted base-image `com.system.installer` session may pass them to the trusted `com.system.app-manager` provider on the `system.app-manager` route for preview/install/update. This narrow package-data path still runs through the compiled Router ExecutionGraph and follows normal capability/provider checks; ordinary metadata calls continue through Worker/WASM RTOS. The `ui.design` service executes its VisualGraph renderer/effects/compositor stages internally but returns only the client-facing `plugin`, `raw`, `tree`, `theme`, `effects` and `pipeline` fields; the internal compositor `RenderObject` is not duplicated over IPC. MD3 color variables are applied once at the render root rather than repeated in each VDOM node.
+
+
+## Compiled VisualGraph Router execution (0.9.x prototype)
+
+The Kernel owns the only Router instance. Trusted system services may read and commit VisualGraph through `core.kernel.router.visualGraphRead(session)` and `visualGraphCommit(session, graph, expectedGeneration)`. Apply compiles and persists an independent immutable plan for every registered Router path without checking graph topology, port types, channel compatibility or cardinality. Broken paths remain compiled and published; Runtime reports ENOTCONN only when that particular path is invoked. Healthy sibling routes remain independent. Kernel/Router/IPC/supervisor are trusted infrastructure outside VisualGraph, not graph nodes.
+
+| Runtime contract | Behaviour |
+|---|---|
+| Generic line/map path | Executes its compiled API source → service stages → result sink route plan; the trusted Kernel supervisor performs capability checks and invokes the registered service handler outside the graph. |
+| Disabled/disconnected route | Only the affected route fails with ENOTCONN; its WASM Worker is aborted and audited. Healthy sibling routes and Kernel remain operational; no previous graph output is reused. |
+| Unsupported active node | Fails with `ENOSYS`; it is never silently treated as a passthrough node. |
+| `fs.io.transform` | Runs through the compiled Router path; the Kernel retains one-shot token creation, validation, consumption and audit. |
+| `ui.design` | Executes SemanticVDOM → Renderer → optional Effects → Compositor Add → RenderObject; Renderer and Compositor are mandatory. |
+| `network.egress` | Uses the validated permission branch and ordered cache lookup → optional middleware → Kernel transport → cache commit path. |
+
+`router.status().executionGraph` exposes compiled generation/metrics to trusted system diagnostics. The RTOS Worker executes a bounded WASM dispatch trampoline; custom `handler` and `transform-node` bodies execute in disposable Dedicated Workers, while specialized trusted stage implementations execute in Kernel supervisor JavaScript. This is not arbitrary Graph-to-WASM compilation or deterministic scheduling.
+
+Example: after compiling a system graph generation, a service call remains the ordinary Router API:
+
+```js
+const result = await core.kernel.router.process(session, "audio.out.speaker", frame);
+```
+
+If the route's compiled source/Kernel/result chain is removed or disabled, the same call rejects with `ENOTCONN`; it does not invoke the registered handler out of band.
+
+## Kernel Router API nodes and graph dispatch (0.9.x prototype)
+
+`core.kernel.router.toolboxNodes(session)` includes Kernel-owned, immutable API node descriptors in addition to app-published nodes. Current built-ins include `system.device.camera.capture`, `system.device.location.read` and filesystem nodes for handle-based read/write chunks and commit, plus list/stat/remove/rename/mkdir. Each descriptor carries a `systemApi` allowlisted route/action, typed Data ports and ExecutionSignal activation/completion ports. Kernel-owned entries are not app-owned registrations and cannot be removed by an app.
+
+A `kind:"registered"` VisualGraph node executes through GraphExecutionEngine's supervisor callback. The callback validates the exact Kernel Router path/action and invokes `core.kernel.router.process()` with the authenticated app session. It does not expose a Kernel object or bypass Router/Kernel operation checks.
+
+`core.fs` uses the Kernel-owned `system.filesystem` Router path. The provider invokes the app-relative UserFilesystemApi with the original session. Kernel VFS independently rechecks files.user.read/files.user.write grants, scope, uid/app namespace and path traversal rules for every operation. This route does not grant filesystem access by itself.
+
+The current camera/location provider returns permission-selected mock fixtures. `device.camera.capture` returns one fixture frame per invocation; continuous hardware video streaming and push subscriptions are not implemented yet.
+
+## Unconditional VisualGraph compilation and live UI apply (0.9.x prototype)
+
+`visualGraphCommit()` compiles an independent immutable runtime plan for every registered Router path without checking graph topology, port types/cardinality, connectivity, execution wires, disabled nodes or cycles. The same unchecked contract is used by `compileExecutionGraph()` for standalone/nested graphs. The editor does not run a strict validation compiler before Apply. Only an unreadable envelope, a storage failure, capability denial or hard resource limit can prevent persistence. Runtime diagnoses the particular route when it is invoked and raises ENOTCONN/ENOSYS locally; sibling routes remain independent.
+
+`core.kernel.router.subscribeVisualGraph(listener)` subscribes to committed/restored generations and returns an unsubscribe callback. The active `UiDesignPipeline` replays every remembered semantic tree to its existing target mount after a graph Apply. A broken UI path clears the old mount and aborts only its route worker; no new window render request is needed to reflect the applied graph.
 
 ## Kernel Nucleus, Module Bus and durable migrations (0.8.0)
 
@@ -143,6 +242,29 @@ Applications request device access through the normal capability API:
 `core.policy.request(session, "device.location")` or
 `core.policy.request(session, "device.camera")`. A pending request appears in the
 system permission dialog; installation or a request alone never grants access.
+
+Callers that must wait for a user decision use core.policy.ensure(session, capability, scope, { timeoutMs, pollMs }).
+It reuses the same pending request and returns granted, denied, expired or pending
+when its bounded wait ends. Built-in system windows use ensureSystemPermissions()
+to continue waiting on that same request; a timeout is not interpreted as a user
+denial. Allow/Deny overlays close immediately without an intermediate saving screen.
+The Kernel coalesces identical (app, capability, scope) requests, expires unanswered
+requests after five minutes, retains terminal status for ten minutes, and caps the
+queue at eight pending requests per app/UID and 256 globally. An installed app may
+request only capabilities declared in its signed manifest; undeclared requests are
+rejected before entering the UI queue. Permission decisions accept only trusted
+browser click events (`Event.isTrusted === true`); synthetic DOM clicks are ignored.
+Permission grants and revocations use a per-app fenced lease (5-second TTL, 10-second
+maximum wait) and do not wait on the global audit flush barrier. The system.permissions
+RTOS path has a 20-second bounded call budget; system.filesystem has a 60-second bounded
+budget for durable-store hydration and filesystem lease waits; all other paths keep the
+15-second default watchdog.
+
+The system.app-manager route returns compact metadata DTOs for install/update/move and
+paginates package inventory at 12 records per response; Kernel-private quarantine snapshots
+never cross the 32 KiB RTOS IPC boundary. Larger serializable responses use a call-scoped
+Kernel-supervisor reference (16 MiB per response, 64 MiB aggregate) instead of copying the
+value through Worker/WASM memory. The 32 KiB request envelope remains enforced.
 
 For a deliberately selected mock fixture, the trusted Permissions UI stores the
 fixture ID in the grant scope. The application reads that fixture only through
@@ -216,3 +338,230 @@ env.publisherTrust is a trusted bootstrap service and is never exported through 
 The registry stores public keys only. Each record is HMAC-sealed with a non-extractable Durable State Store key; enrollment/revocation/rotation use per-publisher durable leases. A missing, revoked, usage-mismatched or modified record fails closed. BAP verification resolves dynamically enrolled keys with usage bap; the built-in release key is a separate immutable anchor.
 
 The backend is implemented; an administrative trust UI, offline root recovery and production publisher governance are not yet implemented.
+
+
+### Red-Team Lab UI recovery
+
+Red-Team Lab 1.2.1 uses the system `ui.design` route as its primary renderer and falls back to an application-local, text-only DOM dashboard if that route is unavailable. The fallback keeps audit controls and results usable; it does not add host or Kernel privileges.
+
+
+## Kernel Process API and managed heap (0.10.0)
+
+Every application session is backed by a Kernel PID. The Kernel itself has a separate PID. An application root is a process container; each opened app window receives its own child process/session; a process created with `process.spawn()` runs in a Dedicated Worker and is another child in the same PID tree. Children inherit the parent app ID, UID and isolation mode. Resource limits are capped by every ancestor.
+
+### Parent and Worker process messaging
+
+The trusted Core facade exposes core.process.send(session, childProcessId, value) to send a structured-clone payload to an active direct child Dedicated Worker. Kernel verifies the caller session and parent PID, rejects siblings/other applications, and delivers the payload through the child's private MessagePort. A Worker receives it through process.on("message", handler); it sends a response to its parent with the Worker runtime's process.send(value), which is delivered to the parent session's core.process.on(session, "message", handler). This supervisor-side method is not part of the untrusted BAP application RPC surface until callback-bearing reverse RPC is specified.
+ Trusted system UI package registration is lazy and does not create an idle root PID: its app container is created on first window launch, reused while windows remain open, and terminated after the final window closes. When the package owns a system service, the container is nested below that service in the PID tree.
+
+### Host-controlled Worker UI surface
+
+The Kernel Worker runtime exposes `process.ui` for a Worker whose parent has attached a trusted Host Compositor:
+
+```js
+await process.ui.commit({
+  tag: "main",
+  key: "resource-monitor",
+  attrs: { class: "resource-monitor", role: "main" },
+  children: ["Process inventory"]
+});
+
+process.ui.onEvent(event => {
+  if (event.action === "select-process") {
+    // event.payload contains bounded scalar input state, not a DOM Event.
+  }
+});
+```
+
+`commit(tree)` resolves only after the Host applies the transaction and acknowledges the exact next revision. `process.ui.revision` is the latest acknowledged revision. Commits are serialized and limited to 512 KiB; the Host validates a bounded safe VDOM subset before DOM mutation. The Host returns compact delegated event descriptors (`action`, `nodeId`, `eventType`, `revision`, scalar `payload`). The Worker never receives DOM nodes, `document`, Window objects or event callbacks. Errors include `EINVAL`/`EACCES` for invalid trees, `EFBIG` for oversized transactions, `EPROTO` for a mismatched ACK, `ETIMEDOUT` for a missing ACK, and `ESTALE` after process/surface shutdown. This API requires a parent Host Compositor adapter; it is not automatically attached to every Worker or ordinary BAP iframe.
+
+
+### Starting a process with parameters
+
+The application Core facade exposes `process.spawn(descriptor)`. The descriptor requires `name` and a same-origin `entryUrl`; `args` and `resourceLimits` are optional.
+
+```js
+const child = await core.process.spawn({
+  name: "image-indexer",
+  entryUrl: "/apps/com.example.viewer/workers/indexer.js",
+  args: {
+    jobId: "job-42",
+    mode: "incremental",
+    sources: ["photos", "documents"],
+    options: { recursive: true, batchSize: 64 },
+    bytes: new Uint8Array([0, 7, 127, 255])
+  },
+  resourceLimits: {
+    memoryBytes: 32 * 1024 * 1024,
+    renderMemoryBytes: 4 * 1024 * 1024,
+    cpuBudgetMsPerSecond: 100,
+    maxChildProcesses: 2,
+    maxDepth: 4
+  }
+});
+
+console.log(child.processId);
+```
+
+The Kernel structured-clones the argument payload before crossing the process boundary. Plain objects, arrays, finite numbers, strings, booleans, null, ArrayBuffer and typed arrays are supported. Cycles, accessors, prototype-sensitive keys and payloads over 1 MiB are rejected before the Worker is created. The child receives the same cloned value as both `process.args` and the `args` property of its entry function:
+
+```js
+export default async function run({ process, args, appId, pid }) {
+  // args.jobId === "job-42"
+  // process.args is the same launch payload.
+  process.on("SIGTERM", () => process.exit(143));
+}
+```
+
+The Worker entry may instead export a named `run` function. The Worker runtime is module-based; entry code must be accessible from the same origin (or a same-origin Blob URL).
+
+### Lifecycle and signals
+
+- `process.pid`, `process.appId` and `process.args` identify the current Worker process and its startup payload.
+- `process.on(signal, handler)` registers a signal handler. Supported signals are `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGCHLD` and the child-message event `message`.
+- `process.signal(pid, signal)` / `process.kill(pid, signal)` may target only descendants in the caller's own process tree. A process cannot signal siblings, ancestors or the Kernel.
+- `SIGKILL` is uncatchable and terminates the target Worker immediately. `SIGTERM` and other catchable signals are delivered to handlers; absent a handler, the runtime applies the default exit behavior.
+- `process.exit(code)` terminates the current process. The Kernel revokes its session, terminates descendants, releases tracked resources and notifies the parent with `SIGCHLD` and exit details.
+- A Worker can send structured-clone-safe messages to its parent with `process.send(value)`; the parent receives them with `process.on("message", handler)`.
+
+### Managed JavaScript heap and resource reporting
+
+Each process owns a Kernel-accounted heap arena. The Core facade provides `process.heap.allocate/write/read/store/load/release` (and the corresponding `heapAllocate` methods). Allocations reserve actual ArrayBuffer storage and are attributed to the allocating PID. The Kernel enforces the process and ancestor memory quotas, tracks current bytes, peak bytes and allocation count, and releases allocations on process exit.
+
+The Resource Monitor reports these managed heap allocations separately from RenderObject memory and other Kernel-accounted memory. This is not a claim that the browser exposes the complete V8/SpiderMonkey heap for each iframe or Worker; it does not. Ordinary engine objects that were not allocated through the managed heap API are not included.
+
+CPU percentage is calculated from measured synchronous JavaScript execution segments (mount, event handlers, timers and explicit Worker callback measurements). Asynchronous in-flight work is reported separately from measured CPU. This is a runtime accounting metric, not an operating-system scheduler counter; microtask continuations and engine/JIT overhead are not fully observable per app in a browser.
+
+### Resource Monitor inventory transport
+
+The process inventory is restricted to the privileged Resource Monitor capability. Each Router response contains at most 32 process records so the encoded RTOS IPC payload remains below 32 KiB. Responses contain `offset`, `nextOffset`, `total` and `truncated`; the UI fetches pages and assembles the current active process list. The process table itself is capped at 4096 active entries.
+
+The browser process model is a Kernel-managed runtime abstraction, not a claim that each app PID is a separate operating-system process. Dedicated Worker children have their own JavaScript execution context and can be terminated independently. App-window processes use the isolated window/sandbox runtime.
+
+
+### Private Worker control channel and close normalization (0.10.1)
+
+Dedicated Worker processes receive one transferred `MessagePort` during the initial `START` bootstrap. After bootstrap, all Kernel control traffic uses that private port: signals, RPC requests/results, child messages, execution samples, READY, FAULT and EXIT. The Kernel does not consume ordinary `Worker.message` events as process-control frames. Application calls to global `postMessage()` therefore cannot forge a Kernel EXIT, FAULT or CPU sample. Native port methods used by the runtime are captured before importing application code.
+
+The Worker runtime also owns `WorkerGlobalScope.close()`. A direct application call to `self.close()` is normalized into a process EXIT, rejects pending RPC promises and releases the process tree through the normal Kernel termination path. `process.exit(code)` remains the explicit exit API.
+
+
+### Trusted operating-system process start
+
+The desktop supervisor launches application roots, system-service roots, authorization sessions and window child processes through the Kernel-owned `systemServices.processStart(descriptor)` entry point. This is a trusted supervisor API and is not exposed to ordinary applications. Applications create their own descendants with `core.process.spawn(descriptor)`.
+
+`processStart` applies the same argument cloning and process identity checks as `createSession`: a child must inherit app ID, UID and isolation mode from its parent; a non-Kernel caller cannot create a `kernel` PID. The Kernel PID is created only by Kernel bootstrap. The supervisor uses the returned session to bind the child runtime and its `process.args`.
+
+### Resource Monitor accuracy and enforcement (0.10.4)
+
+The monitor keeps distinct resource classes separate:
+
+- Managed Heap is the exact byte length of Kernel-owned, zero-initialized ArrayBuffer arenas allocated through process.heap. The Kernel checks the current process and every ancestor quota before reserving the buffer. A quota violation returns EDQUOT before allocation; an actual ArrayBuffer allocation failure returns ENOMEM. Releasing the heap handle or exiting the process frees the backing buffer.
+- Memory quota usage is the Kernel's exact accounting of explicit reservations and managed heap allocations. It is not a measurement of total process RSS and includes Managed Heap; do not add these two counters together.
+- RenderObject payload is the UTF-8 serialized size used by the RenderObject quota. It is a logical data quota, not a physical-memory meter.
+- The V8 renderer reading uses Chromium's performance.memory fields (usedJSHeapSize, totalJSHeapSize and jsHeapSizeLimit) when exposed. It describes the shared page/renderer heap and is deliberately not attributed to individual Kernel PIDs. Unsupported browsers show unavailable, not zero.
+
+App windows and their Workers are logical Kernel processes inside one browser renderer. The browser does not expose exact per-iframe/per-Worker RSS or a complete engine heap per app. Therefore the monitor never divides shared renderer memory across those PIDs or invents per-process physical-memory values.
+
+Measured synchronous JavaScript samples are checked against the process CPU budget and every ancestor's budget. A window process that exceeds its measured budget is terminated by Kernel with exit code 152; Worker samples that exceed budget are signalled through the private process channel. This remains a browser-runtime CPU accounting mechanism, not OS scheduler CPU time.
+
+
+### Dedicated Worker execution watchdog (0.10.5)
+
+Before a measured synchronous callback, process-worker-runtime emits EXECUTION_START with a monotonically increasing slice ID on the private Kernel MessagePort. The Kernel computes the remaining CPU budget after accounting for the process and every ancestor, then arms its own watchdog timer. EXECUTION_END cancels the timer and the Kernel records elapsed time using its own monotonic clock; a Worker that does not return before the remaining budget expires is terminated by the supervisor with exit code 152. Overlapping, duplicate or unmatched execution frames fail closed. Nested synchronous listeners/timers share the outer slice.
+
+This is callback-boundary enforcement, not a preemptive OS scheduler. A Dedicated Worker is independently terminable because it has a separate execution context. An app-window iframe still runs on the shared renderer main thread: a synchronous infinite loop can block both shell and watchdog. Promise continuations/microtasks and engine/JIT work are not fully observable. The Resource Monitor therefore reports execution.context, preemptible and enforcement for each PID and does not present iframe limits as hard isolation.
+
+The inventory DTO retains this descriptor from KernelProcessManager.status(). The monitor renders a PID tree and bounded rolling CPU/Managed Heap samples; histories reset when the monitor session is disposed or the process leaves the active inventory.
+
+### System Design API: N-position switches, dialogs and popup portals
+
+Trusted system applications use the shared `core.design` facade. Applications provide semantic trees from `modules/semantic-components.js`; the system Design runtime owns DOM creation, portal placement, keyboard/focus behavior, action forwarding and cleanup. An application must not create a parallel modal root or attach one-off listeners to rendered popup buttons.
+
+```js
+import { NSwitch, Dialog, Popup, Row, Button } from "../../modules/semantic-components.js";
+
+const level = NSwitch({
+  label: "Security level",
+  fieldKey: "security-mode",
+  appId: "com.example.editor",
+  value: "isolation",
+  options: [
+    { value: "quarantine", label: "Quarantine" },
+    { value: "isolation", label: "Isolation" },
+    { value: "elevated", label: "Elevated" },
+    { value: "root", label: "Root", disabled: true },
+    { value: "system", label: "System", disabled: true }
+  ]
+});
+
+const dialog = Dialog({
+  title: "Confirm security change",
+  body: "The new profile will apply at the next launch.",
+  alert: true,
+  dismissOnEscape: true,
+  dismissOnOutside: false
+}, [Row([
+  Button({ label: "Cancel", action: "security-cancel" }),
+  Button({ label: "Confirm", action: "security-confirm", appId: "com.example.editor" })
+])]);
+
+const popup = await core.design.openDialog(dialog, appRoot, session);
+// Update the same portal without losing its owner or focus scope.
+await popup.update(Dialog({ title: "Confirm security change", body: "One final confirmation." }, []));
+popup.close();
+```
+
+`NSwitch` accepts 2–12 unique values with non-empty labels. It renders a single moving selection indicator, exposes a `radiogroup`/`radio` accessibility tree, and supports click, Space/Enter through native buttons and Arrow/Home/End keyboard navigation. `fieldKey`, `appId` and option values are stable scalar data; no application callback or DOM object crosses the Design boundary. `SegmentedControl` remains available for conventional independent choice groups.
+
+The Design popup API is:
+
+- `core.design.openPopup(tree, target, session, options)` — creates a system-owned portal and returns a handle `{ id, update(tree), close() }`. A semantic `Popup` tree can be supplied directly; other component trees are embedded inside one automatically.
+- `core.design.openDialog(dialogTree, target, session, options)` — modal specialization that requires a semantic `Dialog` tree.
+- `core.design.updatePopup(handle, tree, session)` and `core.design.closePopup(handle, session)` — explicit handle operations, with exact owner-session validation.
+
+A popup handle can be passed as `target` to `openPopup` to create a nested popup inside that portal. A nested popup inherits the parent's session; another session receives `EACCES`. Closing a parent closes its descendants. Escape/outside dismissal is independently configurable. Tab is trapped within the active popup and focus returns to its previous element when closed. The modal host is responsive and honors reduced-motion preferences.
+
+The Design runtime forwards semantic UI events to the target passed to `openPopup`/`openDialog`, including when the rendered controls are portalled outside the application's DOM subtree:
+
+- `baklava:design-action` — detail `{ action, appId, originalEvent }` for semantic Buttons.
+- `baklava:design-nswitch` — detail `{ fieldKey, appId, value, originalEvent }` for N-switch options and keyboard changes.
+- `baklava:design-change` — detail `{ fieldKey, value, originalEvent }` for semantic fields.
+- `baklava:design-dismiss` — detail includes popup ID and dismissal reason.
+
+`originalEvent` is the original browser event, not a synthetic replacement. Security-sensitive confirmation handlers must require `originalEvent.isTrusted === true` and independently validate the requested operation in the privileged service/Kernel route. The Design event bridge is an interaction transport, never an authorization grant. Popup close and owner-session teardown remove portal surfaces, pending render revisions, and nested descendants.
+
+The five Permission Manager security profiles are `quarantine`, `isolation`, `elevated`, `root`, and `system`. Changing a profile uses the trusted `system.permissions` `security-mode` action. Elevated/Root/System require explicit in-app confirmation; Root/System require `/priv-app`. The Kernel recalculates requested and auto-granted capabilities from the installed manifest, seals the resulting package descriptor and grants, writes them atomically, records an audit event, and invalidates every process session created under the previous profile. New policy takes effect on the next launch. Base-image/system BAPs cannot be reprofiled through this user-app control.
+
+
+### Application Design bridge (sandboxed BAP)
+
+An ordinary BAP may request `ui.design` in its signed `manifest.json`. Only manifests which declare that capability receive the sandbox `core.design` facade. The supervisor binds the bridge to the application window's host-owned content root and the exact authenticated Kernel process session; application code never receives a host DOM node, a DesignPipeline instance, or a caller-selected mount target. Kernel/Router still checks `ui.design` when a popup is rendered, and applications should use `core.policy.ensure("ui.design")` before opening a dialog.
+
+```js
+const popup = await core.design.openDialog({
+  kind: "component", component: "Dialog",
+  props: { title: "Create folder", dismissOnEscape: true },
+  children: [
+    { kind: "component", component: "TextField", props: { label: "Name", fieldKey: "folder-name" }, children: [] },
+    { kind: "component", component: "Button", props: { label: "Create", action: "confirm" }, children: [] }
+  ]
+});
+
+const unsubscribe = core.design.onEvent(event => {
+  if (!event.trusted) return;
+  if (event.type === "baklava:design-change" && event.fieldKey === "folder-name") {
+    currentName = String(event.value ?? "");
+  }
+  if (event.type === "baklava:design-action" && event.action === "confirm") {
+    void popup.close();
+  }
+  if (event.type === "baklava:design-dismiss") {
+    void popup.close();
+  }
+});
+```
+
+The sandbox API exposes `openPopup(tree, options?)`, `openDialog(dialogTree, options?)`, `updatePopup(handleOrId, tree)`, `closePopup(handleOrId)`, and `onEvent(listener)`. Open methods return an opaque `{ id, update(tree), close() }` handle. `options.parentId` may name another popup handle owned by the same app to create an embedded/nested popup; the host resolves that ID to a real system handle, rejects stale/foreign handles, and recursively closes descendants. Placement/size/parent targets cannot be supplied as DOM selectors. Each application is limited to 32 live popup handles.
+
+The event sideband forwards only bounded scalar fields (`action`, `appId`, `fieldKey`, `value`, `popupId`, `reason`) plus `trusted`. It does not forward the original DOM event, a DOM reference, or arbitrary event properties across the sandbox MessagePort. A `trusted` UI event is evidence of a real browser interaction, not an authorization grant: the app/service must still validate permissions and operation scope independently. Popup handles are owned by the app session and are cleaned up when the owning window closes.

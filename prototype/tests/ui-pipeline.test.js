@@ -1,12 +1,17 @@
 import test from "node:test";
+import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import {
-  createDesignShowcase, Dialog, Text, Select, Divider, Button, Column, Row
+  createDesignShowcase, Dialog, AnchoredDialog, Text, Select, Divider, Button, Column, Row,
+  SegmentedControl, CodeBlock, EditorField, NSwitch, Popup
 } from "../modules/semantic-components.js";
 import { springKeyframes } from "../modules/animation.js";
 import { UiDesignPipeline } from "../modules/ui-design.js";
+import { encodeRtosEnvelope } from "../modules/rtos-wire-format.js";
+import { graphSchema, createVisualGraph } from "../modules/graph-model.js";
+import { compileVisualGraph, executeUiDesignPlan } from "../modules/visual-graph-runtime.js";
 
 async function createDesignEnvironment() {
   const env = createPrototypeEnvironment();
@@ -21,7 +26,57 @@ async function createDesignEnvironment() {
   return { env, dispose };
 }
 
-test("ui.design is a sequential line: semantic tree → renderer → optional effect handler → output", async () => {
+test("UI pipeline compiles actual graph stages and rejects a disconnected post-compositor edge at invocation", async () => {
+  const active = compileVisualGraph(graphSchema, 17);
+  assert.equal(active.uiDesign.enabled, true);
+  assert.deepEqual(active.uiDesign.stages
+    .filter(stage => stage.operation)
+    .map(stage => stage.operation), ["renderer", "compositor-add", "display.effects"]);
+  const disconnected = structuredClone(graphSchema);
+  disconnected.edges = disconnected.edges.filter(edge =>
+    !(edge.from === "ui-compositor" && edge.to === "ui-effects" && edge.channel === "data")
+  );
+  const rejected = compileVisualGraph(disconnected, 18);
+  assert.equal(rejected.uiDesign.enabled, true);
+  assert.equal(Object.hasOwn(rejected.uiDesign, "runtimeReady"), false,
+    "compilation does not evaluate whether the route is executable");
+  await assert.rejects(
+    executeUiDesignPlan(rejected, {}, {
+      render: value => value,
+      effects: value => value,
+      compositorBase: () => ({}),
+      compositorAdd: (_base, addition) => addition
+    }),
+    error => error.code === "ENOTCONN"
+  );
+});
+
+test("system Display Effects is a required post-compositor stage and emits an unmodified frame when filters are disabled", async () => {
+  const calls = [];
+  const result = await executeUiDesignPlan(compileVisualGraph(graphSchema), { component: "Root" }, {
+    render: async value => { calls.push("renderer"); return { tree: value, effects: [] }; },
+    compositorBase: async (stage, graph) => {
+      const baseInput = stage.inputs.find(input => input.inputIndex === 0);
+      const baseNode = graph.nodes.find(node => node.id === baseInput.nodeId);
+      calls.push("base:" + baseNode.id);
+      return structuredClone(baseNode.constantValue);
+    },
+    compositorAdd: async (base, addition) => {
+      calls.push("compositor");
+      return { ...addition, composited: true,
+        renderObject: { ...base, children: [addition.tree] }, pipeline: ["compositor.add"] };
+    },
+    effects: async value => {
+      calls.push("display-effects");
+      return { kind: "DisplayFrame", ...value, effects: [] };
+    }
+  });
+  assert.deepEqual(calls, ["renderer", "base:ui-render-base", "compositor", "display-effects"]);
+  assert.equal(result.kind, "DisplayFrame");
+  assert.deepEqual(result.effects, []);
+});
+
+test("ui.design is a sequential graph: renderer → compositor → system display effects → screen", async () => {
   const { env, dispose } = await createDesignEnvironment();
   try {
     await env.core.design.setEffect("effects.grayscale", true);
@@ -29,10 +84,21 @@ test("ui.design is a sequential line: semantic tree → renderer → optional ef
     const result = await env.modules.router.process(env.systemSession, "ui.design", tree);
     assert.equal(result.plugin, "com.system.md3");
     assert.equal(result.raw, false);
-    assert.ok(result.tokenMap["md.sys.color.primary"]);
+    assert.ok(result.theme["--md-sys-color-primary"]);
+    assert.equal(Object.hasOwn(result, "tokenMap"), false);
+    assert.equal(typeof result.renderObject.objectId, "string");
+    assert.ok(result.renderObject.bytes > 0);
+    const storedRenderObject = await env.core.process.readRenderObject(
+      env.systemSession, result.renderObject.objectId
+    );
+    assert.equal(storedRenderObject.kind, "RenderObject");
+    assert.equal(storedRenderObject.children.length, 1);
+    assert.ok((await env.core.process.status(env.systemSession)).renderMemory.usedBytes > 0);
+    assert.equal(result.kind, "DisplayFrame");
     assert.deepEqual(result.effects, ["grayscale"]);
+    assert.equal(result.kind, "DisplayFrame");
     assert.deepEqual(result.pipeline, [
-      "ui.api", "renderer", "effects.handler", "compositor.add"
+      "ui.api", "renderer", "compositor.add", "display.effects"
     ]);
     const route = env.modules.router.list().find(item => item.id === "ui.design");
     assert.equal(route.kind, "line");
@@ -41,7 +107,34 @@ test("ui.design is a sequential line: semantic tree → renderer → optional ef
   } finally { dispose?.(); }
 });
 
-test("ui.design: com.system.bare swaps renderer while effects remain a later serial stage", async () => {
+test("system Display Effects applies a real filter to the finished surface before screen attachment", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  try {
+    const documentRef = new FakeDocument();
+    const mount = new FakeElement("div", documentRef);
+    const design = new UiDesignPipeline({
+      router: env.modules.router, session: env.systemSession, documentRef
+    });
+    const tree = createDesignShowcase("#6750a4");
+    await design.setEffect("effects.grayscale", true);
+    const rendered = await design.render(tree, mount, env.systemSession);
+    const surface = mount.children[0];
+    assert.equal(rendered.rendered, true);
+    assert.equal(surface.style.filter, "grayscale(1)");
+    assert.equal(surface.dataset.displayEffects, "grayscale");
+    assert.equal(mount.dataset.displayEffects, "grayscale");
+    assert.deepEqual(rendered.pipeline, [
+      "ui.api", "renderer", "compositor.add", "display.effects", "display.present"
+    ]);
+    await design.setEffect("effects.grayscale", false);
+    const nextSurface = mount.children[0];
+    assert.equal(nextSurface.style.filter, "");
+    assert.equal(nextSurface.dataset.displayEffects, "");
+    design.dispose();
+  } finally { dispose?.(); }
+});
+
+test("ui.design: com.system.bare swaps renderer while post-compositor display effects remain active", async () => {
   const { env, dispose } = await createDesignEnvironment();
   try {
     await env.core.design.setThemeHandler("com.system.bare");
@@ -53,7 +146,7 @@ test("ui.design: com.system.bare swaps renderer while effects remain a later ser
     assert.equal(result.tree.children.length, tree.children.length);
     assert.deepEqual(result.effects, []);
     assert.deepEqual(result.pipeline, [
-      "ui.api", "renderer", "effects.handler", "compositor.add"
+      "ui.api", "renderer", "compositor.add", "display.effects"
     ]);
   } finally { dispose?.(); }
 });
@@ -66,36 +159,278 @@ test("ui.design: MD3 seed reconfigures the WASM-generated palette through system
     await env.core.design.setSeed("#006c4c");
     const second = await env.modules.router.process(env.systemSession, "ui.design", tree);
     assert.notEqual(
-      first.tokenMap["md.sys.color.primary"],
-      second.tokenMap["md.sys.color.primary"]
+      first.theme["--md-sys-color-primary"],
+      second.theme["--md-sys-color-primary"]
     );
   } finally { dispose?.(); }
 });
 
+
+class FakeCustomEvent {
+  constructor(type, options = {}) {
+    this.type = type;
+    this.detail = options.detail;
+    this.bubbles = options.bubbles === true;
+    this.cancelable = options.cancelable === true;
+    this.defaultPrevented = false;
+  }
+  preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+}
 
 class FakeElement {
   constructor(tagName, ownerDocument) {
     this.tagName = String(tagName).toUpperCase();
     this.ownerDocument = ownerDocument;
     this.children = [];
+    this.parentElement = null;
     this.dataset = {};
     this.attributes = {};
     this.className = "";
     this.value = "";
     this.disabled = false;
-    this.style = { setProperty() {} };
+    this.tabIndex = 0;
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
+    this.scrollHeight = 0;
+    this.scrollWidth = 0;
+    this.clientHeight = 0;
+    this.clientWidth = 0;
+    this.hidden = false;
+    this.listeners = new Map();
+    this.style = { setProperty(name, value) { this[name] = String(value); } };
     this.classList = {
-      toggle() {}, add() {}, remove() {}
+      add: (...names) => { const set = new Set(this.className.split(/\s+/).filter(Boolean)); names.forEach(name => set.add(name)); this.className = [...set].join(" "); },
+      remove: (...names) => { const set = new Set(this.className.split(/\s+/).filter(Boolean)); names.forEach(name => set.delete(name)); this.className = [...set].join(" "); },
+      toggle: (name, force) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        const enabled = force === undefined ? !set.has(name) : Boolean(force);
+        if (enabled) set.add(name); else set.delete(name);
+        this.className = [...set].join(" ");
+        return enabled;
+      }
     };
   }
-  append(...items) { this.children.push(...items); }
-  appendChild(item) { this.children.push(item); return item; }
-  replaceChildren(...items) { this.children = items; }
+  append(...items) { for (const item of items) this.appendChild(item); }
+  appendChild(item) {
+    item.parentElement?.removeChild?.(item);
+    item.parentElement = this;
+    this.children.push(item);
+    return item;
+  }
+  removeChild(item) {
+    const index = this.children.indexOf(item);
+    if (index >= 0) this.children.splice(index, 1);
+    item.parentElement = null;
+    return item;
+  }
+  remove() { this.parentElement?.removeChild?.(this); }
+  replaceChildren(...items) {
+    for (const item of this.children) item.parentElement = null;
+    this.children = [];
+    this.append(...items);
+  }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  contains(item) {
+    for (let cursor = item; cursor; cursor = cursor.parentElement) if (cursor === this) return true;
+    return false;
+  }
+  matches(selector) {
+    const selectors = String(selector).split(",").map(item => item.trim());
+    return selectors.some(item => {
+      if (item === "*") return true;
+      if (item === "[data-design-anchor]") return Boolean(this.dataset.designAnchor);
+      if (item === "[data-nswitch-option='true']") return this.dataset.nswitchOption === "true";
+      if (item === "[data-graph-field]") return Boolean(this.dataset.graphField);
+      if (item === ".md3-dialog-backdrop") return this.className.split(/\s+/).includes("md3-dialog-backdrop");
+      if (item === ".md3-dialog-surface") return this.className.split(/\s+/).includes("md3-dialog-surface");
+      if (item === ".md3-popup-root") return this.className.split(/\s+/).includes("md3-popup-root");
+      if (item === ".md3-popup-host") return this.className.split(/\s+/).includes("md3-popup-host");
+      if (item === ".md3-nswitch") return this.className.split(/\s+/).includes("md3-nswitch");
+      if (item === "button[data-component='Button'][data-action]") return this.tagName === "BUTTON" && this.dataset.component === "Button" && Boolean(this.dataset.action);
+      if (item === "button:not(:disabled)") return this.tagName === "BUTTON" && !this.disabled;
+      if (item === "input:not(:disabled)") return this.tagName === "INPUT" && !this.disabled;
+      if (item === "select:not(:disabled)") return this.tagName === "SELECT" && !this.disabled;
+      if (item === "textarea:not(:disabled)") return this.tagName === "TEXTAREA" && !this.disabled;
+      if (item === "[href]") return Boolean(this.attributes.href);
+      if (item === "[tabindex]:not([tabindex='-1'])") return Object.hasOwn(this.attributes, "tabindex") && this.attributes.tabindex !== "-1";
+      return false;
+    });
+  }
+  closest(selector) {
+    for (let cursor = this; cursor; cursor = cursor.parentElement) if (cursor.matches?.(selector)) return cursor;
+    return null;
+  }
+  querySelectorAll(selector) {
+    const result = [];
+    const visit = parent => {
+      for (const child of parent.children || []) {
+        if (child.matches?.(selector) || selector === "*") result.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return result;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) || [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter(item => item !== listener));
+  }
+  dispatchEvent(event) {
+    if (!event.target) event.target = this;
+    for (const listener of this.listeners.get(event.type) || []) listener.call(this, event);
+    if (event.bubbles && this.parentElement) this.parentElement.dispatchEvent(event);
+    return !event.defaultPrevented;
+  }
+  getClientRects() { return [{}]; }
+  focus() { this.ownerDocument.activeElement = this; }
 }
+
 class FakeDocument {
+  constructor() {
+    this.listeners = new Map();
+    this.activeElement = null;
+    this.defaultView = {
+      CustomEvent: FakeCustomEvent,
+      getComputedStyle: element => ({
+        overflowY: element.style?.overflowY || "visible",
+        overflowX: element.style?.overflowX || "visible"
+      })
+    };
+    this.body = new FakeElement("body", this);
+  }
   createElement(tagName) { return new FakeElement(tagName, this); }
+  createElementNS(namespace, tagName) {
+    assert.equal(namespace, "http://www.w3.org/2000/svg");
+    return new FakeElement(tagName, this);
+  }
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) || [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter(item => item !== listener));
+  }
+  dispatchEvent(event) {
+    for (const listener of this.listeners.get(event.type) || []) listener.call(this, event);
+    return !event.defaultPrevented;
+  }
 }
+
+
+test("EditorField is a shared system UI component rendered with one camera viewport and scene", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("div", documentRef);
+  const design = new UiDesignPipeline({
+    router: env.modules.router, session: env.systemSession, documentRef
+  });
+  try {
+    const semanticField = EditorField({ label: "Dataflow graph" });
+    assert.equal(semanticField.component, "EditorField");
+    assert.equal(semanticField.props.label, "Dataflow graph");
+    const result = await design.render(semanticField, mount, env.systemSession);
+    assert.equal(result.rendered, true);
+    const field = mount.children[0];
+    assert.equal(field.dataset.designComponent, "EditorField");
+    assert.equal(field.dataset.systemUiComponent, "EditorField");
+    const viewport = field.children[0];
+    const extent = viewport.children[0];
+    const scene = extent.children[0];
+    assert.equal(viewport.dataset.editorFieldViewport, "true");
+    assert.equal(extent.dataset.editorFieldExtent, "true");
+    assert.equal(scene.dataset.editorFieldScene, "true");
+    assert.equal(scene.children.length, 2);
+    assert.equal(scene.children[0].tagName, "SVG");
+    assert.equal(scene.children[1].dataset.editorFieldNodes, "true");
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
+
+test("broken ui.design aborts only its WASM thread, audits ENOTCONN and renders an empty result", async t => {
+  const env = createPrototypeEnvironment({
+    documentRef: null,
+    rtosWorkerCtor: Worker,
+    rtosCallTimeoutMs: 2000
+  });
+  const serviceSession = env.kernel.createSession({
+    appId: "com.system.design", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(serviceSession, "ui.design");
+  env.systemServices.grantBuiltin(serviceSession, "system.ui-design");
+  const disposeService = await startDesignService({ core: env.core, session: serviceSession });
+  const editorSession = env.kernel.createSession({
+    appId: "com.system.dynarouter.ui", uid: "system"
+  });
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.read");
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.edit");
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("div", documentRef);
+  const design = new UiDesignPipeline({
+    router: env.modules.router,
+    session: env.systemSession,
+    documentRef
+  });
+  t.after(() => {
+    disposeService?.();
+    env.rtosRuntime?.dispose();
+    env.kernel.disposeSessions?.();
+  });
+
+  const graph = createVisualGraph(env.core.router.list());
+  const firstCommit = await env.core.router.visualGraphCommit(editorSession, graph, 0);
+  assert.equal(firstCommit.visualGraphPlan.routes["ui.design"].enabled, true);
+
+  const firstRender = await design.render({
+    kind: "component", component: "Text", props: { value: "previous render" }, children: []
+  }, mount, env.systemSession);
+  assert.equal(firstRender.rendered, true);
+  assert.equal(mount.children.length, 1);
+  assert.ok(env.rtosRuntime.status().threads.some(thread => thread.routePath === "ui.design"));
+
+  const broken = structuredClone(graph);
+  broken.edges = broken.edges.filter(edge =>
+    !(edge.from === "ui-compositor" && edge.to === "ui-effects" &&
+      edge.channel === "execution")
+  );
+  const applied = await env.core.router.visualGraphCommit(editorSession, broken, firstCommit.generation);
+  assert.equal(applied.generation, firstCommit.generation + 1);
+  assert.equal(applied.visualGraphPlan.routes["ui.design"].enabled, true);
+  assert.equal(Object.hasOwn(applied.visualGraphPlan.uiDesign, "runtimeReady"), false);
+
+  const result = await design.render({
+    kind: "component", component: "Text", props: { value: "must not render" }, children: []
+  }, mount, env.systemSession);
+  assert.equal(result, null);
+  assert.deepEqual(mount.children, [], "old RenderObject must be removed, not reused");
+  assert.equal(mount.dataset.designPlugin, "");
+  assert.equal(env.rtosRuntime.status().threads.some(thread => thread.routePath === "ui.design"), false);
+
+  const abortRecord = env.kernel.audit.find(entry =>
+    entry.type === "router.thread.abort" &&
+    entry.detail?.code === "ENOTCONN" &&
+    String(entry.detail?.message || "").startsWith("Script/Thread ") &&
+    String(entry.detail?.message || "").endsWith(" aborted with ENOTCONN")
+  );
+  assert.ok(abortRecord, "Kernel audit must contain the exact thread abort record");
+
+  // A sibling service path still dispatches through the same Router/Kernel.
+  const sibling = await design.setSeed("#006c4c");
+  assert.equal(sibling.seed, "#006c4c");
+  assert.ok(env.rtosRuntime.status().threads.some(thread =>
+    thread.routePath === "system.ui-design"
+  ), "the sibling UI control thread remains available");
+  assert.equal(env.core.router.status().visualGraphGeneration, applied.generation);
+  assert.equal(env.core.router.status().generation > 0, true);
+});
 
 test("MD3 Router renders the permission dialog, fixture selector and action controls", async () => {
   const { env, dispose } = await createDesignEnvironment();
@@ -150,4 +485,404 @@ test("spring motion: keyframes are bounded, ordered and end at target", () => {
   assert.equal(frames.at(-1).offset, 1);
   assert.ok(Math.abs(frames.at(-1).value - 1) < 1e-8);
   assert.throws(() => springKeyframes({ duration: -1 }), RangeError);
+});
+
+
+test("MD3 serializes the palette once per tree so large screens fit the 32 KiB RTOS IPC budget", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  try {
+    const tree = {
+      kind: "component",
+      component: "Column",
+      props: {},
+      children: Array.from({ length: 48 }, (_, index) => ({
+        kind: "component",
+        component: "Card",
+        props: {
+          title: "Application " + index,
+          subtitle: "com.example.application-" + index,
+          body: "A permission overview with representative application metadata."
+        },
+        children: [
+          {
+            kind: "component",
+            component: "Text",
+            props: { value: "Requested capabilities: files, network, audio" },
+            children: []
+          },
+          {
+            kind: "component",
+            component: "Button",
+            props: { label: "Manage", action: "select-app", appId: "example-" + index },
+            children: []
+          }
+        ]
+      }))
+    };
+
+    const result = await env.modules.router.process(env.systemSession, "ui.design", tree);
+    assert.ok(result.theme["--md-sys-color-primary"]);
+    assert.equal(Object.hasOwn(result, "tokenMap"), false);
+    assert.equal(Object.hasOwn(result, "renderObject"), true);
+    assert.equal(typeof result.renderObject.objectId, "string");
+    assert.ok(result.renderObject.bytes > 0);
+    assert.equal(Object.hasOwn(result, "composited"), false);
+
+    const descendants = [];
+    const visit = node => {
+      for (const child of node.children || []) {
+        descendants.push(child);
+        visit(child);
+      }
+    };
+    visit(result.tree);
+    assert.ok(descendants.length > 100);
+    assert.ok(descendants.every(node => !Object.hasOwn(node.props || {}, "resolvedColorTokens")),
+      "palette metadata must not be duplicated into the VDOM");
+
+    const encoded = encodeRtosEnvelope(result);
+    const byteLength = new TextEncoder().encode(encoded).byteLength;
+    assert.ok(byteLength <= 32 * 1024,
+      `MD3 render response exceeds 32 KiB RTOS budget: ${byteLength} bytes`);
+    assert.deepEqual(result.pipeline, [
+      "ui.api", "renderer", "compositor.add", "display.effects"
+    ]);
+  } finally {
+    dispose?.();
+  }
+});
+
+
+test("MD3 semantic renderer supports the Root Console mode switch and code output", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  try {
+    const tree = Column([
+      SegmentedControl({
+        label: "Execution mode",
+        fieldKey: "console-mode",
+        value: "sandbox",
+        options: [
+          { value: "sandbox", label: "Sandbox" },
+          { value: "root", label: "Root" }
+        ]
+      }),
+      CodeBlock({ value: "sandbox ready", label: "Execution output" })
+    ]);
+    const documentRef = new FakeDocument();
+    const mount = new FakeElement("div", documentRef);
+    const design = new UiDesignPipeline({
+      router: env.modules.router, session: env.systemSession, documentRef
+    });
+    const result = await design.render(tree, mount, env.systemSession);
+    assert.equal(result.plugin, "com.system.md3");
+
+    const walk = element => [element, ...(element.children || []).flatMap(walk)];
+    const all = walk(mount.children[0]);
+    const segmentButtons = all.filter(item => item.dataset.segmentValue);
+    assert.deepEqual(segmentButtons.map(item => item.dataset.segmentValue), ["sandbox", "root"]);
+    assert.deepEqual(segmentButtons.map(item => item.attributes["aria-pressed"]), ["true", "false"]);
+    const code = all.find(item => item.className.includes("md3-code-block"));
+    assert.equal(code.textContent, "sandbox ready");
+    assert.equal(code.attributes["aria-label"], "Execution output");
+  } finally {
+    dispose?.();
+  }
+});
+
+
+test("ui.design releases surfaces by owner session and prunes sessions invalidated without an explicit release", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const serviceSession = env.kernel.createSession({
+    appId: "com.system.design", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(serviceSession, "ui.design");
+  env.systemServices.grantBuiltin(serviceSession, "system.ui-design");
+  const disposeService = await startDesignService({ core: env.core, session: serviceSession });
+  const editorSession = env.kernel.createSession({
+    appId: "com.system.dynarouter.ui", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.read");
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.edit");
+  const closingSession = env.kernel.createSession({
+    appId: "com.system.settings", uid: "system", sandboxMode: "strict"
+  });
+  const liveSession = env.kernel.createSession({
+    appId: "com.system.windows", uid: "system", sandboxMode: "strict"
+  });
+  const staleSession = env.kernel.createSession({
+    appId: "com.system.installer", uid: "system", sandboxMode: "strict"
+  });
+  for (const session of [closingSession, liveSession, staleSession]) {
+    env.systemServices.grantBuiltin(session, "ui.design");
+  }
+  const calls = new Map();
+  const router = {
+    ...env.modules.router,
+    process(session, ...args) {
+      calls.set(session, (calls.get(session) || 0) + 1);
+      return env.modules.router.process(session, ...args);
+    },
+    subscribeVisualGraph: env.modules.router.subscribeVisualGraph.bind(env.modules.router)
+  };
+  const documentRef = new FakeDocument();
+  const design = new UiDesignPipeline({ router, session: env.systemSession, documentRef });
+  const first = new FakeElement("div", documentRef);
+  const second = new FakeElement("div", documentRef);
+  const live = new FakeElement("div", documentRef);
+  const stale = new FakeElement("div", documentRef);
+  const tree = { kind: "component", component: "Text", props: { value: "owned surface" }, children: [] };
+  t.after(() => {
+    design.dispose();
+    disposeService?.();
+    env.rtosRuntime?.dispose();
+    env.kernel.disposeSessions?.();
+  });
+
+  await design.render(tree, first, closingSession);
+  await design.render(tree, second, closingSession);
+  await design.render(tree, live, liveSession);
+  await design.render(tree, stale, staleSession);
+  assert.equal(calls.get(closingSession), 2);
+  assert.equal(calls.get(liveSession), 1);
+  assert.equal(calls.get(staleSession), 1);
+
+  assert.throws(() => design.release(first, liveSession), error => error.code === "EACCES");
+  assert.equal(design.release(first, closingSession), true);
+  assert.equal(design.releaseSession(closingSession), 1,
+    "closing a Window releases every remaining surface owned by its process session");
+  await env.systemServices.processTerminate(closingSession, "window_closed");
+  await env.systemServices.processTerminate(staleSession, "window_closed_without_release");
+
+  const graph = createVisualGraph(env.core.router.list());
+  await env.core.router.visualGraphCommit(editorSession, graph, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.get(closingSession), 2, "released sessions are never called during graph refresh");
+  assert.equal(calls.get(liveSession), 2, "live sessions continue to refresh");
+  assert.equal(calls.get(staleSession), 2, "a missed release is attempted only once before ESTALE pruning");
+
+  const changed = structuredClone(graph);
+  changed.nodes.find(node => node.id === "ui-renderer").disabled = true;
+  await env.core.router.visualGraphCommit(editorSession, changed, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.get(closingSession), 2);
+  assert.equal(calls.get(liveSession), 3);
+  assert.equal(calls.get(staleSession), 2, "invalidated sessions are pruned after their first ESTALE");
+});
+
+test("applying a changed UI graph rerenders the current surface without a new render request", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const serviceSession = env.kernel.createSession({ appId: "com.system.design", uid: "system", sandboxMode: "strict" });
+  env.systemServices.grantBuiltin(serviceSession, "ui.design");
+  env.systemServices.grantBuiltin(serviceSession, "system.ui-design");
+  const disposeService = await startDesignService({ core: env.core, session: serviceSession });
+  const editorSession = env.kernel.createSession({ appId: "com.system.dynarouter.ui", uid: "system" });
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.read");
+  env.systemServices.grantBuiltin(editorSession, "system-api.dynarouter.edit");
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("div", documentRef);
+  const secondMount = new FakeElement("div", documentRef);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  t.after(() => {
+    design.dispose();
+    disposeService?.();
+    env.rtosRuntime?.dispose();
+    env.kernel.disposeSessions?.();
+  });
+  const graph = createVisualGraph(env.core.router.list());
+  await env.core.router.visualGraphCommit(editorSession, graph, 0);
+  const first = await design.render({
+    kind: "component", component: "Text", props: { value: "visible before apply" }, children: []
+  }, mount, env.systemSession);
+  assert.equal(first.rendered, true);
+  assert.equal(mount.children.length, 1);
+  const second = await design.render({
+    kind: "component", component: "Text", props: { value: "second mounted surface" }, children: []
+  }, secondMount, env.systemSession);
+  assert.equal(second.rendered, true);
+  assert.equal(secondMount.children.length, 1);
+
+  const changed = structuredClone(graph);
+  changed.nodes.find(node => node.id === "ui-renderer").disabled = true;
+  await env.core.router.visualGraphCommit(editorSession, changed, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(mount.children, [], "the active screen must reflect the newly applied broken renderer graph");
+  assert.deepEqual(secondMount.children, [], "every mounted surface must reflect the applied graph");
+  await env.core.router.visualGraphCommit(editorSession, graph, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(mount.children.length, 1,
+    "repairing the graph must restore the remembered UI surface without another render request");
+  assert.equal(secondMount.children.length, 1,
+    "all remembered surfaces must recover after the graph is repaired");
+});
+
+
+test("AnchoredDialog is a system Design semantic component keyed to its triggering Button", async () => {
+  const tree = Column([
+    Button({ label: "Move package", action: "move", appId: "demo.app", anchorId: "move:demo.app" }),
+    AnchoredDialog({
+      anchorId: "move:demo.app",
+      title: "Confirm move",
+      body: "Move demo.app into /priv-app?",
+      placement: "auto"
+    }, [Row([
+      Button({ label: "Cancel", action: "cancel" }),
+      Button({ label: "Confirm", action: "confirm" })
+    ])])
+  ]);
+  const { env, dispose } = await createDesignEnvironment();
+  try {
+    const documentRef = new FakeDocument();
+    const mount = new FakeElement("main", documentRef);
+    const design = new UiDesignPipeline({
+      router: env.modules.router, session: env.systemSession, documentRef
+    });
+    const result = await design.render(tree, mount, env.systemSession);
+    assert.equal(result.rendered, true);
+    const visit = (item, predicate) => {
+      if (predicate(item)) return item;
+      for (const child of item.children || []) {
+        const found = visit(child, predicate);
+        if (found) return found;
+      }
+      return null;
+    };
+    const trigger = visit(mount.children[0], item => item.dataset?.designAnchor === "move:demo.app");
+    const overlay = visit(mount.children[0], item => item.dataset?.designAnchoredDialog === "true");
+    const panel = visit(mount.children[0], item => item.dataset?.sharedElement === "anchored-dialog");
+    assert.ok(trigger, "trigger Button is registered as a Design shared-element anchor");
+    assert.ok(overlay, "Design API renders a system-owned anchored dialog backdrop");
+    assert.equal(overlay.dataset.designAnchorId, "move:demo.app");
+    assert.ok(panel, "dialog surface is the morph target controlled by system Design");
+    assert.equal(panel.attributes.role, "alertdialog");
+    assert.equal(panel.attributes["aria-modal"], "true");
+    design.dispose();
+  } finally { dispose?.(); }
+});
+
+
+test("ui.design preserves scroll position of app content when its semantic tree is rerendered", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("main", documentRef);
+  const design = new UiDesignPipeline({
+    router: env.modules.router, session: env.systemSession, documentRef
+  });
+  try {
+    const first = await design.render(Column([Text({ value: "Before" })]), mount, env.systemSession);
+    assert.equal(first.rendered, true);
+    const scroller = mount.children[0];
+    scroller.style.overflowY = "auto";
+    scroller.clientHeight = 240;
+    scroller.scrollHeight = 1600;
+    scroller.scrollTop = 780;
+    const next = await design.render(Column([Text({ value: "After" })]), mount, env.systemSession);
+    assert.equal(next.rendered, true);
+    assert.equal(mount.children[0].scrollTop, 780,
+      "an action confirmation render must not reset the user's current scroll position");
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
+
+
+test("System Design NSwitch validates and renders an accessible five-position control", async () => {
+  const values = ["quarantine", "isolation", "elevated", "root", "system"];
+  const tree = NSwitch({
+    label: "Security level",
+    value: "elevated",
+    fieldKey: "security-mode",
+    appId: "security.demo",
+    options: values.map(value => ({ value, label: value }))
+  });
+  assert.equal(tree.component, "NSwitch");
+  assert.equal(tree.props.options.length, 5);
+  assert.throws(() => NSwitch({ options: ["same", "same"] }), /unique/);
+  assert.throws(() => NSwitch({ options: ["only"] }), /2–12/);
+  assert.throws(() => NSwitch({ options: ["one", "two"], value: "missing" }), /match/);
+
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const mount = new FakeElement("main", documentRef);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  try {
+    const result = await design.render(Column([tree]), mount, env.systemSession);
+    assert.equal(result.rendered, true);
+    const group = mount.querySelector(".md3-nswitch");
+    assert.ok(group);
+    assert.equal(group.dataset.nswitchCount, "5");
+    assert.equal(group.getAttribute("role"), "radiogroup");
+    const options = group.querySelectorAll("[data-nswitch-option='true']");
+    assert.equal(options.length, 5);
+    assert.deepEqual(options.filter(option => option.getAttribute("aria-checked") === "true").map(option => option.dataset.nswitchValue), ["elevated"]);
+    assert.equal(group.style["--md3-nswitch-index"], "2");
+    const changes = [];
+    mount.addEventListener("baklava:design-nswitch", event => changes.push(event.detail));
+    const keyboardEvent = {
+      type: "keydown", target: options[2], key: "ArrowRight", isTrusted: true,
+      prevented: false, preventDefault() { this.prevented = true; }
+    };
+    documentRef.dispatchEvent(keyboardEvent);
+    assert.equal(keyboardEvent.prevented, true);
+    assert.equal(documentRef.activeElement, options[3]);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].value, "root");
+    assert.equal(changes[0].originalEvent, keyboardEvent);
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
+
+test("System Design popup API forwards trusted actions to its owner and supports nested popup embedding", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const owner = new FakeElement("main", documentRef);
+  documentRef.body.appendChild(owner);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  const actions = [];
+  owner.addEventListener("baklava:design-action", event => actions.push(event.detail));
+  try {
+    await design.render(Column([Text({ value: "Owner surface" })]), owner, env.systemSession);
+    const popup = await design.openDialog(Dialog({
+      title: "Confirm security change",
+      body: "This action terminates running processes."
+    }, [Row([
+      Button({ label: "Cancel", action: "cancel-security-mode" }),
+      Button({ label: "Confirm", action: "confirm-security-mode", appId: "security.demo" })
+    ])]), owner, env.systemSession, { dismissOnEscape: false });
+
+    const firstButton = documentRef.body.querySelector("button[data-component='Button'][data-action]");
+    assert.ok(firstButton, "dialog buttons are rendered into the Design-owned popup portal");
+    const trustedClick = { type: "click", target: firstButton, isTrusted: true };
+    documentRef.dispatchEvent(trustedClick);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].action, "cancel-security-mode");
+    assert.equal(actions[0].originalEvent, trustedClick,
+      "the bridge forwards the original trusted browser event instead of manufacturing consent");
+
+    const nested = await design.openPopup(Popup({ modal: true }, [Dialog({
+      title: "Nested popup"
+    }, [Row([Button({ label: "Nested confirm", action: "nested-confirm" })])])]), popup, env.systemSession);
+    assert.equal(nested.id.startsWith("design-popup-"), true);
+    const nestedButton = nested && [...documentRef.body.querySelectorAll("button[data-component='Button'][data-action]")]
+      .find(button => button.dataset.action === "nested-confirm");
+    assert.ok(nestedButton, "a popup can host another popup from the same Design API");
+    const nestedClick = { type: "click", target: nestedButton, isTrusted: true };
+    documentRef.dispatchEvent(nestedClick);
+    assert.equal(actions.length, 2);
+    assert.equal(actions[1].action, "nested-confirm");
+    assert.equal(actions[1].originalEvent, nestedClick);
+
+    const foreignSession = env.kernel.createSession({ appId: "foreign.popup", uid: "local" });
+    await assert.rejects(design.openPopup(Popup({}, []), popup, foreignSession), error => error.code === "EACCES");
+    assert.throws(() => design.closePopup(popup, foreignSession), error => error.code === "EACCES");
+
+    assert.equal(design.closePopup(popup, env.systemSession), true);
+    assert.equal(documentRef.body.querySelectorAll(".md3-popup-host").length, 0,
+      "closing a parent recursively closes and removes its nested popups");
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
 });

@@ -1,6 +1,6 @@
 import { createGroup, createNote } from '../controls.js';
 export function renderPage(ctx, root) {
-  const group = createGroup(root, 'Установленные приложения', 'Запуск и состояние приложений Baklava');
+  const group = createGroup(root, 'Установленные приложения');
   const apps = [...ctx.state.installedApps.values()].filter(app => !app.hidden);
   apps.forEach(app => {
     const row = document.createElement('div');
@@ -41,5 +41,4 @@ export function renderPage(ctx, root) {
       failed.appendChild(row);
     });
   }
-  createNote(root, 'Приложения загружаются по требованию. Ошибка отдельного приложения не должна блокировать рабочий стол или остальные разделы.', 'info');
 }

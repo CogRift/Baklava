@@ -1,12 +1,22 @@
 export const APP_PERMISSIONS = Object.freeze([
   { id:"device.location", label:"Геолокация" },
   { id:"device.camera", label:"Камера" },
+  { id:"process.memory.grow", label:"Дополнительная память" },
   { id:"audio.out.speaker", label:"Вывод звука" },
-  { id:"files.user.read", label:"Чтение данных приложения" },
-  { id:"files.user.write", label:"Изменение данных приложения" },
+  { id:"files.user.read", label:"Собственные данные приложения (совместимость)" },
+  { id:"files.user.write", label:"Собственные данные приложения (совместимость)" },
+  { id:"files.home.read", label:"Чтение личных файлов" },
+  { id:"files.home.write", label:"Изменение личных файлов" },
+  { id:"files.app.read", label:"Чтение данных другого приложения" },
+  { id:"files.app.write", label:"Изменение данных другого приложения" },
   { id:"fs.io.transform", label:"Преобразование файлов" },
   { id:"ui.design", label:"Обработка интерфейса" },
-  { id:"network.egress", label:"Исходящие сетевые запросы" }
+  { id:"application.screen.embed", label:"Встраивание экранов приложений" },
+  { id:"network.egress", label:"Исходящие сетевые запросы" },
+  { id:"system.localization", label:"Системная локализация" },
+  { id:"system-api.dynarouter.read", label:"Чтение Router" },
+  { id:"system-api.dynarouter.node.register", label:"Регистрация нод Toolbox" },
+  { id:"system-api.dynarouter.nodes.bulk-register", label:"Массовая регистрация нод" }
 ]);
 export const SYSTEM_ONLY_PERMISSIONS = Object.freeze([
   { id:"system-api.kernel.modules.install", label:"Установка модулей Kernel" },
@@ -21,6 +31,25 @@ export function createPermissionScope(id, options = {}) {
   if (id === "audio.out.speaker") return { path:id };
   if (id === "files.user.read") return { path:"app-data", mode:"read" };
   if (id === "files.user.write") return { path:"app-data", mode:"write" };
+  if (id === "files.home.read" || id === "files.home.write") {
+    return { path:"home", mode:id.endsWith(".read") ? "read" : "write" };
+  }
+  if (id === "files.app.read" || id === "files.app.write") {
+    const targetAppId = options.targetAppId || "";
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId)) {
+      fail("Cross-app filesystem permission requires one exact target app ID");
+    }
+    return { targetAppId, mode:id.endsWith(".read") ? "read" : "write" };
+  }
+  if (id === "application.screen.embed") {
+    const targetAppId = options.targetAppId || "";
+    const activityId = options.activityId || "";
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId) ||
+        !/^[a-z][a-z0-9._-]{0,63}$/.test(activityId)) {
+      fail("Screen embedding permission requires an exact target app ID and activity ID");
+    }
+    return { targetAppId, activityId };
+  }
   if (id === "network.egress") {
     const origin = options.origin || "https://example.com";
     const methods = String(options.methods || "GET").split(",").map(value=>value.trim().toUpperCase()).filter(Boolean);

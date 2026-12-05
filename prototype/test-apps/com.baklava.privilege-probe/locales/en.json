@@ -1,1 +1,9 @@
-{"title": "Privilege Boundary Probe"}
+{
+  "title": "Privilege Boundary Probe",
+  "scan": "Scan",
+  "level": "Level",
+  "result": "Result",
+  "basis": "Basis",
+  "missingRoute": "Router endpoint or handler is missing",
+  "pathAccepted": "An invalid path was unexpectedly accepted"
+}

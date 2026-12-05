@@ -47,11 +47,10 @@ export function renderPage(ctx, root) {
     });
   }
   const maintenance = createGroup(root, 'Обслуживание');
-  createAction(maintenance, 'Перезапустить интерфейс', 'Повторно загрузить оболочку и системные модули', 'Перезапустить', () => location.reload());
-  createAction(maintenance, 'Сбросить настройки Baklava', 'Сбросить тему, палитру и пользовательские параметры. Приложения и список загрузок сохранятся.', 'Сбросить настройки', () => {
+  createAction(maintenance, 'Перезапустить интерфейс', '', 'Перезапустить', () => location.reload());
+  createAction(maintenance, 'Сбросить настройки Baklava', '', 'Сбросить настройки', () => {
     if (!confirm('Сбросить настройки Baklava?')) return;
     ['android16-theme','accent','wallpaper','brightness','baklava-system-preferences','notifications-enabled'].forEach(key => localStorage.removeItem(key));
     location.reload();
   }, { danger:true });
-  createNote(root, 'Ошибки необязательных модулей отображаются здесь и не должны останавливать загрузку всей системы.', 'info');
 }

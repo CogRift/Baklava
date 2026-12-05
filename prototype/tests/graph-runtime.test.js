@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Worker } from "node:worker_threads";
 import { GraphExecutionEngine } from "../modules/graph-runtime.js";
+import { GraphHandlerWorkerRuntime } from "../modules/graph-handler-worker-runtime.js";
 import {
   createMultiExecutionContainer, createConstant, createGlobalVariable,
   createLocalVariable, createHandler, withExecutionPorts
@@ -39,7 +41,12 @@ function createEngine({ handlers = {}, objectMap = new Map() } = {}) {
         return structuredClone(value);
       }
     },
-    resolveHandler: (_session, id) => handlers[id] || null
+    resolveHandler: (_session, id) => handlers[id] || null,
+    handlerExecutor: {
+      execute(handler, payload, context) {
+        return handler.process(payload, context);
+      }
+    }
   });
 }
 
@@ -171,4 +178,32 @@ test("nested multi-execution has a bounded item count", async () => {
     () => createEngine().execute(graph, { items: Array.from({ length: 1001 }, (_, id) => ({ id })) }),
     error => error.code === "E2BIG"
   );
+});
+
+
+test("CPU-bound graph handler is isolated in a disposable Worker and watchdog preserves the main event loop", async () => {
+  const runtime = new GraphHandlerWorkerRuntime({
+    workerFactory: source => new Worker(source, { eval: true }),
+    timeoutMs: 1200,
+    maxConcurrent: 2
+  });
+  let heartbeats = 0;
+  const heartbeat = setInterval(() => { heartbeats += 1; }, 10);
+  try {
+    await assert.rejects(
+      runtime.execute({ process() { while (true) {} } }, null, {
+        session: { appId: "test.cpu-bound", uid: "alice" }
+      }),
+      error => error.code === "ETIMEDOUT"
+    );
+  } finally {
+    clearInterval(heartbeat);
+  }
+  assert.ok(heartbeats > 10, "the main event loop must remain responsive while the Worker is stuck");
+  const result = await runtime.execute({
+    async process(value) { return value * 2; }
+  }, 21, { session: { appId: "test.cpu-bound", uid: "alice" } });
+  assert.equal(result, 42, "a timed-out Worker must not poison later executions");
+  assert.equal(runtime.status.active, 0);
+  assert.equal(runtime.status.failures, 1);
 });

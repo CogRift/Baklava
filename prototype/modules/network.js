@@ -1,3 +1,4 @@
+import { inspectNetworkRuntime } from "./visual-graph-runtime.js";
 import { KernelError, toBytes } from "./contracts.js";
 
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -78,23 +79,24 @@ export class NetworkService {
       .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
       .map(({ handlerId, order, appId }) => ({ id: handlerId, order, owner: appId }));
     const nodes = [
-      { id: "network.ingress", kind: "system", role: "source", label: "Network API" },
-      { id: "network.permission-gate", kind: "kernel", role: "policy", label: "Permissions Gate" },
-      { id: "network.middleware-chain", kind: "graph", role: "mutator", label: "Network Middleware", handlers },
-      { id: "kernel.network-driver", kind: "system", role: "transport", label: "Kernel Network Driver" },
-      { id: "network.cache", kind: "system", role: "cache", label: "Checksum Cache" },
-      { id: "network.return", kind: "system", role: "sink", label: "Application Response" }
+      { id: "network-api", kind: "source", role: "ingress", label: "Network Request API" },
+      { id: "network-permission-check", kind: "kernel", role: "policy", label: "Permissions Gate" },
+      { id: "network-splitter", kind: "conditional-splitter", role: "branch", label: "Permission Branch" },
+      { id: "network-cache-lookup", kind: "system", role: "cache-lookup", label: "Checksum Cache · lookup" },
+      { id: "network-middleware", kind: "system", role: "mutator", label: "Network Middleware", handlers },
+      { id: "network-driver", kind: "system", role: "transport", label: "Kernel Network Driver" },
+      { id: "network-cache-commit", kind: "system", role: "cache-commit", label: "Checksum Cache · commit" },
+      { id: "network-response", kind: "sink", role: "response", label: "Application Response" },
+      { id: "network-denied", kind: "sink", role: "denied", label: "Access Denied" }
     ];
-    const visualRoute = router.executionGraph?.network || {
-      enabled: true,
-      reason: null
-    };
+    const visualRoute = inspectNetworkRuntime(this.#router.visualGraphPlan());
     return {
       generation: router.generation,
       visualGraphGeneration: router.visualGraphGeneration ?? 0,
       path: "network.egress",
       enabled: visualRoute.enabled,
       reason: visualRoute.reason,
+      stages: visualRoute.stages || [],
       nodes,
       handlers,
       cache: { maxBytes: this.#cache.maxBytes, ...this.#cache.status() }
@@ -129,10 +131,21 @@ export class NetworkService {
       await this.#services.auditDenied(session, "network.request", origin, "capability_missing_or_scope_mismatch");
       throw new KernelError("EACCES", "network.egress permission is missing for this origin or method");
     }
-    const activeNetworkRoute = this.#router.visualGraphPlan(executionContext.generation ?? null)?.network;
-    if (activeNetworkRoute && !activeNetworkRoute.enabled) {
+    const activeNetworkRoute = inspectNetworkRuntime(
+      this.#router.visualGraphPlan(executionContext.generation ?? null)
+    );
+    if (!activeNetworkRoute?.enabled || activeNetworkRoute.runtimeReady === false) {
       throw new KernelError("ENOTCONN", "network.egress is disconnected in the applied VisualGraph");
     }
+    const networkStages = new Set((activeNetworkRoute.stages || [])
+      .filter(stage => stage.enabled)
+      .map(stage => stage.operation));
+    if (!networkStages.has("transport")) {
+      throw new KernelError("ENOTCONN", "Network graph has no active transport stage");
+    }
+    const middlewareEnabled = networkStages.has("middleware");
+    const cacheLookupEnabled = networkStages.has("cache.lookup");
+    const cacheCommitEnabled = networkStages.has("cache.commit");
     const maxBytes = Math.min(
       Number.isInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : this.#maxResponseBytes,
       this.#maxResponseBytes
@@ -157,7 +170,8 @@ export class NetworkService {
         signal
       });
     }
-    const cacheable = method === "GET" && options.cache !== false && !headers.authorization;
+    const cacheable = cacheLookupEnabled && cacheCommitEnabled &&
+      method === "GET" && options.cache !== false && !headers.authorization;
     const headerKey = await this.#cache.digest(JSON.stringify(Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))));
     const cacheKey = "network:" + method + ":" + url.href + ":" + headerKey;
     if (cacheable) {
@@ -218,7 +232,13 @@ export class NetworkService {
           url: finalUrl.href
         };
       },
-      { origin, method, generation: executionContext.generation ?? null, signal }
+      {
+        origin,
+        method,
+        generation: executionContext.generation ?? null,
+        signal,
+        runMiddleware: middlewareEnabled
+      }
     );
 
     throwIfAborted(signal);

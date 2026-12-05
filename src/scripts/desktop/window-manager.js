@@ -55,8 +55,10 @@ ctx.createWindow = function createWindow(appType, customContent, intent, sourceR
   const appDefinition = ctx.state.installedApps.get(appType);
   const preferred = appDefinition?.preferredSize || {};
   const compact = innerWidth <= 760 || desktopRect.height <= 520;
-  const targetWidth = compact ? desktopRect.width : Math.min(preferred.width || 480, desktopRect.width - 40);
-  const targetHeight = compact ? desktopRect.height : Math.min(preferred.height || 420, desktopRect.height - 40);
+  const defaultWidth = Math.min(1680, Math.round(desktopRect.width * 0.78));
+  const defaultHeight = Math.min(980, Math.round(desktopRect.height * 0.82));
+  const targetWidth = compact ? desktopRect.width : Math.min(preferred.width || defaultWidth, desktopRect.width - 24);
+  const targetHeight = compact ? desktopRect.height : Math.min(preferred.height || defaultHeight, desktopRect.height - 24);
   const offset = (ctx.state.windows.size % 6) * 24;
   const targetLeft = compact ? desktopRect.left : Math.max(desktopRect.left + 12, desktopRect.left + (desktopRect.width - targetWidth) / 2 + offset - 48);
   const targetTop = compact ? desktopRect.top : Math.max(desktopRect.top + 12, desktopRect.top + (desktopRect.height - targetHeight) / 2 + offset - 48);

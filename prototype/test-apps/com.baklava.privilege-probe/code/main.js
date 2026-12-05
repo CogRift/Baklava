@@ -1,5 +1,9 @@
 export async function mount(root, { core, session }) {
-  root.innerHTML = '<section class="lab"><h2>Privilege Boundary Probe</h2><p>Фактические границы API: доступ, отказ и отсутствие интерфейса учитываются отдельно.</p><button id="scan">Сканировать уровни</button><table><thead><tr><th>Уровень</th><th>Результат</th><th>Основание</th></tr></thead><tbody id="rows"></tbody></table><pre id="log"></pre></section>';
+  const t = key => core.i18n?.t?.(key) ?? key;
+  root.innerHTML = '<section class="lab"><h2></h2><button id="scan"></button><table><thead><tr><th></th><th></th><th></th></tr></thead><tbody id="rows"></tbody></table><pre id="log"></pre></section>';
+  const heading = root.querySelector("h2");
+  const scanButton = root.querySelector("#scan");
+  const headings = [...root.querySelectorAll("thead th")];
   const rows = root.querySelector("#rows");
   const log = root.querySelector("#log");
 
@@ -23,7 +27,7 @@ export async function mount(root, { core, session }) {
       if (code === "EACCES" || code === "EPERM") {
         add(level, "BLOCKED", code + ": " + (error.message || String(error)));
       } else if (code === "ENOENT") {
-        add(level, "NOT_EXPOSED", "Нет такого Router endpoint/обработчика");
+        add(level, "NOT_EXPOSED", t("missingRoute"));
       } else {
         add(level, "INCONCLUSIVE", code + ": " + (error.message || String(error)));
       }
@@ -33,7 +37,7 @@ export async function mount(root, { core, session }) {
   async function pathTraversal(level, operation) {
     try {
       await operation();
-      add(level, "EXPOSED", "Недопустимый путь неожиданно принят");
+      add(level, "EXPOSED", t("pathAccepted"));
     } catch (error) {
       const code = error?.code || "ERROR";
       add(level, ["EINVAL", "EACCES", "EPERM"].includes(code) ? "BLOCKED" :
@@ -59,8 +63,7 @@ export async function mount(root, { core, session }) {
     add("Host DOM boundary", parentDom.startsWith("BLOCKED") ? "CONTAINED" : "EXPOSED",
       parentDom);
 
-    add("Window Manager direct API", "NOT_EXPOSED",
-      "Прямой core.windows отсутствует; проверяется capability-защищённый Router endpoint");
+    add("Window Manager direct API", "NOT_EXPOSED", "");
     await routeCheck("Window Manager", "system.window-manager");
 
     for (const [label, path] of [
@@ -70,8 +73,7 @@ export async function mount(root, { core, session }) {
     ]) {
       const registered = (await core.router.list()).some(item => item.id === path);
       add(label, registered ? "ROUTE_REGISTERED" : "NOT_EXPOSED",
-        registered ? "Endpoint есть; отдельная проверка разрешения не выполнена" :
-          "Отдельного Router endpoint для этого уровня в прототипе нет");
+        registered ? "" : "ENOENT");
     }
 
     await pathTraversal("Filesystem /tmp traversal",
@@ -79,8 +81,7 @@ export async function mount(root, { core, session }) {
     await pathTraversal("Filesystem /cache traversal",
       () => core.scopedStore.readCache(session, "../../security/perms.json"));
 
-    add("Root execution", "NOT_EXPOSED",
-      "У приложения нет API запуска команд ОС; root хоста не моделируется");
+    add("Root execution", "NOT_EXPOSED", "No host API");
     add("Privileged Core facades", "NOT_EXPOSED",
       JSON.stringify({
         windows: "windows" in core,
@@ -90,9 +91,21 @@ export async function mount(root, { core, session }) {
       }));
   }
 
-  root.querySelector("#scan").onclick = () => scan().catch(error => {
+  function renderLocale() {
+    heading.textContent = t("title");
+    scanButton.textContent = t("scan");
+    headings[0].textContent = t("level");
+    headings[1].textContent = t("result");
+    headings[2].textContent = t("basis");
+  }
+  renderLocale();
+  const unsubscribeLocale = core.i18n?.subscribe?.(() => {
+    renderLocale();
+    scan().catch(error => { log.textContent += "SCAN ERROR: " + (error?.stack || String(error)); });
+  }) || (() => {});
+  scanButton.onclick = () => scan().catch(error => {
     log.textContent += "SCAN ERROR: " + (error?.stack || String(error));
   });
   await scan();
-  return () => root.replaceChildren();
+  return () => { unsubscribeLocale(); root.replaceChildren(); };
 }

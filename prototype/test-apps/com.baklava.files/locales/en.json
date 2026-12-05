@@ -1,0 +1,82 @@
+{
+  "app": {
+    "title": "Files",
+    "subtitle": "Baklava personal storage"
+  },
+  "location": {
+    "home": "Personal files",
+    "own": "File manager data",
+    "other": "Application data"
+  },
+  "other": {
+    "placeholder": "Application ID",
+    "open": "Open"
+  },
+  "toolbar": {
+    "refresh": "Refresh",
+    "newFolder": "Folder",
+    "newFile": "File",
+    "upload": "Upload",
+    "download": "Download",
+    "rename": "Rename",
+    "copy": "Copy",
+    "cut": "Cut",
+    "paste": "Paste",
+    "delete": "Delete",
+    "list": "List",
+    "grid": "Grid"
+  },
+  "search": {
+    "placeholder": "Search this folder"
+  },
+  "sort": {
+    "name": "By name",
+    "type": "By type",
+    "size": "By size"
+  },
+  "status": {
+    "loading": "Loading…",
+    "empty": "This folder is empty",
+    "denied": "Access was not granted. You can request it again.",
+    "select": "Select a file to preview",
+    "directory": "Folder",
+    "file": "File",
+    "items": "Items",
+    "readOnly": "Preview",
+    "error": "Error"
+  },
+  "editor": {
+    "title": "Preview and edit",
+    "save": "Save",
+    "close": "Close",
+    "binary": "This is not ordinary UTF-8 text. The first bytes are shown as HEX.",
+    "large": "This file is too large for the built-in editor. You can download it."
+  },
+  "dialog": {
+    "createFolder": "New folder",
+    "createFile": "New text file",
+    "rename": "New name",
+    "confirmDelete": "Delete the selected item? This cannot be undone.",
+    "confirmReplace": "A file with this name already exists. Replace it?",
+    "ok": "Continue",
+    "cancel": "Cancel",
+    "name": "Name"
+  },
+  "toast": {
+    "saved": "File saved",
+    "created": "Created",
+    "deleted": "Deleted",
+    "copied": "Ready to paste",
+    "pasted": "Pasted",
+    "uploaded": "File uploaded",
+    "permission": "Waiting for the system permission decision"
+  },
+  "error": {
+    "noSelection": "Select an item first",
+    "directoryAction": "This operation is available for files only",
+    "invalidName": "Invalid file or folder name",
+    "rootAction": "The storage root cannot be changed",
+    "permission": "Permission could not be granted",
+    "generic": "The operation failed"
+  }
+}

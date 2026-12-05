@@ -1,6 +1,6 @@
-# Технический долг Baklava — безопасность приложений
+# Технический долг Baklava — архитектура и безопасность
 
-Актуально для прототипа на 2026-12-03. Это инвентаризация известных ограничений, а не утверждение, что все пункты уже являются эксплуатируемыми уязвимостями.
+Актуально для прототипа на 2026-12-05. Это инвентаризация известных ограничений, а не утверждение, что все пункты уже являются эксплуатируемыми уязвимостями.
 
 ## Краткий статус
 
@@ -101,6 +101,23 @@ desktop.js подписывается на события App Manager и доп�
 **Gate для снятия предупреждения «не запускать недоверенные пакеты»:** пункты 1–3 P0 реализованы, adversarial browser tests проходят, а ни один тестовый .bap не может читать или менять host DOM либо вызывать системный endpoint без действующего capability.
 
 
+## P1.4 — Process resource model and application execution contracts (PARTIAL)
+
+Реальное текущее состояние после §49 spec.md:
+
+- **Process tree and quotas — IMPLEMENTED prototype:** Kernel ведёт PID/parent-child lifecycle, наследует memory/RenderObject/CPU limits по ancestor chain, ограничивает число потомков и глубину; выделения через Kernel-managed heap и explicit reservations проверяются до выделения. Выход родителя закрывает дерево и освобождает allocations.
+- **Worker preemption — IMPLEMENTED for measured synchronous slices:** Dedicated Worker сообщает START/END по приватному MessagePort; Kernel-owned timer завершает Worker, если он не возвращает управление до остатка CPU budget. Это не watchdog для всех Promise/microtask continuation paths и не hard real-time scheduler.
+- **Window execution isolation — NOT IMPLEMENTED:** BAP UI использует opaque-origin sandboxed iframe для DOM/origin isolation, но исполняется на общем renderer main thread. Синхронный infinite loop может заблокировать shell и Kernel timer. Iframe CPU budget проверяется после возврата callback и не является preemption или независимым OS процессом.
+- **Memory telemetry — PARTIAL:** Managed Heap считает реальные Kernel-owned ArrayBuffer arenas; memory quota учитывает явные Kernel reservations/allocations и включает Managed Heap; RenderObject — logical serialized payload quota. Полный JavaScript heap и физический RSS отдельного PID браузером не раскрываются. Shared renderer heap доступен только как агрегат, если Chromium exposes performance.memory.
+- **Monitor — PARTIAL:** privileged process DTO carries runtime boundary; UI shows PID tree, last error, rolling CPU/Managed Heap samples, quota counters and clear measurement labels. Resource Monitor v0.2.0 moves inventory polling/pagination, filtering/sorting, bounded (4096-process / 30-sample) history and VDOM production into a child Dedicated Worker over direct-child private-port IPC. A trusted Host Compositor owns DOM reconciliation and delegated input; the app window remains a shared-renderer iframe and Host DOM work is not preemptible. History is session-local and read-only; there is no manual kill/priority UI or persistent telemetry. System UI app-container PIDs are lazy, nested beneath their package service when present, and terminated after the final window closes; the Permissions prompt portal reuses the service session.
+- **Host-controlled UI — PARTIAL:** Resource Monitor is the first integrated consumer of `process.ui.commit()` / `process.ui.onEvent()`. Its model and VDOM production run in a Kernel Dedicated Worker; a trusted Host Compositor owns DOM creation, keyed reconciliation and delegated input, returning only bounded event data over the direct-child private port. This does not yet migrate ordinary third-party BAPs from sandbox iframes; each app needs a host mount, action allowlist and lifecycle integration. The Host Compositor still uses the browser renderer thread for DOM work and is not a native OS compositor.
+
+- **Memory growth consent:** нет законченного процесса запроса X bytes с решениями once/always/deny, durable scoped grant и expiry policy.
+- **Activities/data launch:** нет законченного системного action/intent протокола с типизированным payload, identity provenance, cancellation и target lifecycle.
+- **App Screens/embedding:** нет публичного surface API и отдельного permission/consent на cross-app embedding.
+- **MIME/default handlers/URI schemes:** нет manifest registry, per-user resolver и URL scheme dispatch through NetworkService.
+- **Следующий архитектурный gate для UI isolation:** вынести app logic/event loop в Dedicated Worker и оставить DOM/RenderSurface в host-controlled shell через typed VDOM/Compositor RPC либо перейти на native host processes. Нельзя называть текущий iframe sandbox полноценной CPU/RAM-изоляцией.
+
 ## P3 — Kernel Modules и System Extensions
 
 - **Kernel Nucleus / Module Manager / Module Bus:** PARTIAL prototype. Есть versioned descriptors, ABI/semver/dependencies, method allowlists, capability checks, watchdog, health check, staged publication, in-flight drain, rollback, persistent registry recovery and quarantine. Не хватает isolated runtime/loader, trust administration UI/root enrollment ceremony и production trust governance.
@@ -145,3 +162,21 @@ desktop.js подписывается на события App Manager и доп�
 - Atomic rename covers files and directory trees; directory metadata, symlinks and FIFO node metadata persist. FIFO queue/open FDs are ephemeral on restart.
 - Browser smoke verifies file+directory+symlink+FIFO recovery across Page.reload, fsync persistent=true, grant restore/revoke and filesystem cleanup on uninstall.
 - Not a native POSIX VFS mount. App+user-FS cross-runtime fencing and grant refresh are implemented and covered by tests. Remaining: crash injection during every mutation, native permission bits/ACL and an actual host filesystem adapter.
+
+
+### 12. Память и выгрузка модулей в браузере имеют ограничения ESM
+
+- **Статус:** PARTIAL — bounded source LRU, idle prewarm, per-entry lazy dependency closure, memory-budget checks and pressure eviction are implemented for signed system BAPs and ordinary installed BAPs.
+- **Ограничение:** browsers do not expose a standard API to unload an already imported ESM module from a live document realm. Eviction revokes temporary Blob URLs and releases retained source strings, but the module namespace may remain in the browser's module map until the realm is destroyed. Active service/UI leases stay pinned until their lifecycle ends.
+- **Ограничение измерения:** `performance.memory` is Chromium-specific; `navigator.deviceMemory` is a coarse physical-memory tier, not a live free-RAM counter. On browsers with no usable signal, idle prewarming is disabled and demand loading remains functional. Memory-pressure events are advisory and not uniformly dispatched by browsers.
+- **Остаток:** a Worker-per-system-app runtime would provide a stronger unload boundary than same-realm ESM. Browser apps still share the renderer process; batching accounting IPC reduces overhead but does not make iframe JS preemptible or provide native per-process RAM reclamation.
+
+
+### 13. VisualGraph compiler scheduling and anchored Design surfaces
+
+- **Статус:** IMPLEMENTED prototype — Visual Router route partitioning now builds node-to-route membership and edge buckets in one pass (`O(V + E + R)` before route-plan materialization). The browser compiles both VisualGraph and route execution plans in a disposable module Dedicated Worker; the source UI renderer remains responsive while the Worker runs. Node/test or Worker-unavailable environments use the same deterministic synchronous compiler.
+- **Проверено:** browser Chrome 152 compiled a 20,000-node / 19,999-edge graph through `graph-compiler-worker.js` in approximately 592 ms while 26 animation frames continued to run. The regression suite checks 20,000-node same-route edge partitioning and an empty registered route.
+- **Ограничения:** the input graph is structured-cloned to the Worker, which still incurs serialization/memory cost on the renderer thread. There is no incremental/delta compilation, compile cancellation or plan reuse by graph-content hash yet. When browser module Workers are unavailable or blocked, the synchronous compatibility path can still block the renderer for a sufficiently large graph.
+- **Anchored confirmation surfaces — IMPLEMENTED prototype:** `ui.design` exposes `AnchoredDialog` and anchorable semantic `Button` components. System Design owns anchor geometry, viewport clamping, app-content scroll restoration, focus/dismissal and shared-element open/close motion. Installer declares content and action IDs only; it does not create or position modal DOM.
+- **Проверено:** Chrome 152 first-boot, Installer launch, actual move-confirmation render from the matching button anchor, focus inside the alert dialog, completed morph, Cancel and reverse morph/cleanup; no runtime exceptions. Installer window remains the clipping boundary for the anchored surface.
+- **Ограничения:** the transition uses browser DOM/WAAPI in the trusted UI renderer, not a native compositor primitive. It honors reduced-motion for the CSS backdrop but still relies on runtime animation APIs for the shared-element morph; environments without Web Animations fall back to a visible non-morphing semantic dialog.

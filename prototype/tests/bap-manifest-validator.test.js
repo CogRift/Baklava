@@ -30,10 +30,68 @@ test("BAP manifest validator returns a normalized immutable application descript
   assert.equal(result.id, "manifest.demo");
   assert.equal(result.entry, "code/main.js");
   assert.equal(result.icon, "assets/icon.svg");
+  assert.equal(result.desktop, true, "existing manifests default to a desktop shortcut");
   assert.deepEqual(result.requested, ["audio.out.speaker"]);
   assert.deepEqual(result.provides, { system_api: ["widgets.register"] });
   assert.deepEqual(result.locales.available, ["en", "ru"]);
   assert.equal(result.fileCount, 5);
+});
+
+test("signed system package workerEntry is restricted to package-owned code modules", () => {
+  const valid = validEntries({
+    requested: ["audio.out.speaker"],
+    system: {
+      role: "service-ui",
+      bootstrapCapabilities: [],
+      bootOrder: 100,
+      serviceExport: "startService",
+      uiExport: "mountUI",
+      workerEntry: "code/worker.js"
+    }
+  });
+  valid.set("code/worker.js", bytes("export const run = () => {};"));
+  const result = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(valid.get("manifest.json"))), valid
+  );
+  assert.equal(result.system.workerEntry, "code/worker.js");
+
+  const missing = validEntries({
+    system: {
+      role: "service-ui", bootstrapCapabilities: [], bootOrder: 100,
+      serviceExport: "startService", uiExport: "mountUI", workerEntry: "code/missing-worker.js"
+    }
+  });
+  const missingManifest = JSON.parse(new TextDecoder().decode(missing.get("manifest.json")));
+  assert.throws(() => validateBapManifest(missingManifest, missing),
+    error => error.code === "EINVAL");
+
+  for (const workerEntry of [
+    "../worker.js", "code/../worker.js", "/worker.js", "assets/worker.js", "code/worker.ts"
+  ]) {
+    const entries = validEntries({
+      system: {
+        role: "service-ui", bootstrapCapabilities: [], bootOrder: 100,
+        serviceExport: "startService", uiExport: "mountUI", workerEntry
+      }
+    });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
+  }
+});
+
+test("BAP manifest desktop shortcut metadata is optional but strictly boolean", () => {
+  const hiddenEntries = validEntries({ desktop: false });
+  const hidden = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(hiddenEntries.get("manifest.json"))),
+    hiddenEntries
+  );
+  assert.equal(hidden.desktop, false);
+
+  for (const desktop of ["false", 0, 1, null, {}]) {
+    const entries = validEntries({ desktop });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
+  }
 });
 
 test("BAP manifest rejects unknown fields, privileged role claims and unsupported execution models", () => {
@@ -50,7 +108,19 @@ test("BAP manifest rejects unknown fields, privileged role claims and unsupporte
   }
 });
 
-test("BAP manifest rejects duplicate, unknown and system-only permission requests", () => {
+test("BAP manifest accepts priv-app-only permissions but rejects duplicate, unknown and system-only requests", () => {
+  for (const capability of [
+    "system.app-manager",
+    "system-api.dynarouter.edit",
+    "system-api.root.console",
+    "system-api.execution.unsandboxed"
+  ]) {
+    const entries = validEntries({ requested: [capability] });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    const result = validateBapManifest(parsed, entries);
+    assert.deepEqual(result.requested, [capability]);
+  }
+
   for (const requested of [
     ["audio.out.speaker", "audio.out.speaker"],
     ["not.a.real.capability"],
@@ -161,4 +231,117 @@ test("BAP data migration manifest accepts only bounded normalized declarative op
       JSON.parse(new TextDecoder().decode(bad.get("manifest.json"))), bad
     ), error => ["EINVAL", "EACCES"].includes(error.code));
   }
+});
+test("BAP activity declarations normalize a default Main screen and typed exported screens", () => {
+  const entries = validEntries({
+    activities: [{
+      id: "details",
+      entry: "code/details.js",
+      exported: true,
+      embeddable: true,
+      embeddableTo: ["com.consumer"],
+      actions: ["com.example.action.SHOW"],
+      mimeTypes: ["application/x-item"],
+      launchMode: "singleTask",
+      inputSchema: {
+        type: "object",
+        properties: { itemId: { type: "string", minLength: 1, maxLength: 64 } },
+        required: ["itemId"],
+        additionalProperties: false
+      }
+    }]
+  });
+  entries.set("code/details.js", bytes("export function mount() {}"));
+  const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+  const result = validateBapManifest(parsed, entries);
+  assert.deepEqual(result.activities.map(activity => activity.id), ["main", "details"]);
+  assert.equal(result.activities[0].entry, "code/main.js");
+  assert.equal(result.activities[0].launchMode, "singleTask");
+  assert.equal(result.activities[1].embeddableTo[0], "com.consumer");
+  assert.equal(result.activities[1].inputSchema.required[0], "itemId");
+});
+
+test("BAP activity declarations reject path escapes, duplicate IDs and invalid embedding allowlists", () => {
+  const cases = [
+    { activities: [{ id: "details", entry: "../outside.js" }] },
+    { activities: [
+      { id: "details", entry: "code/main.js" },
+      { id: "details", entry: "code/main.js" }
+    ] },
+    { activities: [{
+      id: "details", entry: "code/main.js", embeddable: false, embeddableTo: ["com.consumer"]
+    }] },
+    { activities: [{
+      id: "details", entry: "code/main.js", embeddable: true, embeddableTo: ["../escape"]
+    }] },
+    { activities: [{
+      id: "details", entry: "code/main.js", exported: "yes"
+    }] },
+    { activities: [{
+      id: "details", entry: "code/main.js", inputSchema: {
+        type: "object", properties: { itemId: { type: "array" } }
+      }
+    }] }
+  ];
+  for (const metadata of cases) {
+    const entries = validEntries(metadata);
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.throws(() => validateBapManifest(parsed, entries),
+      error => ["EINVAL", "EACCES"].includes(error.code));
+  }
+});
+
+test("default desktop role requires an explicit screen activity and survives manifest normalization", () => {
+  const entries = validEntries({
+    defaultRoles: ["desktop"],
+    activities: [{ id: "desktop", entry: "code/main.js", exported: true, screen: true,
+      defaultRoles: ["desktop"], launchMode: "singleTask" }]
+  });
+  const result = validateBapManifest(
+    JSON.parse(new TextDecoder().decode(entries.get("manifest.json"))), entries
+  );
+  assert.deepEqual(result.defaultRoles, ["desktop"]);
+  assert.equal(result.activities.find(activity => activity.id === "desktop").screen, true);
+  assert.deepEqual(result.activities.find(activity => activity.id === "desktop").defaultRoles, ["desktop"]);
+
+  const noScreen = validEntries({ defaultRoles: ["desktop"], activities: [{ id: "desktop", entry: "code/main.js", screen: true }] });
+  assert.throws(() => validateBapManifest(
+    JSON.parse(new TextDecoder().decode(noScreen.get("manifest.json"))), noScreen
+  ), error => error.code === "EINVAL");
+
+  const duplicateRoles = validEntries({
+    defaultRoles: ["desktop", "desktop"],
+    activities: [{ id: "desktop", entry: "code/main.js", screen: true }]
+  });
+  assert.throws(() => validateBapManifest(
+    JSON.parse(new TextDecoder().decode(duplicateRoles.get("manifest.json"))), duplicateRoles
+  ), error => error.code === "EINVAL");
+});
+
+
+test("one BAP may expose many screen activities while assigning desktop role to exactly one", () => {
+  const entries = validEntries({
+    defaultRoles: ["desktop"],
+    activities: [
+      { id: "home", entry: "code/main.js", screen: true, defaultRoles: ["desktop"] },
+      { id: "inspector", entry: "code/inspector.js", screen: true, embeddable: true, embeddableTo: ["manifest.demo"] },
+      { id: "settings-panel", entry: "code/settings.js", screen: true, embeddable: true, embeddableTo: ["manifest.demo"] },
+      { id: "help-panel", entry: "code/help.js", screen: true, embeddable: true, embeddableTo: ["manifest.demo"] }
+    ]
+  });
+  for (const path of ["code/inspector.js", "code/settings.js", "code/help.js"]) entries.set(path, bytes("export function main() {}"));
+  const result = validateBapManifest(JSON.parse(new TextDecoder().decode(entries.get("manifest.json"))), entries);
+  assert.equal(result.activities.filter(activity => activity.screen).length, 4);
+  assert.deepEqual(result.activities.find(activity => activity.defaultRoles.includes("desktop")).id, "home");
+  assert.equal(result.activities.filter(activity => activity.embeddable).length, 3);
+
+  const ambiguous = validEntries({
+    defaultRoles: ["desktop"],
+    activities: [
+      { id: "home", entry: "code/main.js", screen: true, defaultRoles: ["desktop"] },
+      { id: "alternate-home", entry: "code/main.js", screen: true, defaultRoles: ["desktop"] }
+    ]
+  });
+  assert.throws(() => validateBapManifest(JSON.parse(new TextDecoder().decode(ambiguous.get("manifest.json"))), ambiguous),
+    error => error.code === "EINVAL");
 });

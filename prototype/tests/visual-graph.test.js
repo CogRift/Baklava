@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createVisualGraph } from "../modules/graph-model.js";
+import { createDemoBap } from "../modules/system-installer.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 
 function systemSession(env) {
@@ -112,17 +113,50 @@ test("VisualGraph refuses to read a durable record with a modified graph or seal
   );
 });
 
-test("VisualGraph commit does not validate graph topology; it only checks the graph envelope", async () => {
+test("VisualGraph Apply compiles a broken ui.design route and defers failure until render", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   const session = systemSession(env);
   const graph = createVisualGraph(env.core.router.list());
-  graph.edges.push({ from: "window-manager", to: "surface-collector", output: 0, input: 0 });
-  const result = await env.core.router.visualGraphCommit(session, graph, 0);
-  assert.equal(result.generation, 1);
-  await assert.rejects(
-    env.core.router.visualGraphCommit(session, { id: "visual", nodes: null, edges: [] }, 1),
-    error => error.code === "EINVAL"
+  graph.edges = graph.edges.filter(edge =>
+    !(edge.from === "ui-compositor" && edge.to === "ui-effects" &&
+      edge.channel === "execution")
   );
+
+  const committed = await env.core.router.visualGraphCommit(session, graph, 0);
+  assert.equal(committed.generation, 1);
+  assert.equal(committed.visualGraphPlan.routes["ui.design"].enabled, true);
+  assert.equal(Object.hasOwn(committed.visualGraphPlan.uiDesign, "runtimeReady"), false,
+    "Apply must not calculate route validity");
+
+  const stored = await env.core.router.visualGraphRead(session);
+  assert.equal(stored.generation, 1);
+  assert.deepEqual(stored.graph.edges, graph.edges);
+  assert.equal(env.core.router.status().visualGraphGeneration, 1);
+  assert.equal(env.core.router.status().generation >= 2, true,
+    "Router publishes the saved generation despite the broken route");
+});
+
+test("VisualGraph Apply compiles routes despite connected port type mismatches", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const session = systemSession(env);
+  const graph = createVisualGraph(env.core.router.list());
+  const audioSource = graph.nodes.find(node =>
+    node.routerEndpoint === true && node.routerRoute === "audio.out.speaker"
+  );
+  const audioSink = graph.nodes.find(node =>
+    node.routerResult === true && node.routerRoute === "audio.out.speaker"
+  );
+  audioSource.outputs[0].type = "Number";
+  audioSink.inputs[0].type = "String";
+
+  const committed = await env.core.router.visualGraphCommit(session, graph, 0);
+  assert.equal(committed.generation, 1);
+  assert.equal(committed.visualGraphPlan.routes["audio.out.speaker"].enabled, true);
+  assert.equal(committed.executionGraph.routeErrors["audio.out.speaker"], undefined);
+  assert.ok(committed.executionGraph.routerRoutes["audio.out.speaker"],
+    "type-inconsistent paths still compile to an executable plan");
+  assert.equal(committed.visualGraphPlan.routes["system.localization"].enabled, true);
+  assert.ok(committed.executionGraph.routerRoutes["system.localization"]);
 });
 
 test("VisualGraph edit capability is required even with read access", async () => {
@@ -131,4 +165,93 @@ test("VisualGraph edit capability is required even with read access", async () =
   env.systemServices.grantBuiltin(session, "system-api.dynarouter.read");
   const graph = createVisualGraph(env.core.router.list());
   await assert.rejects(env.core.router.visualGraphCommit(session, graph, 0), error => error.code === "EACCES");
+});
+
+test("Router executes an attached service through the compiled graph and fails closed when disconnected", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const editor = systemSession(env);
+  const initial = await env.core.router.visualGraphRead(editor);
+  const graph = createVisualGraph(env.core.router.list());
+  const committed = await env.core.router.visualGraphCommit(editor, graph, initial.generation);
+
+  const routePlan = committed.executionGraph.routerRoutes["audio.out.speaker"];
+  assert.ok(routePlan, "audio route must have a compiled ExecutionGraph");
+  assert.deepEqual(routePlan.graph.nodes.map(node => node.id).sort(), [
+    "service-api-audio.out.speaker", "service-result-audio.out.speaker"
+  ]);
+  assert.equal(routePlan.graph.nodes.some(node =>
+    node.kind === "kernel-core" || node.kernelBoundary === true
+  ), false);
+  assert.ok(routePlan.graph.edges.some(edge =>
+    edge.from === "service-api-audio.out.speaker" &&
+    edge.to === "service-result-audio.out.speaker" &&
+    edge.channel === "data"
+  ));
+  assert.ok(routePlan.graph.edges.some(edge =>
+    edge.from === "service-api-audio.out.speaker" &&
+    edge.to === "service-result-audio.out.speaker" &&
+    edge.channel === "execution"
+  ));
+
+  const packageFile = await createDemoBap(env.systemServices, {
+    id: "graph.route.integration",
+    name: "Graph Route Integration",
+    requested: ["audio.out.speaker", "fs.io.transform"]
+  });
+  const app = await env.core.installer.install(packageFile, true);
+  const session = env.kernel.createSession({
+    appId: app.id, uid: "local", sandboxMode: "standard"
+  });
+  await env.systemServices.setAppPermission(
+    app.id, "audio.out.speaker", true, { path: "audio.out.speaker" }, "local"
+  );
+  await env.systemServices.setAppPermission(
+    app.id, "fs.io.transform", true, {}, "local"
+  );
+  const transformed = await env.modules.router.transform(session, {
+    instanceId: "graph-transform-handler",
+    async transform({ requestToken, payload }) {
+      return { requestToken, payload: payload + "-through-graph" };
+    }
+  }, "payload");
+  assert.equal(transformed, "payload-through-graph");
+  await env.core.router.attach(session, "audio.out.speaker", {
+    stateless: true,
+    async process(frame) {
+      return { samples: frame.samples.length, dispatchedBy: "registered-service" };
+    }
+  });
+
+  const result = await env.core.router.process(session, "audio.out.speaker", {
+    samples: new Float32Array(128), sampleRate: 48000
+  });
+  assert.deepEqual(result, { samples: 128, dispatchedBy: "registered-service" });
+
+  const disconnected = structuredClone(graph);
+  disconnected.edges = disconnected.edges.filter(edge =>
+    !(
+      edge.to === "service-result-audio.out.speaker" &&
+      edge.from === "service-api-audio.out.speaker"
+    ) &&
+    !(
+      edge.to === "service-result-fs.io.transform" &&
+      edge.from === "service-api-fs.io.transform"
+    )
+  );
+  await env.core.router.visualGraphCommit(editor, disconnected, committed.generation);
+  await assert.rejects(
+    env.core.router.process(session, "audio.out.speaker", {
+      samples: new Float32Array(8), sampleRate: 48000
+    }),
+    error => error.code === "ENOTCONN"
+  );
+  await assert.rejects(
+    env.modules.router.transform(session, {
+      instanceId: "graph-transform-handler",
+      async transform({ requestToken, payload }) {
+        return { requestToken, payload };
+      }
+    }, "must-not-run"),
+    error => error.code === "ENOTCONN"
+  );
 });

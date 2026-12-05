@@ -25,7 +25,7 @@ export function createDownloadsApp() {
 
       const note = document.createElement('p');
       note.className = 'downloads-browser-note';
-      note.textContent = 'Фактическое скачивание выполняет браузер. Здесь хранятся ссылки; прогресс и история загрузок доступны в браузере.';
+      note.hidden = true;
 
       const list = document.createElement('section');
       list.className = 'downloads-list';
@@ -65,15 +65,18 @@ export function createDownloadsApp() {
         try {
           parsed = new URL(raw);
         } catch {
-          note.textContent = 'Проверь ссылку: нужен полный адрес http:// или https://.';
+          note.hidden = false;
+          note.textContent = 'Нужен полный HTTP(S)-адрес.';
           return;
         }
         if (!['http:', 'https:'].includes(parsed.protocol)) {
-          note.textContent = 'Поддерживаются только ссылки HTTP и HTTPS.';
+          note.hidden = false;
+          note.textContent = 'Поддерживаются только HTTP и HTTPS.';
           return;
         }
         if (items.some(item => item.url === parsed.href)) {
-          note.textContent = 'Эта ссылка уже есть в списке.';
+          note.hidden = false;
+          note.textContent = 'Ссылка уже добавлена.';
           return;
         }
         items.unshift({
@@ -84,7 +87,8 @@ export function createDownloadsApp() {
         });
         save();
         render();
-        note.textContent = 'Ссылка добавлена. Нажми «Скачать», чтобы передать её браузеру.';
+        note.hidden = false;
+        note.textContent = 'Ссылка добавлена.';
       };
 
       const makeButton = (label, className, action) => {

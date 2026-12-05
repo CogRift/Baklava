@@ -26,6 +26,17 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     mockIds: ["camera.color-bars", "camera.black-frame", "camera.checkerboard"]
   }),
   Object.freeze({
+    id: "process.memory.grow",
+    category: "resources",
+    label: { ru: "Дополнительная память", en: "Additional process memory" },
+    description: {
+      ru: "Разрешение процессу увеличить собственный лимит управляемой памяти.",
+      en: "Allow the process to increase its managed memory quota."
+    },
+    managed: true,
+    scoped: true
+  }),
+  Object.freeze({
     id: "audio.out.speaker",
     category: "media",
     label: { ru: "Вывод звука", en: "Audio output" },
@@ -39,24 +50,73 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   Object.freeze({
     id: "files.user.read",
     category: "files",
-    label: { ru: "Чтение данных приложения", en: "Read app data" },
+    label: { ru: "Собственные данные приложения (совместимость)", en: "App-owned data (compatibility)" },
     description: {
-      ru: "Чтение файлов только в собственном хранилище приложения.",
-      en: "Read files only inside this application's private data store."
+      ru: "Устаревший идентификатор совместимости. Собственные данные приложения доступны по его UID/app namespace без запроса разрешения; этот scope не открывает домашнюю папку или другие приложения.",
+      en: "Legacy compatibility identifier. An app's own data is available through its UID/app namespace without a permission prompt; this scope does not expose home or other apps."
+    },
+    managed: true,
+    scoped: true,
+    deprecated: true
+  }),
+  Object.freeze({
+    id: "files.user.write",
+    category: "files",
+    label: { ru: "Собственные данные приложения (совместимость)", en: "App-owned data (compatibility)" },
+    description: {
+      ru: "Устаревший идентификатор совместимости. Собственные данные приложения доступны по его UID/app namespace без запроса разрешения; этот scope не открывает домашнюю папку или другие приложения.",
+      en: "Legacy compatibility identifier. An app's own data is available through its UID/app namespace without a permission prompt; this scope does not expose home or other apps."
+    },
+    managed: true,
+    scoped: true,
+    deprecated: true
+  }),
+  Object.freeze({
+    id: "files.home.read",
+    category: "files",
+    label: { ru: "Чтение личных файлов", en: "Read personal files" },
+    description: {
+      ru: "Чтение пользовательских файлов в домашней папке. Данные приложений и системные разделы не включены.",
+      en: "Read user files in the home folder. Application data and system mounts are excluded."
     },
     managed: true,
     scoped: true
   }),
   Object.freeze({
-    id: "files.user.write",
+    id: "files.home.write",
     category: "files",
-    label: { ru: "Изменение данных приложения", en: "Write app data" },
+    label: { ru: "Изменение личных файлов", en: "Modify personal files" },
     description: {
-      ru: "Создание, изменение и удаление файлов только в собственном хранилище приложения.",
-      en: "Create, modify and delete files only inside this application's private data store."
+      ru: "Создание, изменение, переименование и удаление пользовательских файлов в домашней папке.",
+      en: "Create, modify, rename and delete user files in the home folder."
     },
     managed: true,
-    scoped: true
+    scoped: true,
+    dangerous: true
+  }),
+  Object.freeze({
+    id: "files.app.read",
+    category: "files",
+    label: { ru: "Чтение данных другого приложения", en: "Read another app's data" },
+    description: {
+      ru: "Чтение данных только одного приложения, выбранного пользователем в точном запросе разрешения.",
+      en: "Read data from only one application selected in the exact permission request."
+    },
+    managed: true,
+    scoped: true,
+    dangerous: true
+  }),
+  Object.freeze({
+    id: "files.app.write",
+    category: "files",
+    label: { ru: "Изменение данных другого приложения", en: "Modify another app's data" },
+    description: {
+      ru: "Изменение данных только одного приложения, выбранного пользователем в точном запросе разрешения.",
+      en: "Modify data belonging to only one application selected in the exact permission request."
+    },
+    managed: true,
+    scoped: true,
+    dangerous: true
   }),
   Object.freeze({
     id: "fs.io.transform",
@@ -79,6 +139,17 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     },
     managed: true,
     scoped: false
+  }),
+  Object.freeze({
+    id: "application.screen.embed",
+    category: "interface",
+    label: { ru: "Встраивание экранов приложений", en: "Embed application screens" },
+    description: {
+      ru: "Разрешает встраивать конкретный опубликованный экран другого приложения в интерфейс этого приложения.",
+      en: "Allows embedding one explicitly published screen from another application into this application's interface."
+    },
+    managed: true,
+    scoped: true
   }),
   Object.freeze({
     id: "network.egress",
@@ -132,14 +203,35 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     scoped: false
   }),
   Object.freeze({
-    id: "system.localization",
+    id: "system.processes",
     privAppOnly: true,
+    category: "system",
+    dangerous: false,
+    label: { ru: "Монитор процессов", en: "Process monitor" },
+    description: { ru: "Просмотр системного списка процессов и агрегированных показателей ресурсов.", en: "Read the system process inventory and aggregated resource metrics." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system.localization",
     category: "system",
     dangerous: false,
     label: { ru: "Системная локализация", en: "System localization" },
     description: { ru: "Чтение и изменение системного языка.", en: "Read and change the system locale." },
     managed: true,
     scoped: false
+  }),
+  Object.freeze({
+    id: "system.default-apps",
+    category: "system-api",
+    label: { ru: "Приложения по умолчанию", en: "Default applications" },
+    description: {
+      ru: "Системная служба хранит выбранные пользователем приложения для системных ролей.",
+      en: "System service stores user-selected applications for supported system roles."
+    },
+    managed: true,
+    scoped: false,
+    privAppOnly: true
   }),
   Object.freeze({
     id: "system.window-manager",
@@ -163,11 +255,28 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   }),
   Object.freeze({
     id: "system-api.dynarouter.read",
-    privAppOnly: true,
     category: "system",
     dangerous: false,
     label: { ru: "Чтение Router", en: "Read Router graph" },
     description: { ru: "Чтение графа и состояния системного Router.", en: "Read the system Router graph and state." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.dynarouter.node.register",
+    category: "system",
+    dangerous: false,
+    label: { ru: "Регистрация нод", en: "Toolbox node registration" },
+    description: { ru: "Добавление объявленных узлов приложения в Toolbox редактора Router. Не даёт права изменять системный граф.", en: "Add declared application nodes to the Router editor toolbox. Does not grant permission to edit the system graph." },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
+    id: "system-api.dynarouter.nodes.bulk-register",
+    category: "system",
+    dangerous: true,
+    label: { ru: "Массовая регистрация нод", en: "Bulk toolbox registration" },
+    description: { ru: "Разрешает зарегистрировать более 10 нод в Toolbox одним пакетом.", en: "Allows registering more than 10 Toolbox nodes in one batch." },
     managed: true,
     scoped: false
   }),
@@ -202,6 +311,18 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     scoped: false
   }),
 
+  Object.freeze({
+    id: "system.desktop",
+    category: "system-api",
+    label: { ru: "Управление рабочим столом", en: "Desktop management" },
+    description: {
+      ru: "Системная служба выбора подписанного приложения рабочего стола и сохранения его пользовательской раскладки.",
+      en: "System service for selecting a signed desktop provider and persisting the user's desktop layout."
+    },
+    managed: true,
+    scoped: false,
+    privAppOnly: true
+  }),
   Object.freeze({
     id: "system-api.kernel.modules.install",
     systemOnly: true,
@@ -258,6 +379,13 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     managed: true,
     scoped: false
   }),
+]);
+
+export const DEFAULT_INSTALL_PERMISSION_IDS = Object.freeze([
+  "system-api.dynarouter.read",
+  "system-api.dynarouter.node.register",
+  "ui.design",
+  "system.localization"
 ]);
 
 export const APP_PERMISSION_IDS = Object.freeze(

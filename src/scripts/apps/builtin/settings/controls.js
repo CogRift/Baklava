@@ -4,12 +4,6 @@ export function createGroup(parent, title, description = '') {
   const heading = document.createElement('h3');
   heading.textContent = title;
   section.appendChild(heading);
-  if (description) {
-    const hint = document.createElement('p');
-    hint.className = 'settings-group-description';
-    hint.textContent = description;
-    section.appendChild(hint);
-  }
   parent.appendChild(section);
   return section;
 }
@@ -31,12 +25,6 @@ export function createToggle(parent, title, description, checked, onChange, opti
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.className = 'settings-switch-input';
@@ -66,12 +54,6 @@ export function createRange(parent, title, description, value, min, max, onChang
   output.className = 'settings-range-value';
   output.textContent = value + suffix;
   copy.append(label, output);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'range';
   input.className = 'settings-range';
@@ -96,12 +78,6 @@ export function createSelect(parent, title, description, value, options, onChang
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const select = document.createElement('select');
   select.className = 'settings-select';
   options.forEach(option => {
@@ -126,12 +102,6 @@ export function createAction(parent, title, description, buttonLabel, onClick, o
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const button = document.createElement('button');
   button.type = 'button';
   button.className = options.danger ? 'button button-danger' : 'button button-secondary';
@@ -155,12 +125,6 @@ export function createValue(parent, title, value, description = '') {
   valueElement.className = 'settings-value';
   valueElement.textContent = value;
   copy.append(label, valueElement);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   row.appendChild(copy);
   parent.appendChild(row);
   return valueElement;
@@ -175,12 +139,6 @@ export function createTextInput(parent, title, description, value, placeholder, 
   label.className = 'settings-row-title';
   label.textContent = title;
   copy.appendChild(label);
-  if (description) {
-    const hint = document.createElement('div');
-    hint.className = 'settings-row-description';
-    hint.textContent = description;
-    copy.appendChild(hint);
-  }
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'settings-text-input';

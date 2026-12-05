@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "Network.Request",
+      "title": "Network Request",
+      "category": "System API / Network",
+      "toolboxCategory": "network",
+      "schemaLevel": "isolation",
+      "inputs": [
+        {
+          "id": "execute",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "request",
+          "type": "NetworkRequest",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "completed",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "response",
+          "type": "NetworkResponse"
+        }
+      ],
+      "hasInnerCanvas": false,
+      "dynamicPorts": {
+        "enabled": false
+      },
+      "systemApi": {
+        "service": "kernel.network",
+        "method": "request"
+      },
+      "requiresCapabilities": [
+        "internet"
+      ],
+      "capabilityCheck": {
+        "method": "checkPermission",
+        "permission": "internet",
+        "beforeExecution": true,
+        "onDenied": "throw-and-stop",
+        "forwardData": false
+      }
+    },
+    {
+      "id": "Multi-Execution",
+      "title": "Multi-Execution",
+      "category": "Containers / CodeSpaces",
+      "toolboxCategory": "containers",
+      "schemaLevel": "quarantine",
+      "inputs": [
+        {
+          "id": "execute",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "items",
+          "type": "Array<Any>",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "completed",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "results",
+          "type": "Array<Any>"
+        }
+      ],
+      "hasInnerCanvas": true,
+      "dynamicPorts": {
+        "enabled": false
+      },
+      "container": {
+        "kind": "codespace",
+        "coordinates": "local",
+        "input": "items",
+        "output": "results"
+      },
+      "execution": {
+        "mode": "parallel-map",
+        "scheduler": "ThreadPool",
+        "maxConcurrency": 4,
+        "wasmInstancePerItem": false,
+        "outputOrder": "input-order"
+      }
+    },
+    {
+      "id": "Switch",
+      "title": "Switch",
+      "category": "Flow Control",
+      "toolboxCategory": "flow",
+      "schemaLevel": "quarantine",
+      "inputs": [
+        {
+          "id": "execute",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "selector",
+          "type": "Any"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "branch-0",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        },
+        {
+          "id": "branch-1",
+          "type": "ExecutionSignal",
+          "channel": "execution",
+          "cardinality": "many"
+        }
+      ],
+      "hasInnerCanvas": false,
+      "dynamicPorts": {
+        "enabled": true,
+        "direction": "output",
+        "channel": "execution",
+        "min": 2,
+        "max": 32,
+        "controls": [
+          "add",
+          "remove"
+        ]
+      },
+      "execution": {
+        "mode": "exclusive-branch",
+        "selection": "selector-match",
+        "unmatched": "no-output"
+      }
+    },
+    {
+      "id": "Compositor",
+      "title": "Compositor",
+      "category": "System / Rendering",
+      "toolboxCategory": "interface",
+      "schemaLevel": "system",
+      "inputs": [
+        {
+          "id": "base",
+          "type": "RenderObject"
+        },
+        {
+          "id": "addition",
+          "type": "RenderObject"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "type": "RenderObject"
+        }
+      ],
+      "hasInnerCanvas": false,
+      "dynamicPorts": {
+        "enabled": false
+      },
+      "systemApi": {
+        "service": "kernel.compositor",
+        "method": "compose"
+      }
+    }
+  ]
+}

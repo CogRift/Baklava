@@ -4,6 +4,7 @@ const int = (min = 0, max = Number.MAX_SAFE_INTEGER) =>
   ({ type: "integer", min, max });
 const bool = { type: "boolean" };
 const bytes = { type: "bytes", maxBytes: 1024 * 1024 };
+const fsChunkBytes = { type: "bytes", maxBytes: 12 * 1024 };
 const cloneable = { type: "cloneable", maxDepth: 24, maxEntries: 10000 };
 const obj = (properties = {}, required = [], additional = false) => ({
   type: "object", properties, required, additionalProperties: additional
@@ -24,6 +25,7 @@ const graph = obj({
 const scope = obj({
   path: optional(str(256)),
   mode: optional(str(48)),
+  targetAppId: optional(str(64, 1, "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")),
   io: optional(obj({
     in: optional(array(str(128), 32)),
     out: optional(array(str(128), 32))
@@ -47,8 +49,62 @@ const vdomDescriptor = obj({
 const idPattern = "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$";
 const fsPath = str(512, 0,
   "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*%(?:2f|5c))(?!.*\\\\).*$");
+const activityIntent = obj({
+  appId: optional(str(64, 1, idPattern)),
+  activityId: optional(str(64, 1, idPattern)),
+  action: optional(str(128, 1, "^[a-zA-Z][a-zA-Z0-9._-]*$")),
+  mimeType: optional(str(128, 3)),
+  data: optional(cloneable)
+}, [], false);
+const designPopupId = str(64, 14, "^design-popup-[a-z0-9]+$");
+const designOptions = obj({
+  modal: optional(bool),
+  placement: optional(str(16, 1, "^(center|top|bottom)$")),
+  dismissOnEscape: optional(bool),
+  dismissOnOutside: optional(bool),
+  parentId: optional(designPopupId)
+}, [], false);
+const activityBounds = obj({
+  x: { type: "number", min: -16384, max: 16384 },
+  y: { type: "number", min: -16384, max: 16384 },
+  width: { type: "number", min: 24, max: 4096 },
+  height: { type: "number", min: 24, max: 4096 },
+  viewportWidth: { type: "number", min: 1, max: 16384 },
+  viewportHeight: { type: "number", min: 1, max: 16384 }
+}, ["x", "y", "width", "height", "viewportWidth", "viewportHeight"], false);
 
 const schemas = {
+  "process.status": [],
+  "process.reserveMemory": [int(1, 16 * 1024 * 1024), optional(str(64, 1, "^[a-zA-Z0-9._ -]+$"))],
+  "process.releaseMemory": [str(64, 5, "^mem-[a-z0-9]+$")],
+  "process.storeRenderObject": [cloneable],
+  "process.readRenderObject": [str(64, 5, "^render-[a-z0-9]+$")],
+  "process.releaseRenderObject": [str(64, 5, "^render-[a-z0-9]+$")],
+  "process.spawn": [obj({
+    name: str(96, 1),
+    entryUrl: str(2048, 1),
+    args: optional(cloneable),
+    resourceLimits: optional(obj({
+      memoryBytes: optional(int(1024 * 1024, 512 * 1024 * 1024)),
+      renderMemoryBytes: optional(int(256 * 1024, 128 * 1024 * 1024)),
+      cpuBudgetMsPerSecond: optional(int(5, 950)),
+      maxChildProcesses: optional(int(0, 64)),
+      maxDepth: optional(int(1, 8))
+    }, [], false))
+  }, ["name", "entryUrl"], false)],
+  "process.signal": [str(64, 8, "^[a-zA-Z0-9._-]+$"), str(8, 6, "^(SIGTERM|SIGKILL|SIGINT|SIGHUP|SIGUSR1|SIGUSR2)$")],
+  "process.exit": [optional(int(0, 255))],
+  "process.heapAllocate": [int(1, 16 * 1024 * 1024), optional(obj({
+    kind: optional(str(32, 1, "^[a-z][a-z0-9._-]*$"))
+  }, [], false))],
+  "process.heapWrite": [str(64, 6, "^heap-[a-z0-9]+$"), int(), bytes,],
+  "process.heapRead": [str(64, 6, "^heap-[a-z0-9]+$"), optional(int()), optional(union({ type: "null" }, int(0, 1024 * 1024)))],
+  "process.heapStoreObject": [cloneable, optional(obj({
+    kind: optional(str(32, 1, "^[a-z][a-z0-9._-]*$"))
+  }, [], false))],
+  "process.heapLoadObject": [str(64, 6, "^heap-[a-z0-9]+$")],
+  "process.heapRelease": [str(64, 6, "^heap-[a-z0-9]+$")],
+
   "layout.compute": [array(cloneable, 10000), optional(obj({
     availableWidth: { type: "number", min: 0 },
     minItemWidth: optional({ type: "number", min: 0.1, max: 10000 }),
@@ -87,6 +143,11 @@ const schemas = {
   "router.processMap": [str(128), cloneable],
   "router.visualGraphRead": [],
   "router.visualGraphCommit": [graph, int()],
+  "router.toolboxNodes": [],
+  "router.registerToolboxNodes": [array(cloneable, 128)],
+  "router.registerNode": [cloneable],
+  "router.unregisterNode": [str(64, 2, idPattern)],
+  "router.unregisterToolboxNode": [str(64, 2, idPattern)],
   "router.unregisterGraphHandler": [str(64, 2, idPattern)],
   "router.detachPipelineNode": [str(128), str(64, 2, idPattern)],
   "router.executeGraph": [
@@ -94,6 +155,17 @@ const schemas = {
     optional(obj({}, [], true)),
     optional(obj({ scopeId: optional(str(128)) }, [], false))
   ],
+
+  "activities.startActivity": [activityIntent],
+  "activities.finishActivity": [optional(cloneable)],
+  "activities.embedActivity": [activityIntent, str(80, 1, "^[a-zA-Z0-9._-]+$"), activityBounds],
+  "activities.updateEmbeddedSurface": [str(64, 1, "^surface-[0-9]+$"), activityBounds],
+  "activities.unembedActivity": [str(64, 1, "^surface-[0-9]+$")],
+
+  "design.openPopup": [cloneable, optional(designOptions)],
+  "design.openDialog": [cloneable, optional(designOptions)],
+  "design.updatePopup": [designPopupId, cloneable],
+  "design.closePopup": [designPopupId],
 
   "policy.request": [str(128), optional(scope)],
   "policy.ensure": [str(128), optional(scope), optional(obj({
@@ -114,6 +186,13 @@ const schemas = {
 
   "fs.readFile": [fsPath],
   "fs.writeFile": [fsPath, union(str(1024 * 1024, 0), bytes)],
+  "fs.beginRead": [fsPath],
+  "fs.readChunk": [str(64, 1), int(0, 16 * 1024 * 1024), int(1, 12 * 1024)],
+  "fs.closeRead": [str(64, 1)],
+  "fs.beginWrite": [fsPath, int(0, 16 * 1024 * 1024)],
+  "fs.writeChunk": [str(64, 1), int(0, 16 * 1024 * 1024), fsChunkBytes],
+  "fs.commitWrite": [str(64, 1)],
+  "fs.abortWrite": [str(64, 1)],
   "fs.unlink": [fsPath],
   "fs.rename": [fsPath, fsPath],
   "fs.list": [optional(fsPath)],
@@ -133,6 +212,11 @@ const schemas = {
   "kernel.router.processMap": [str(128), cloneable],
   "kernel.router.visualGraphRead": [],
   "kernel.router.visualGraphCommit": [graph, int()],
+  "kernel.router.toolboxNodes": [],
+  "kernel.router.registerToolboxNodes": [array(cloneable, 128)],
+  "kernel.router.registerNode": [cloneable],
+  "kernel.router.unregisterNode": [str(64, 2, idPattern)],
+  "kernel.router.unregisterToolboxNode": [str(64, 2, idPattern)],
   "kernel.router.unregisterGraphHandler": [str(64, 2, idPattern)],
   "kernel.router.detachPipelineNode": [str(128), str(64, 2, idPattern)],
   "kernel.router.executeGraph": [
@@ -151,19 +235,31 @@ export const APPLICATION_RPC_SCHEMAS = Object.freeze(
 );
 
 export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
+  "process.status", "process.reserveMemory", "process.releaseMemory",
+  "process.storeRenderObject", "process.readRenderObject", "process.releaseRenderObject",
+  "process.spawn", "process.signal", "process.exit",
+  "process.heapAllocate", "process.heapWrite", "process.heapRead",
+  "process.heapStoreObject", "process.heapLoadObject", "process.heapRelease",
   "vdom.publish", "vdom.read",
   "router.detach", "router.process", "router.processMap",
-  "router.visualGraphRead", "router.visualGraphCommit", "router.unregisterGraphHandler",
+  "router.visualGraphRead", "router.visualGraphCommit", "router.toolboxNodes",
+  "router.registerToolboxNodes", "router.registerNode", "router.unregisterNode", "router.unregisterToolboxNode", "router.unregisterGraphHandler",
   "router.detachPipelineNode", "router.executeGraph",
+  "activities.startActivity", "activities.finishActivity", "activities.embedActivity",
+  "activities.updateEmbeddedSurface", "activities.unembedActivity",
+  "design.openPopup", "design.openDialog", "design.updatePopup", "design.closePopup",
   "policy.request", "policy.ensure", "policy.check", "policy.revoke",
   "network.request", "network.detachHandler",
   "scopedStore.writeTemp", "scopedStore.readTemp",
   "scopedStore.writeCache", "scopedStore.readCache",
-  "fs.readFile", "fs.writeFile", "fs.unlink", "fs.rename", "fs.list",
+  "fs.readFile", "fs.writeFile", "fs.beginRead", "fs.readChunk", "fs.closeRead",
+  "fs.beginWrite", "fs.writeChunk", "fs.commitWrite", "fs.abortWrite", "fs.unlink", "fs.rename", "fs.list",
   "fs.stat", "fs.lstat", "fs.mkdir", "fs.rmdir", "fs.symlink",
   "fs.readlink", "fs.mkfifo", "fs.fsync",
   "kernel.router.detach", "kernel.router.process", "kernel.router.processMap",
   "kernel.router.visualGraphRead", "kernel.router.visualGraphCommit",
+  "kernel.router.toolboxNodes", "kernel.router.registerToolboxNodes",
+  "kernel.router.registerNode", "kernel.router.unregisterNode", "kernel.router.unregisterToolboxNode",
   "kernel.router.unregisterGraphHandler", "kernel.router.detachPipelineNode",
   "kernel.router.executeGraph",
   "kernel.objects.get", "kernel.objects.set", "kernel.objects.delete"

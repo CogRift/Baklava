@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { computeFlow, createNestedFlowModel } from "../modules/flow.js";
-import { getSharedElementTransform } from "../modules/animation.js";
+import { getSharedElementTransform, springKeyframes } from "../modules/animation.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createCore } from "../core.js";
 
@@ -77,4 +77,16 @@ test("router: old pinned graph drains while stateless replacement becomes active
   finishOld();
   assert.equal(await oldFrame, "old-frame");
   assert.equal(env.core.router.status().retiredGraphs, 0);
+});
+
+
+test("shared-element transform maps an anchored control into its Design surface bounds", () => {
+  const transform = getSharedElementTransform(
+    { left: 40, top: 60, width: 120, height: 40 },
+    { left: 50, top: 110, width: 360, height: 220 }
+  );
+  assert.deepEqual(transform, { translateX: 10, translateY: 50, scaleX: 3, scaleY: 5.5 });
+  const spring = springKeyframes({ duration: 340 });
+  assert.equal(spring[0].value, 0);
+  assert.equal(spring.at(-1).value, 1);
 });

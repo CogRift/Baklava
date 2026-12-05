@@ -120,6 +120,11 @@ export class MemoryDurableStateStore {
       .map(([key, value]) => Object.freeze({ key, value: cloneAndMeasure(value) })));
   }
 
+  async listKeys(prefix = "") {
+    if (typeof prefix !== "string" || prefix.length > 256) throw new KernelError("EINVAL", "Invalid durable prefix");
+    return Object.freeze([...this.#records.keys()].filter(key => key.startsWith(prefix)).sort());
+  }
+
   async commit(operations) {
     const normalized = normalizeOperations(operations);
     const next = new Map(this.#records);
@@ -299,6 +304,24 @@ export class IndexedDbDurableStateStore {
       };
       request.onerror = () => reject(new KernelError("EIO", "IndexedDB list failed: " + request.error?.message));
       transaction.onabort = () => reject(new KernelError("EIO", "IndexedDB list transaction aborted"));
+    });
+  }
+
+  async listKeys(prefix = "") {
+    if (typeof prefix !== "string" || prefix.length > 256) throw new KernelError("EINVAL", "Invalid durable prefix");
+    const db = await this.#open();
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(this.#storeName, "readonly");
+      const store = transaction.objectStore(this.#storeName);
+      const range = prefix && typeof globalThis.IDBKeyRange?.bound === "function"
+        ? globalThis.IDBKeyRange.bound(prefix, prefix + "\uffff", false, false)
+        : undefined;
+      const request = range ? store.getAllKeys(range) : store.getAllKeys();
+      request.onsuccess = () => resolve(Object.freeze(request.result
+        .filter(key => typeof key === "string" && key.startsWith(prefix))
+        .sort()));
+      request.onerror = () => reject(new KernelError("EIO", "IndexedDB key listing failed: " + request.error?.message));
+      transaction.onabort = () => reject(new KernelError("EIO", "IndexedDB key listing transaction aborted"));
     });
   }
 

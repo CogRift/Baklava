@@ -13,9 +13,7 @@ export function createAccentApp(ctx) {
       const copy = document.createElement('div');
       const heading = document.createElement('h2');
       heading.textContent = 'Акцентный цвет';
-      const description = document.createElement('p');
-      description.textContent = 'Цвет кнопок, выделения и активных элементов';
-      copy.append(heading, description);
+      copy.append(heading);
 
       const reset = document.createElement('button');
       reset.type = 'button';
@@ -68,9 +66,7 @@ export function createAccentApp(ctx) {
       const customCopy = document.createElement('div');
       const customTitle = document.createElement('strong');
       customTitle.textContent = 'Свой цвет';
-      const customHint = document.createElement('span');
-      customHint.textContent = 'Выбери оттенок вручную';
-      customCopy.append(customTitle, customHint);
+      customCopy.append(customTitle);
 
       const picker = document.createElement('input');
       picker.id = 'accent-picker';

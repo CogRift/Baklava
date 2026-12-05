@@ -1,3 +1,6 @@
+import { applyDisplayEffects } from "./display-effects.js";
+import { captureSharedElement, transitionSharedElement } from "./animation.js?v=0.2.0";
+import { createEditorFieldElement } from "./editor-field.js";
 import { KernelError } from "./contracts.js";
 
 function renderNode(node, documentRef, raw = false) {
@@ -22,6 +25,13 @@ function renderNode(node, documentRef, raw = false) {
       element.textContent = props.value || "";
       break;
     }
+    case "CodeBlock": {
+      element = documentRef.createElement("pre");
+      element.className = "md3-code-block md3-code-block--" + String(props.tone || "normal");
+      element.setAttribute("aria-label", String(props.label || "Output"));
+      element.textContent = props.value || "";
+      break;
+    }
     case "Divider":
       element = documentRef.createElement("hr");
       element.className = "md3-divider";
@@ -40,6 +50,9 @@ function renderNode(node, documentRef, raw = false) {
       const subtitle = documentRef.createElement("small"); subtitle.textContent = props.subtitle || "";
       const body = documentRef.createElement("p"); body.textContent = props.body || "";
       element.append(title, subtitle, body);
+      // Cards are content containers: render their semantic children (for
+      // example per-package actions) after the title and description.
+      childHost = element;
       break;
     }
     case "Button":
@@ -51,6 +64,10 @@ function renderNode(node, documentRef, raw = false) {
       element.dataset.component = "Button";
       if (typeof props.action === "string") element.dataset.action = props.action;
       if (typeof props.appId === "string" && props.appId) element.dataset.appId = props.appId;
+      if (typeof props.anchorId === "string" && props.anchorId) {
+        element.dataset.designAnchor = props.anchorId;
+        element.dataset.sharedElement = "design-anchor";
+      }
       break;
     case "Switch": {
       element = documentRef.createElement("button");
@@ -59,6 +76,7 @@ function renderNode(node, documentRef, raw = false) {
       element.dataset.permissionToggle = "true";
       element.dataset.permission = String(props.permission || "");
       element.dataset.appId = String(props.appId || "");
+      element.dataset.uid = props.uid === "system" ? "system" : "local";
       element.disabled = props.disabled === true;
       element.setAttribute("role", "switch");
       element.setAttribute("aria-label", String(props.label || "Permission"));
@@ -107,12 +125,133 @@ function renderNode(node, documentRef, raw = false) {
       element.append(caption, select);
       break;
     }
+    case "SegmentedControl": {
+      element = documentRef.createElement("fieldset");
+      element.className = "md3-segmented-field";
+      const caption = documentRef.createElement("legend");
+      caption.textContent = props.label || "";
+      const group = documentRef.createElement("div");
+      group.className = "md3-segmented-control";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", String(props.label || "Select mode"));
+      if (props.fieldKey) group.dataset.segmentField = props.fieldKey;
+      for (const item of props.options || []) {
+        const value = String(item.value ?? "");
+        const button = documentRef.createElement("button");
+        button.type = "button";
+        button.className = "md3-segment";
+        button.textContent = String(item.label ?? value);
+        button.disabled = props.disabled === true;
+        button.dataset.segmentValue = value;
+        button.setAttribute("aria-pressed", String(value === String(props.value ?? "")));
+        if (value === String(props.value ?? "")) button.classList.add("is-selected");
+        group.append(button);
+      }
+      element.append(caption, group);
+      break;
+    }
+    case "NSwitch": {
+      const options = Array.isArray(props.options) ? props.options : [];
+      if (options.length < 2 || options.length > 12) {
+        throw new KernelError("EINVAL", "NSwitch requires 2–12 options");
+      }
+      const value = String(props.value ?? "");
+      const selectedIndex = options.findIndex(item => String(item.value ?? "") === value);
+      if (selectedIndex < 0) throw new KernelError("EINVAL", "NSwitch selected value is not present in its options");
+      element = documentRef.createElement("fieldset");
+      element.className = "md3-nswitch-field";
+      const caption = documentRef.createElement("legend");
+      caption.textContent = String(props.label || "Select value");
+      const group = documentRef.createElement("div");
+      group.className = "md3-nswitch";
+      group.dataset.nswitchField = String(props.fieldKey || "");
+      group.dataset.appId = String(props.appId || "");
+      group.dataset.nswitchCount = String(options.length);
+      group.setAttribute("role", "radiogroup");
+      group.setAttribute("aria-label", String(props.label || "Select value"));
+      group.style.setProperty("--md3-nswitch-count", String(options.length));
+      group.style.setProperty("--md3-nswitch-index", String(selectedIndex));
+      for (const item of options) {
+        const optionValue = String(item.value ?? "");
+        if (!optionValue || optionValue.length > 64) throw new KernelError("EINVAL", "NSwitch option value is invalid");
+        const button = documentRef.createElement("button");
+        button.type = "button";
+        button.className = "md3-nswitch-option";
+        button.textContent = String(item.label ?? optionValue);
+        button.dataset.nswitchOption = "true";
+        button.dataset.nswitchField = String(props.fieldKey || "");
+        button.dataset.appId = String(props.appId || "");
+        button.dataset.nswitchValue = optionValue;
+        const selected = optionValue === value;
+        button.disabled = props.disabled === true || item.disabled === true;
+        button.tabIndex = selected && !button.disabled ? 0 : -1;
+        button.setAttribute("role", "radio");
+        button.setAttribute("aria-checked", String(selected));
+        if (selected) button.classList.add("is-selected");
+        group.append(button);
+      }
+      element.append(caption, group);
+      break;
+    }
+    case "EditorField": {
+      const nested = props.variant === "nested";
+      element = createEditorFieldElement(documentRef, {
+        label: String(props.label || (nested ? "Вложенный граф" : "Рабочая область графа")),
+        fieldClassName: nested ? "graph-node-inner-field" : "graph-editor-field",
+        viewportClassName: nested ? "graph-node-inner-canvas" : "",
+        sceneClassName: nested ? "graph-node-inner-surface" : ""
+      }).element;
+      break;
+    }
+    case "Popup": {
+      element = documentRef.createElement("div");
+      element.className = "md3-popup-root";
+      element.dataset.designPopupRoot = "true";
+      element.dataset.popupModal = String(props.modal !== false);
+      element.dataset.popupPlacement = ["center", "top", "bottom"].includes(props.placement)
+        ? props.placement : "center";
+      element.setAttribute("role", "presentation");
+      childHost = element;
+      break;
+    }
+    case "AnchoredDialog": {
+      element = documentRef.createElement("div");
+      element.className = "md3-anchored-dialog-backdrop";
+      element.dataset.designAnchoredDialog = "true";
+      element.dataset.designAnchorId = String(props.anchorId || "");
+      element.dataset.dismissOnOutside = String(props.dismissOnOutside !== false);
+      element.dataset.placement = ["auto", "above", "below"].includes(props.placement) ? props.placement : "auto";
+      element.setAttribute("role", "presentation");
+      const surface = documentRef.createElement("section");
+      surface.className = "md3-anchored-dialog-surface";
+      surface.dataset.sharedElement = "anchored-dialog";
+      surface.setAttribute("role", "alertdialog");
+      surface.setAttribute("aria-modal", "true");
+      surface.setAttribute("aria-label", String(props.title || "Confirm action"));
+      const heading = documentRef.createElement("h2");
+      heading.className = "md3-anchored-dialog-title";
+      heading.textContent = props.title || "";
+      surface.append(heading);
+      if (props.body) {
+        const body = documentRef.createElement("p");
+        body.className = "md3-anchored-dialog-body";
+        body.textContent = props.body;
+        surface.append(body);
+      }
+      element.append(surface);
+      childHost = surface;
+      break;
+    }
     case "Dialog": {
       element = documentRef.createElement("div");
       element.className = "md3-dialog-backdrop";
+      element.dataset.designDialog = "true";
+      element.dataset.dismissOnOutside = String(props.dismissOnOutside === true);
+      element.dataset.dismissOnEscape = String(props.dismissOnEscape !== false);
+      element.setAttribute("role", "presentation");
       const surface = documentRef.createElement("section");
       surface.className = "md3-dialog-surface";
-      surface.setAttribute("role", "dialog");
+      surface.setAttribute("role", props.alert === true ? "alertdialog" : "dialog");
       surface.setAttribute("aria-modal", "true");
       surface.setAttribute("aria-label", String(props.title || "Dialog"));
       const heading = documentRef.createElement("h2");
@@ -133,7 +272,7 @@ function renderNode(node, documentRef, raw = false) {
       throw new KernelError("EINVAL", "Unsupported semantic component: " + node.component);
   }
   element.dataset.designComponent = node.component;
-  element.dataset.tokens = JSON.stringify(props.resolvedColorTokens || {});
+  // Color tokens are applied once through the root CSS theme, not repeated on every DOM node.
   const destination = childHost || element;
   for (const child of children) destination.appendChild(renderNode(child, documentRef, raw));
   return element;
@@ -167,6 +306,17 @@ export class UiDesignPipeline {
   #themeHandler = "com.system.md3";
   #effects = { "effects.grayscale": false };
   #seed = "#6750a4";
+  #unsubscribeGraph = null;
+  #renderSequence = 0;
+  #renderSequences = new WeakMap();
+  #surfaces = new Map();
+  #popups = new Map();
+  #popupHandles = new WeakMap();
+  #popupByHost = new WeakMap();
+  #popupSequence = 0;
+  #documentClickListener;
+  #documentChangeListener;
+  #documentKeyDownListener;
 
   constructor({ router, session, documentRef = globalThis.document }) {
     if (!router || typeof router.process !== "function" || !session) {
@@ -175,26 +325,500 @@ export class UiDesignPipeline {
     this.#router = router;
     this.#session = session;
     this.#document = documentRef;
+    this.#documentClickListener = event => this.#forwardDesignClick(event);
+    this.#documentChangeListener = event => this.#forwardDesignChange(event);
+    this.#documentKeyDownListener = event => this.#forwardDesignKeyDown(event);
+    this.#document?.addEventListener?.("click", this.#documentClickListener, true);
+    this.#document?.addEventListener?.("change", this.#documentChangeListener, true);
+    this.#document?.addEventListener?.("keydown", this.#documentKeyDownListener, true);
+    this.#unsubscribeGraph = this.#router.subscribeVisualGraph?.(() => {
+      Promise.resolve().then(() => this.#rerenderSurfaces())
+        .catch(error => console.error("UI design graph refresh failed", error));
+    }) || null;
+  }
+
+  async #rerenderSurfaces() {
+    const surfaces = [...this.#surfaces.values()];
+    await Promise.all(surfaces.map(surface =>
+      this.render(surface.tree, surface.target, surface.session).catch(error => {
+        // A window can be terminated by Kernel before every asynchronous UI
+        // callback settles. Retire that exact stale surface instead of retrying
+        // its invalid session on every subsequent VisualGraph notification.
+        if (error?.code === "ESTALE") {
+          const current = this.#surfaces.get(surface.target);
+          if (current?.session === surface.session) {
+            this.#surfaces.delete(surface.target);
+          }
+          if (this.#lastTarget === surface.target) {
+            this.#lastTarget = null;
+            this.#lastTree = null;
+          }
+          return null;
+        }
+        console.error("UI design surface refresh failed", error);
+        return null;
+      })
+    ));
+  }
+
+  #surfaceForElement(element) {
+    let selected = null;
+    let selectedDistance = Infinity;
+    for (const [mount] of this.#surfaces) {
+      let distance = 0;
+      let cursor = element;
+      while (cursor && cursor !== mount) {
+        cursor = cursor.parentElement;
+        distance++;
+      }
+      if (cursor === mount && distance < selectedDistance) {
+        selected = mount;
+        selectedDistance = distance;
+      }
+    }
+    return selected;
+  }
+
+  #dispatchDesignEvent(ownerTarget, type, detail) {
+    if (!ownerTarget?.dispatchEvent) return false;
+    const EventCtor = this.#document?.defaultView?.CustomEvent || globalThis.CustomEvent;
+    if (typeof EventCtor !== "function") return false;
+    return ownerTarget.dispatchEvent(new EventCtor(type, {
+      bubbles: false,
+      cancelable: false,
+      detail
+    }));
+  }
+
+  #ownerForElement(element) {
+    const surface = this.#surfaceForElement(element);
+    if (!surface) return null;
+    const popup = this.#popupByHost.get(surface);
+    return {
+      surface,
+      target: popup?.ownerTarget || surface,
+      session: this.#surfaces.get(surface)?.session || popup?.session || null
+    };
+  }
+
+  #forwardDesignClick(event) {
+    const target = event.target;
+    const nswitch = target?.closest?.("[data-nswitch-option='true']");
+    const button = nswitch || target?.closest?.("button[data-component='Button'][data-action]");
+    if (!button) return;
+    const owner = this.#ownerForElement(button);
+    if (!owner?.target) return;
+    if (nswitch) {
+      this.#dispatchDesignEvent(owner.target, "baklava:design-nswitch", {
+        fieldKey: nswitch.dataset.nswitchField || "",
+        appId: nswitch.dataset.appId || "",
+        value: nswitch.dataset.nswitchValue || "",
+        originalEvent: event
+      });
+      return;
+    }
+    this.#dispatchDesignEvent(owner.target, "baklava:design-action", {
+      action: button.dataset.action || "",
+      appId: button.dataset.appId || "",
+      originalEvent: event
+    });
+  }
+
+  #forwardDesignKeyDown(event) {
+    const option = event.target?.closest?.("[data-nswitch-option='true']");
+    if (!option) return;
+    const key = event.key;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
+    const group = option.parentElement;
+    const options = [...(group?.querySelectorAll?.("[data-nswitch-option='true']") || [])]
+      .filter(item => !item.disabled);
+    if (!options.length) return;
+    const index = options.indexOf(option);
+    if (index < 0) return;
+    let next = index;
+    if (key === "ArrowRight" || key === "ArrowDown") next = (index + 1) % options.length;
+    else if (key === "ArrowLeft" || key === "ArrowUp") next = (index - 1 + options.length) % options.length;
+    else if (key === "Home") next = 0;
+    else if (key === "End") next = options.length - 1;
+    event.preventDefault?.();
+    const selected = options[next];
+    selected?.focus?.();
+    const owner = this.#ownerForElement(selected);
+    if (!owner?.target) return;
+    this.#dispatchDesignEvent(owner.target, "baklava:design-nswitch", {
+      fieldKey: selected.dataset.nswitchField || "",
+      appId: selected.dataset.appId || "",
+      value: selected.dataset.nswitchValue || "",
+      originalEvent: event
+    });
+  }
+
+  #forwardDesignChange(event) {
+    const control = event.target;
+    if (!control?.matches?.("[data-graph-field]")) return;
+    const owner = this.#ownerForElement(control);
+    if (!owner?.target) return;
+    this.#dispatchDesignEvent(owner.target, "baklava:design-change", {
+      fieldKey: control.dataset.graphField || "",
+      value: control.value,
+      originalEvent: event
+    });
+  }
+
+  #popupTree(tree, options = {}) {
+    if (!tree || tree.kind !== "component") {
+      throw new TypeError("Design popup content must be a semantic component tree");
+    }
+    if (tree.component === "Popup") return tree;
+    return {
+      kind: "component",
+      component: "Popup",
+      props: {
+        modal: options.modal !== false,
+        placement: options.placement || "center"
+      },
+      children: [tree]
+    };
+  }
+
+  async openPopup(tree, target, session = this.#session, options = {}) {
+    if (!session) throw new TypeError("Design popup requires an owning application session");
+    const parentId = target && typeof target === "object" ? this.#popupHandles.get(target) : null;
+    const parent = parentId ? this.#popups.get(parentId) : null;
+    if (parentId && (!parent || parent.closed)) {
+      throw new KernelError("ESTALE", "Parent Design popup is no longer active");
+    }
+    if (parent && parent.session !== session) {
+      throw new KernelError("EACCES", "Nested Design popup must use its parent popup's session");
+    }
+    const ownerTarget = parent ? parent.ownerTarget : normalizeTarget(target, this.#document);
+    const portalParent = parent
+      ? parent.host
+      : (this.#document?.body || ownerTarget.parentElement || ownerTarget);
+    if (typeof portalParent?.appendChild !== "function") {
+      throw new TypeError("Design popup requires a DOM portal target");
+    }
+    const modal = options.modal ?? (tree?.component === "Popup" ? tree.props?.modal !== false : true);
+    const host = this.#document.createElement("div");
+    const id = "design-popup-" + (++this.#popupSequence).toString(36);
+    host.className = "md3-popup-host";
+    host.dataset.designPopupHost = "true";
+    host.dataset.popupId = id;
+    host.dataset.parentPopupId = parent?.id || "";
+    host.dataset.popupModal = String(modal !== false);
+    portalParent.appendChild(host);
+
+    const state = {
+      id,
+      host,
+      session,
+      ownerTarget,
+      parentId: parent?.id || null,
+      dismissOnEscape: options.dismissOnEscape !== false,
+      dismissOnOutside: options.dismissOnOutside === true,
+      previousFocus: this.#document?.activeElement || null,
+      closed: false,
+      handle: null
+    };
+    const handle = Object.freeze({
+      id,
+      update: nextTree => this.updatePopup(handle, nextTree, session),
+      close: () => this.closePopup(handle, session)
+    });
+    state.handle = handle;
+    this.#popups.set(id, state);
+    this.#popupHandles.set(handle, id);
+    this.#popupByHost.set(host, state);
+
+    const dismiss = (reason, originalEvent) => {
+      if (state.closed) return;
+      this.#dispatchDesignEvent(state.ownerTarget, "baklava:design-dismiss", {
+        popupId: id, reason, originalEvent
+      });
+      this.closePopup(handle, session);
+    };
+    host.addEventListener?.("keydown", event => {
+      if (event.key === "Escape" && state.dismissOnEscape) {
+        event.preventDefault?.();
+        dismiss("escape", event);
+      } else if (event.key === "Tab") {
+        const focusable = [...(host.querySelectorAll?.(
+          "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])"
+        ) || [])].filter(item => item.getClientRects?.().length !== 0);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && this.#document.activeElement === first) {
+          event.preventDefault?.(); last.focus?.();
+        } else if (!event.shiftKey && this.#document.activeElement === last) {
+          event.preventDefault?.(); first.focus?.();
+        }
+      }
+    });
+    host.addEventListener?.("click", event => {
+      if (!state.dismissOnOutside) return;
+      const backdrop = event.target?.closest?.(".md3-dialog-backdrop");
+      const popupRoot = event.target?.closest?.(".md3-popup-root");
+      const outsideDialog = backdrop &&
+        !event.target?.closest?.(".md3-dialog-surface");
+      if (event.target === host || event.target === popupRoot || outsideDialog) {
+        dismiss("outside", event);
+      }
+    });
+
+    try {
+      await this.render(this.#popupTree(tree, options), host, session);
+      if (state.closed) throw new KernelError("ESTALE", "Design popup was closed while rendering");
+      queueMicrotask(() => host.querySelector?.(
+        "button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])"
+      )?.focus?.());
+      return handle;
+    } catch (error) {
+      this.closePopup(handle, session);
+      throw error;
+    }
+  }
+
+  async openDialog(dialogTree, target, session = this.#session, options = {}) {
+    if (dialogTree?.kind !== "component" || dialogTree.component !== "Dialog") {
+      throw new TypeError("openDialog requires a semantic Dialog component");
+    }
+    return this.openPopup(dialogTree, target, session, {
+      ...options,
+      modal: true,
+      dismissOnEscape: options.dismissOnEscape ?? (dialogTree.props?.dismissOnEscape !== false),
+      dismissOnOutside: options.dismissOnOutside ?? (dialogTree.props?.dismissOnOutside === true)
+    });
+  }
+
+  async updatePopup(handle, tree, session = this.#session) {
+    const id = typeof handle === "string" ? handle : this.#popupHandles.get(handle);
+    const state = id ? this.#popups.get(id) : null;
+    if (!state || state.closed) throw new KernelError("ESTALE", "Design popup is no longer active");
+    if (state.session !== session) throw new KernelError("EACCES", "Design popup belongs to another application session");
+    await this.render(this.#popupTree(tree), state.host, session);
+    return true;
+  }
+
+  closePopup(handle, session = this.#session) {
+    const id = typeof handle === "string" ? handle : this.#popupHandles.get(handle);
+    const state = id ? this.#popups.get(id) : null;
+    if (!state || state.closed) return false;
+    if (state.session !== session) throw new KernelError("EACCES", "Design popup belongs to another application session");
+    // Nested popups must close before their parent host disappears.
+    for (const child of [...this.#popups.values()]) {
+      if (child.parentId === state.id) this.closePopup(child.handle, session);
+    }
+    state.closed = true;
+    this.#popups.delete(state.id);
+    this.#surfaces.delete(state.host);
+    this.#renderSequences.set(state.host, ++this.#renderSequence);
+    state.host.remove?.();
+    queueMicrotask(() => {
+      if (state.previousFocus?.isConnected !== false) state.previousFocus?.focus?.();
+    });
+    return true;
+  }
+
+  #captureScrollState(mount) {
+    if (!mount || typeof mount.querySelectorAll !== "function") return [];
+    const view = this.#document?.defaultView;
+    if (typeof view?.getComputedStyle !== "function") return [];
+    const elements = [mount, ...mount.querySelectorAll("*")];
+    const state = [];
+    for (const element of elements) {
+      let style;
+      try { style = view.getComputedStyle(element); } catch { continue; }
+      if (!/(?:auto|scroll)/.test(String(style.overflowY) + " " + String(style.overflowX))) continue;
+      // EditorField owns an independent camera; its viewport is restored by the
+      // component itself, never by the generic screen-level scroll preservation.
+      if (element.dataset?.systemUiComponent === "EditorField" ||
+          /(?:^|\s)(?:graph-editor-field|graph-node-inner-canvas)(?:\s|$)/.test(String(element.className || ""))) continue;
+      if (!(element.scrollTop || element.scrollLeft)) continue;
+      const path = [];
+      for (let cursor = element; cursor && cursor !== mount; cursor = cursor.parentElement) {
+        const parent = cursor.parentElement;
+        if (!parent) { path.length = 0; break; }
+        path.unshift(Array.prototype.indexOf.call(parent.children, cursor));
+      }
+      if (!path.length && element !== mount) continue;
+      state.push(Object.freeze({
+        path: Object.freeze(path),
+        tagName: element.tagName,
+        className: String(element.className || ""),
+        scrollTop: element.scrollTop || 0,
+        scrollLeft: element.scrollLeft || 0
+      }));
+    }
+    return state;
+  }
+
+  #restoreScrollState(mount, snapshots) {
+    for (const snapshot of snapshots || []) {
+      let element = mount;
+      for (const index of snapshot.path) {
+        element = element?.children?.[index] || null;
+        if (!element) break;
+      }
+      if (!element || element.tagName !== snapshot.tagName ||
+          String(element.className || "") !== snapshot.className) continue;
+      element.scrollTop = snapshot.scrollTop;
+      element.scrollLeft = snapshot.scrollLeft;
+    }
+  }
+
+  #findAnchor(root, anchorId) {
+    if (!root || !anchorId || typeof root.querySelectorAll !== "function") return null;
+    return [...root.querySelectorAll("[data-design-anchor]")]
+      .find(element => element.dataset?.designAnchor === anchorId) || null;
+  }
+
+  #positionAnchoredDialog(overlay, anchor, mount) {
+    const panel = overlay?.querySelector?.("[data-shared-element]");
+    if (!panel || !anchor?.getBoundingClientRect || !mount?.getBoundingClientRect) return;
+    const anchorRect = anchor.getBoundingClientRect();
+    const mountRect = mount.getBoundingClientRect();
+    const width = Math.max(220, Math.min(440, mount.clientWidth - 24));
+    panel.style.position = "absolute";
+    panel.style.width = width + "px";
+    const panelHeight = panel.getBoundingClientRect?.().height || 220;
+    const mountHeight = mount.clientHeight || mountRect.height;
+    const scrollTop = mount.scrollTop || 0;
+    const scrollLeft = mount.scrollLeft || 0;
+    let top = anchorRect.bottom - mountRect.top + scrollTop + 10;
+    if (overlay.dataset.placement === "above" ||
+        (overlay.dataset.placement !== "below" && top + panelHeight > mountHeight - 12)) {
+      top = anchorRect.top - mountRect.top + scrollTop - panelHeight - 10;
+    }
+    top = Math.max(12 + scrollTop, Math.min(top, Math.max(12 + scrollTop, mountHeight + scrollTop - panelHeight - 12)));
+    let left = anchorRect.left - mountRect.left + scrollLeft;
+    left = Math.max(12 + scrollLeft, Math.min(left, Math.max(12 + scrollLeft, mount.clientWidth + scrollLeft - width - 12)));
+    panel.style.left = left + "px";
+    panel.style.top = top + "px";
   }
 
   async render(tree, target, session = this.#session) {
+    const renderSequence = ++this.#renderSequence;
     const mount = normalizeTarget(target, this.#document);
-    // ui.design is a sequential line: semantic API → renderer → optional effect handler → output.
-    const graphResult = await this.#router.process(session, "ui.design", tree);
-    const themeResult = graphResult;
-    const effectResult = { effects: graphResult.effects || [] };
-    if (!themeResult?.tree) throw new KernelError("EIO", "Theme handler did not return a tree");
-    mount.replaceChildren(renderNode(themeResult.tree, this.#document, themeResult.raw === true));
-    mount.dataset.designPlugin = themeResult.plugin || this.#themeHandler;
-    mount.classList.toggle("design-raw", themeResult.raw === true);
-    mount.classList.toggle("effect-grayscale", effectResult?.effects?.includes("grayscale") === true);
-    applyTheme(mount, themeResult.theme);
+    this.#renderSequences.set(mount, renderSequence);
+    // Keep the desired surface even when the current graph is broken. A later
+    // Apply may repair the route and should restore this surface automatically.
+    this.#surfaces.set(mount, { tree, target: mount, session });
     this.#lastTree = tree;
     this.#lastTarget = mount;
+    // ui.design is one isolated route thread. A broken route is an empty
+    // render result, never a fallback to stale content or a global error view.
+    let graphResult;
+    try {
+      graphResult = await this.#router.process(session, "ui.design", tree);
+    } catch (error) {
+      if (error?.code !== "ENOTCONN") throw error;
+      if (this.#renderSequences.get(mount) !== renderSequence) return null;
+      mount.replaceChildren();
+      mount.dataset.designPlugin = "";
+      mount.classList.toggle("design-raw", false);
+      mount.dataset.displayEffects = "";
+      return null;
+    }
+    if (this.#renderSequences.get(mount) !== renderSequence) return null;
+    if (graphResult === null || graphResult === undefined) {
+      mount.replaceChildren();
+      mount.dataset.designPlugin = "";
+      mount.classList.toggle("design-raw", false);
+      mount.dataset.displayEffects = "";
+      return null;
+    }
+    const themeResult = graphResult;
+    const effects = Array.isArray(graphResult.effects) ? graphResult.effects : [];
+    if (!themeResult?.tree || themeResult.kind !== "DisplayFrame") {
+      throw new KernelError("EIO", "ui.design did not return a post-effect DisplayFrame");
+    }
+    const scrollState = this.#captureScrollState(mount);
+    const surface = renderNode(themeResult.tree, this.#document, themeResult.raw === true);
+    const previousOverlay = mount.querySelector?.("[data-design-anchored-dialog]") || null;
+    const nextOverlay = surface.querySelector?.("[data-design-anchored-dialog]") || null;
+    const previousAnchorId = previousOverlay?.dataset?.designAnchorId || "";
+    const nextAnchorId = nextOverlay?.dataset?.designAnchorId || "";
+    let openingSnapshot = null;
+    let closingSnapshot = null;
+    if (nextOverlay && !previousOverlay) {
+      openingSnapshot = captureSharedElement(this.#findAnchor(mount, nextAnchorId), this.#document);
+    } else if (previousOverlay && !nextOverlay) {
+      closingSnapshot = captureSharedElement(
+        previousOverlay.querySelector?.("[data-shared-element]") || previousOverlay,
+        this.#document
+      );
+    }
+
+    const effectResult = applyDisplayEffects(surface, effects);
+    // Attach only after Renderer, Compositor Add and the system Display Effects
+    // handler have completed. The browser cannot paint an intermediate frame.
+    if (previousOverlay && !nextOverlay) {
+      // Keep the old surface above the newly-rendered button until the reverse
+      // shared-element animation has returned to its original anchor.
+      mount.replaceChildren(surface, previousOverlay);
+      this.#restoreScrollState(mount, scrollState);
+      const targetAnchor = this.#findAnchor(surface, previousAnchorId);
+      if (closingSnapshot && targetAnchor) {
+        void transitionSharedElement(closingSnapshot, targetAnchor, {
+          documentRef: this.#document, container: previousOverlay,
+          containerFrom: 1, containerTo: 0, duration: 300
+        }).finally(() => previousOverlay.remove());
+      } else previousOverlay.remove();
+    } else {
+      mount.replaceChildren(surface);
+      this.#restoreScrollState(mount, scrollState);
+      if (nextOverlay) {
+        const anchor = this.#findAnchor(surface, nextAnchorId);
+        this.#positionAnchoredDialog(nextOverlay, anchor, mount);
+        if (openingSnapshot) {
+          const panel = nextOverlay.querySelector?.("[data-shared-element]");
+          if (panel) void transitionSharedElement(openingSnapshot, panel, {
+            documentRef: this.#document, container: nextOverlay, duration: 340
+          });
+        }
+        if (previousOverlay && previousAnchorId === nextAnchorId) {
+          // Re-rendering a live confirmation updates its content without replaying
+          // the opening animation or losing the anchor position.
+          this.#positionAnchoredDialog(nextOverlay, anchor, mount);
+        }
+        queueMicrotask(() => nextOverlay.querySelector?.("button:not(:disabled)")?.focus?.());
+        nextOverlay.addEventListener?.("keydown", event => {
+          if (event.key === "Escape") {
+            event.preventDefault?.();
+            this.#document.dispatchEvent?.(new CustomEvent("baklava:design-dismiss", {
+              detail: { anchorId: nextAnchorId }
+            }));
+          } else if (event.key === "Tab") {
+            const focusable = [...(nextOverlay.querySelectorAll?.("button:not(:disabled), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])") || [])]
+              .filter(item => item.getClientRects?.().length !== 0);
+            if (!focusable.length) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && this.#document.activeElement === first) {
+              event.preventDefault(); last.focus();
+            } else if (!event.shiftKey && this.#document.activeElement === last) {
+              event.preventDefault(); first.focus();
+            }
+          }
+        });
+        nextOverlay.addEventListener?.("click", event => {
+          if (event.target !== nextOverlay || nextOverlay.dataset.dismissOnOutside !== "true") return;
+          this.#document.dispatchEvent?.(new CustomEvent("baklava:design-dismiss", {
+            detail: { anchorId: nextAnchorId }
+          }));
+        });
+      }
+    }
+    mount.dataset.designPlugin = themeResult.plugin || this.#themeHandler;
+    mount.dataset.displayEffects = effectResult.effects.join(" ");
+    mount.classList.toggle("design-raw", themeResult.raw === true);
+    applyTheme(mount, themeResult.theme);
     return {
       generation: graphResult.generation,
       plugin: themeResult.plugin,
-      effects: effectResult?.effects || [],
+      effects: effectResult.effects,
+      pipeline: [...(graphResult.pipeline || []), "display.present"],
       rendered: true
     };
   }
@@ -204,7 +828,7 @@ export class UiDesignPipeline {
     if (result.themeHandler) this.#themeHandler = result.themeHandler;
     if (result.effects) this.#effects = result.effects;
     if (result.seed) this.#seed = result.seed;
-    if (this.#lastTree && this.#lastTarget) await this.render(this.#lastTree, this.#lastTarget, session);
+    await this.#rerenderSurfaces();
     return result;
   }
 
@@ -225,6 +849,62 @@ export class UiDesignPipeline {
     if (!/^#?[0-9a-f]{6}$/i.test(String(seed))) throw new TypeError("Seed color must be a 6-digit hex value");
     return this.#control({ action: "seed", seed }, session);
   }
+  release(target, session = this.#session) {
+    const mount = normalizeTarget(target, this.#document);
+    const surface = this.#surfaces.get(mount);
+    if (!surface) return false;
+    if (surface.session !== session) {
+      throw new KernelError("EACCES", "UI design surface belongs to another application session");
+    }
+    for (const popup of [...this.#popups.values()]) {
+      if (popup.ownerTarget === mount) this.closePopup(popup.handle, session);
+    }
+    this.#surfaces.delete(mount);
+    mount.querySelector?.("[data-design-anchored-dialog]")?.remove?.();
+    this.#renderSequences.set(mount, ++this.#renderSequence);
+    if (this.#lastTarget === mount) {
+      this.#lastTarget = null;
+      this.#lastTree = null;
+    }
+    return true;
+  }
+
+  releaseSession(session) {
+    if (!session) throw new TypeError("UI design release requires an application session");
+    for (const popup of [...this.#popups.values()]) {
+      if (popup.session === session) this.closePopup(popup.handle, session);
+    }
+    let released = 0;
+    for (const [mount, surface] of this.#surfaces) {
+      if (surface.session !== session) continue;
+      this.#surfaces.delete(mount);
+      this.#renderSequences.set(mount, ++this.#renderSequence);
+      if (this.#lastTarget === mount) {
+        this.#lastTarget = null;
+        this.#lastTree = null;
+      }
+      released++;
+    }
+    return released;
+  }
+
+  dispose() {
+    this.#renderSequence++;
+    for (const popup of [...this.#popups.values()]) this.closePopup(popup.handle, popup.session);
+    this.#document?.removeEventListener?.("click", this.#documentClickListener, true);
+    this.#document?.removeEventListener?.("change", this.#documentChangeListener, true);
+    this.#document?.removeEventListener?.("keydown", this.#documentKeyDownListener, true);
+    this.#unsubscribeGraph?.();
+    this.#unsubscribeGraph = null;
+    for (const [mount] of this.#surfaces) {
+      mount.querySelector?.("[data-design-anchored-dialog]")?.remove?.();
+    }
+    this.#renderSequences = new WeakMap();
+    this.#surfaces.clear();
+    this.#lastTree = null;
+    this.#lastTarget = null;
+  }
+
   status() {
     return {
       path: "ui.design",

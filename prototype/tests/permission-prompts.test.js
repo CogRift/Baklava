@@ -18,7 +18,7 @@ test("system permission prompt shows exact origin and methods for scoped grants"
     permissionScopeDescription("files.user.write", {
       path: "app-data", mode: "write"
     }, "ru"),
-    "Область: собственное хранилище приложения · запись"
+    "Устаревшая область совместимости: собственные данные уже принадлежат приложению"
   );
   assert.equal(
     permissionScopeDescription("audio.out.speaker", {
@@ -50,6 +50,64 @@ async function setup(requested = ["device.location"]) {
   });
   return { env, app, appSession, managerSession, dispose };
 }
+
+test("priv-app-only permissions can be declared, requested and approved through the system Permission Center", async () => {
+  const env = createPrototypeEnvironment();
+  const file = await createDemoBap(env.systemServices, {
+    id: "priv.permission.demo",
+    name: "Privileged Permission Demo",
+    requested: ["system-api.dynarouter.edit"]
+  });
+
+  await assert.rejects(
+    env.core.installer.install(file, true, { mode: "isolation", target: "apps" }),
+    error => error.code === "EACCES",
+    "a privileged permission must not be installable into /apps"
+  );
+
+  const app = await env.core.installer.install(file, true, {
+    mode: "isolation",
+    target: "priv-app"
+  });
+  const appSession = env.kernel.createSession({
+    appId: app.id, uid: "local", sandboxMode: "standard"
+  });
+  assert.equal(appSession.isPrivApp, true);
+  assert.equal(appSession.sandboxMode, "standard");
+
+  const managerSession = env.kernel.createSession({
+    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  });
+  env.systemServices.grantBuiltin(managerSession, "system.permissions");
+  const dispose = await startPermissionsService({
+    core: env.core, session: managerSession, systemServices: env.systemServices
+  });
+
+  try {
+    const request = env.core.policy.request(appSession, "system-api.dynarouter.edit");
+    assert.equal(request.status, "pending");
+
+    const pending = await env.core.kernel.router.process(
+      managerSession, "system.permissions", { action: "pending" }
+    );
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].appId, app.id);
+    assert.equal(pending[0].capability, "system-api.dynarouter.edit");
+
+    const decision = await env.core.kernel.router.process(
+      managerSession, "system.permissions", {
+        action: "decide",
+        requestId: request.requestId,
+        capability: request.capability,
+        approved: true
+      }
+    );
+    assert.equal(decision.status, "granted");
+    assert.equal(env.core.policy.check(appSession, "system-api.dynarouter.edit"), true);
+  } finally {
+    await dispose();
+  }
+});
 
 test("permission prompt queue is visible only to the trusted Permissions app", async () => {
   const { env, appSession, managerSession, dispose } = await setup();
@@ -101,6 +159,13 @@ test("fake location selection grants only the selected fixture and returns it th
     assert.equal(env.core.policy.check(appSession, "device.location", {
       mode: "mock", mockId: "location.city-center"
     }), true);
+    assert.deepEqual(
+      env.core.policy.request(appSession, "device.location", {
+        mode: "mock", mockId: "location.city-center"
+      }),
+      { status: "granted", capability: "device.location" },
+      "the exact mock scope must resolve to its existing grant"
+    );
     assert.equal(env.core.policy.check(appSession, "device.location", {
       mode: "mock", mockId: "location.coast"
     }), false);
@@ -176,9 +241,12 @@ test("MD3 permission prompt buttons directly commit Allow and Deny decisions", a
       }
     };
     class TestButton {
-      constructor(action) { this.dataset = { action }; this.disabled = false; this.listener = null; }
-      addEventListener(type, listener) { if (type === "click") this.listener = listener; }
-      click() { this.listener?.(); }
+      constructor(action, owner) { this.dataset = { action }; this.disabled = false; this.owner = owner; }
+      click(event = { isTrusted: true }) {
+        this.owner.listeners.get("baklava:design-action")?.({
+          detail: { action: this.dataset.action, originalEvent: event }
+        });
+      }
     }
     const root = {
       ownerDocument: { documentElement: { lang: "ru" } },
@@ -195,14 +263,23 @@ test("MD3 permission prompt buttons directly commit Allow and Deny decisions", a
     const core = {
       kernel: { router },
       design: {
-        async render(tree, target) {
-          const visit = node => {
-            if (node?.component === "Button" && node.props?.action) {
-              target.buttons.push(new TestButton(node.props.action));
-            }
-            for (const child of node?.children || []) visit(child);
+        async openPopup(tree, target) {
+          const render = nextTree => {
+            target.buttons = [];
+            const visit = node => {
+              if (node?.component === "Button" && node.props?.action) {
+                target.buttons.push(new TestButton(node.props.action, target));
+              }
+              for (const child of node?.children || []) visit(child);
+            };
+            visit(nextTree);
           };
-          visit(tree);
+          render(tree);
+          return {
+            id: "test-permission-popup",
+            update: async nextTree => render(nextTree),
+            close: () => { target.buttons = []; }
+          };
         }
       }
     };

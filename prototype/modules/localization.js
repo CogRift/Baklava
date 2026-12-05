@@ -16,8 +16,13 @@ export function createLocalizer(catalogs, locale = "ru", fallback = "en", { subs
   let unsubscribeSource = null;
   let disposed = false;
 
-  const lookup = (dictionary, key) =>
-    String(key).split(".").reduce((value, part) => value?.[part], dictionary);
+  const lookup = (dictionary, key) => {
+    if (!dictionary || typeof dictionary !== "object") return undefined;
+    if (Object.hasOwn(dictionary, key)) return dictionary[key];
+    return String(key).split(".").reduce((value, part) =>
+      value && typeof value === "object" && Object.hasOwn(value, part) ? value[part] : undefined,
+      dictionary);
+  };
 
   function setLocale(value) {
     if (!available.includes(value)) {
@@ -97,11 +102,16 @@ export class LocalizationClient {
     return result.locale;
   }
 
+  get locale() {
+    return this.#document?.documentElement?.lang || null;
+  }
+
   async setLocale(session, locale) {
     if (typeof locale !== "string" || !LOCALE_TAG.test(locale)) {
       throw new TypeError("Invalid locale tag");
     }
     const result = await this.#router.process(session, "system.localization", { action: "set", locale });
+    if (this.#document?.documentElement) this.#document.documentElement.lang = result.locale;
     if (this.#document?.dispatchEvent) {
       let event;
       const EventConstructor = this.#document.defaultView?.CustomEvent || globalThis.CustomEvent;
@@ -122,6 +132,37 @@ export class LocalizationClient {
     this.#document?.addEventListener?.("baklava:locale-change", handler);
     return () => this.#document?.removeEventListener?.("baklava:locale-change", handler);
   }
+}
+
+/** Load only the locale catalog declared by a package, using the current system locale. */
+export async function loadPackageLocalization({
+  metadata = {}, preferredLocale = null, getSystemLocale, readLocale
+} = {}) {
+  const available = Array.isArray(metadata.available) ? metadata.available : [];
+  const fallback = typeof metadata.default === "string" ? metadata.default : available[0];
+  if (!available.length || !available.includes(fallback)) {
+    throw new TypeError("Application locale metadata is invalid");
+  }
+  if (typeof readLocale !== "function") throw new TypeError("A package locale reader is required");
+  const requested = typeof preferredLocale === "string"
+    ? preferredLocale
+    : (typeof getSystemLocale === "function" ? await getSystemLocale() : fallback);
+  const locale = available.includes(requested) ? requested : fallback;
+  const catalogs = {};
+  for (const tag of new Set([fallback, locale])) {
+    const serialized = await readLocale(tag);
+    const catalog = typeof serialized === "string" ? JSON.parse(serialized) : serialized;
+    if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
+      throw new TypeError("Invalid locale catalog in installed package: " + tag);
+    }
+    catalogs[tag] = catalog;
+  }
+  return {
+    locale,
+    defaultLocale: fallback,
+    available: [...available],
+    catalogs
+  };
 }
 
 /** Resolve one app's language against the system locale Router API. */

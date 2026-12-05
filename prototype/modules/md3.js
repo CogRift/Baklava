@@ -39,17 +39,6 @@ function parseSeed(value) {
   return Number.parseInt(match[1], 16) >>> 0;
 }
 
-function applyTokenMetadata(tree, palette) {
-  const tokenMap = Object.fromEntries(Object.entries(TOKEN_PALETTE_INDEX).map(([token, index]) => [token, palette[index]]));
-  const clone = {
-    kind: tree.kind,
-    component: tree.component,
-    props: { ...tree.props, resolvedColorTokens: tokenMap },
-    children: (tree.children || []).map(child => applyTokenMetadata(child, palette))
-  };
-  return clone;
-}
-
 /**
  * @experimental
  * The MD3 design handler turns semantic token references into CSS custom properties with WASM palette output.
@@ -80,12 +69,14 @@ export function createMd3Handler({ seed = "#6750a4" } = {}) {
       const palette = await getPalette();
       const tokenMap = Object.fromEntries(Object.entries(TOKEN_PALETTE_INDEX).map(([token, index]) => [token, palette[index]]));
       const theme = Object.fromEntries(Object.entries(CSS_TOKEN_NAMES).map(([name, token]) => [name, tokenMap[token]]));
+      // The generated CSS theme is the only palette data needed by clients.
+      // Do not copy the full token map into every VDOM node or return it as a
+      // second representation of the same theme across the RTOS IPC boundary.
       return {
         plugin: "com.system.md3",
         raw: false,
-        tree: applyTokenMetadata(tree, palette),
-        theme,
-        tokenMap
+        tree,
+        theme
       };
     }
   };

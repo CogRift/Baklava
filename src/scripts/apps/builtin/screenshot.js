@@ -9,7 +9,6 @@ export function createScreenshotApp() {
       const root = document.createElement('section');
       root.className = 'capture-app';
       root.innerHTML = '<div class="capture-heading"><span class="material-icons">photo_camera</span><div><h2>Снимок экрана</h2><p>Сохранить выбранный экран или окно в PNG</p></div></div>' +
-        '<div class="capture-note">Браузер попросит выбрать экран, окно или вкладку. Baklava не начинает захват без твоего разрешения.</div>' +
         '<div class="capture-actions"><button type="button" class="button button-primary" data-action="capture"><span class="material-icons">camera</span> Сделать скриншот</button></div>' +
         '<p class="capture-status" aria-live="polite">Готово к захвату</p>';
 

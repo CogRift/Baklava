@@ -39,8 +39,12 @@ export class SystemInstaller {
   }
 
   // Install only after a separate, explicit user confirmation.
-  async install(file, userConfirmed) {
+  async install(file, userConfirmed, options = {}) {
     if (userConfirmed !== true) throw new KernelError("EACCES", "Explicit user confirmation is required");
+    const mode = options?.mode || "quarantine";
+    if (["elevated", "root", "system"].includes(mode) && options.privilegeConfirmed !== true) {
+      throw new KernelError("EACCES", "This installation mode requires acknowledging the privilege warning");
+    }
     if (!file?.name?.toLowerCase().endsWith(".bap")) {
       throw new KernelError("EINVAL", "Application package must use the .bap extension");
     }
@@ -48,7 +52,17 @@ export class SystemInstaller {
     if (!preview.signaturePresent || !preview.signature) {
       throw new KernelError("E_INTEGRITY", "signature.sig is missing");
     }
-    return this.#appManager.install(file, preview.signature);
+    return this.#appManager.install(file, preview.signature, options);
+  }
+
+  // First-boot system image installation is a separate supervisor-only
+  // operation. A package cannot choose this path from the ordinary Installer UI.
+  async installSystemPackage(file) {
+    const preview = await this.preview(file);
+    if (!preview.system || !preview.signaturePresent || !preview.signature) {
+      throw new KernelError("EACCES", "A signed system package manifest is required");
+    }
+    return this.#services.installSystemPackage(file, preview.signature);
   }
 
   // Update a signed package only after explicit confirmation and full shared manifest/signature validation.
@@ -96,14 +110,18 @@ export async function createDemoBap(systemServices, {
   version = "1.0.0",
   requested = ["audio.out.speaker", "files.user.read", "files.user.write"],
   desktop = true,
-  dataMigration = undefined
+  defaultRoles = undefined,
+  dataMigration = undefined,
+  activities = undefined
 } = {}) {
   const entries = new Map([
     ["manifest.json", JSON.stringify({
       id, name, version, requested, provides: [], desktop,
       description: "A small signed demo application package",
+      ...(defaultRoles === undefined ? {} : { defaultRoles }),
       locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" },
-      ...(dataMigration === undefined ? {} : { dataMigration })
+      ...(dataMigration === undefined ? {} : { dataMigration }),
+      ...(activities === undefined ? {} : { activities })
     }, null, 2)],
     ["locales/ru.json", JSON.stringify({ appName: "Пример приложения", hello: "Привет" })],
     ["locales/en.json", JSON.stringify({ appName: "Demo application", hello: "Hello" })],

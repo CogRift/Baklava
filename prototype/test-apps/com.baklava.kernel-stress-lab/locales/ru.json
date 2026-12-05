@@ -1,0 +1,69 @@
+{
+  "app": {
+    "title": "Kernel Stress Lab",
+    "subtitle": "Нагрузочные тесты микроядра Baklava",
+    "ready": "Готов к тестированию",
+    "running": "Тест выполняется",
+    "stopped": "Тест остановлен",
+    "completed": "Тест завершён",
+    "warning": "Сценарии ограничены по времени и интенсивности. Выполняются только внутри песочницы Baklava."
+  },
+  "scenario": {
+    "title": "Выберите цель тестирования",
+    "loop": "While True",
+    "loopDesc": "Кооперативный busy loop с передачей управления event loop.",
+    "api": "API Flood",
+    "apiDesc": "Параллельные обращения к Router, Process и Cache API без внешней сети.",
+    "permission": "Permission Flood",
+    "permissionDesc": "Повторные запросы разрешения для проверки дедупликации и очереди."
+  },
+  "settings": {
+    "title": "Параметры нагрузки",
+    "duration": "Длительность",
+    "rate": "Интенсивность",
+    "rateHelp": "вызовов/с · для While True — размер CPU-среза"
+  },
+  "controls": {
+    "start": "Запустить тест",
+    "stop": "Остановить",
+    "exportCsv": "Экспорт CSV",
+    "exportJson": "Экспорт JSON",
+    "clear": "Очистить журнал"
+  },
+  "metrics": {
+    "title": "Текущие показатели",
+    "work": "Итерации / запросы",
+    "rate": "Скорость",
+    "ok": "Успешно",
+    "errors": "Ошибки",
+    "latency": "p95 задержки API",
+    "memory": "Память процесса"
+  },
+  "graph": {
+    "title": "Монитор производительности",
+    "latency": "Event loop / API latency / CPU-срез · мс",
+    "memory": "Kernel-managed memory · MiB",
+    "empty": "График появится после первого измерения"
+  },
+  "report": {
+    "title": "Итоговый отчёт",
+    "none": "Пока нет результатов.",
+    "note": "Event-loop lag — задержка таймера внутри приложения. Память — только учтённые ядром allocations и RenderObjects. Это не физический CPU и не полный heap браузера."
+  },
+  "log": {
+    "title": "Журнал событий",
+    "empty": "Тест ещё не запускался.",
+    "started": "Запуск сценария",
+    "finished": "Сценарий завершён",
+    "cancelled": "Запрошена остановка",
+    "snapshot": "Снимок Kernel Process API",
+    "permission": "Создаётся до 4 отдельных pending-запросов; повторные запросы каждого scope должны использовать прежний requestId.",
+    "pending": "Pending-запросы остаются в системном портале. Завершите их через Allow или Deny.",
+    "perf": "Сбор измерений производительности начат."
+  },
+  "status": {
+    "selected": "Выбрано",
+    "select": "Выбрать",
+    "hardLimit": "ЛИМИТ · 30 СЕК / 40 ВЫЗОВОВ В СЕК"
+  }
+}

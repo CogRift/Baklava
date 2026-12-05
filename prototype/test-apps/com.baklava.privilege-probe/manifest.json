@@ -12,5 +12,6 @@
       "en"
     ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "icon": "assets/icon.svg"
 }

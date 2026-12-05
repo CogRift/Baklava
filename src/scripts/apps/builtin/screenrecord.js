@@ -9,7 +9,6 @@ export function createScreenrecordApp() {
       const root = document.createElement('section');
       root.className = 'capture-app capture-record-app';
       root.innerHTML = '<div class="capture-heading"><span class="material-icons">screen_record</span><div><h2>Запись экрана</h2><p>Записать выбранный экран или вкладку в WebM</p></div></div>' +
-        '<div class="capture-note">Перед началом браузер запросит разрешение. Запись можно остановить здесь или через системное уведомление браузера.</div>' +
         '<div class="capture-actions"><button type="button" class="button button-primary" data-action="start"><span class="material-icons">fiber_manual_record</span> Начать запись</button>' +
         '<button type="button" class="button button-danger" data-action="stop" disabled><span class="material-icons">stop</span> Остановить</button></div>' +
         '<div class="capture-record-indicator" hidden><span></span> Идёт запись</div>' +

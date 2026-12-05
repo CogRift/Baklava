@@ -75,12 +75,8 @@ function createSettingsWindow(ctx) {
 
   const pageHeader = document.createElement('header');
   pageHeader.className = 'settings-page-header';
-  const breadcrumb = document.createElement('div');
-  breadcrumb.className = 'settings-breadcrumb';
-  breadcrumb.textContent = 'Baklava  /  Настройки';
   const title = document.createElement('h1');
-  const subtitle = document.createElement('p');
-  pageHeader.append(breadcrumb, title, subtitle);
+  pageHeader.append(title);
 
   const pageContent = document.createElement('div');
   pageContent.className = 'settings-page-content';
@@ -181,8 +177,6 @@ function createSettingsWindow(ctx) {
     activeCategory = id;
     renderNavigation();
     title.textContent = category.label;
-    breadcrumb.textContent = 'Baklava  /  Настройки  /  ' + category.label;
-    subtitle.textContent = category.description || 'Параметры интерфейса Baklava';
     try { localStorage.setItem('baklava-settings-category', id); } catch {}
     sidebar.classList.remove('settings-sidebar-open');
 

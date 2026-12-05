@@ -1,9 +1,18 @@
 import { KernelError } from "./contracts.js";
+import { isCompiledExecutionGraph } from "./graph-compiler.js";
+import { GraphThreadPool } from "./graph-thread-pool.js";
+import { GraphHandlerWorkerRuntime } from "./graph-handler-worker-runtime.js?v=0.1.0";
 
 const isExecution = port => (port?.channel || "data") === "execution";
 const dataEdges = graph => (graph?.edges || []).filter(edge => (edge.channel || "data") !== "execution");
 const executionEdges = graph => (graph?.edges || []).filter(edge => edge.channel === "execution");
-const cloneSafe = value => value === undefined ? undefined : structuredClone(value);
+const isNativeBlob = value => typeof Blob === "function" &&
+  (Object.prototype.toString.call(value) === "[object File]" ||
+   Object.prototype.toString.call(value) === "[object Blob]") &&
+  typeof value.arrayBuffer === "function" && Number.isSafeInteger(value.size);
+const cloneSafe = (value, preserveNativeBlob = false) =>
+  value === undefined ? undefined :
+    preserveNativeBlob && isNativeBlob(value) ? value : structuredClone(value);
 
 function readPath(value, path) {
   return String(path || "").split(".").filter(Boolean).reduce((current, part) => current?.[part], value);
@@ -26,33 +35,77 @@ function outputValuesFor(node, dataValues = []) {
 export class GraphExecutionEngine {
   #objects;
   #resolveHandler;
-  #kernelDispatch;
   #maxSteps;
   #maxDepth;
+  #threadPool;
+  #handlerExecutor;
 
   constructor({
     objects,
     resolveHandler = () => null,
-    kernelDispatch = null,
     maxSteps = 10000,
-    maxDepth = 32
+    maxDepth = 32,
+    maxConcurrency = 4,
+    handlerExecutor = new GraphHandlerWorkerRuntime()
   } = {}) {
     if (!objects || typeof objects.get !== "function" || typeof objects.set !== "function") {
       throw new TypeError("GraphExecutionEngine requires the Kernel object-store API");
     }
     this.#objects = objects;
     this.#resolveHandler = resolveHandler;
-    this.#kernelDispatch = kernelDispatch;
     this.#maxSteps = maxSteps;
     this.#maxDepth = maxDepth;
+    this.#threadPool = new GraphThreadPool({ maxConcurrency });
+    if (!handlerExecutor || typeof handlerExecutor.execute !== "function") {
+      throw new TypeError("GraphExecutionEngine requires an isolated handler executor");
+    }
+    this.#handlerExecutor = handlerExecutor;
+  }
+
+  async #runHandler(handler, payload, context, node, graph) {
+    const accounting = context.processAccounting;
+    let ticket = null;
+    let failure = null;
+    try {
+      if (typeof accounting?.begin === "function") ticket = await accounting.begin();
+      return await this.#handlerExecutor.execute(handler, payload, {
+        session: context.session,
+        scopeId: context.scopeId,
+        node: cloneSafe(node),
+        graphId: graph.id,
+        generation: context.generation
+      });
+    } catch (error) {
+      failure = error;
+      try { await accounting?.fail?.(error); } catch {}
+      throw error;
+    } finally {
+      if (ticket && typeof accounting?.finish === "function") {
+        try {
+          await accounting.finish(ticket);
+        } catch (accountingError) {
+          if (!failure) throw accountingError;
+        }
+      }
+    }
   }
 
   async execute(graph, inputValues = {}, context = {}) {
-    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+    // Router executions always supply a compiler-produced immutable plan.
+    // Standalone internal calls keep their legacy structural contract and use
+    // the same prebuilt indexes without silently changing their type semantics.
+    if (!graph || !Array.isArray(graph.graph?.nodes || graph.nodes) ||
+        !Array.isArray(graph.graph?.edges || graph.edges)) {
       throw new KernelError("EINVAL", "Graph execution requires a graph with nodes and edges");
     }
+    const compiledPlan = isCompiledExecutionGraph(graph) ? graph : null;
+    if (compiledPlan) graph = compiledPlan.graph;
     const depth = Number(context.depth) || 0;
     if (depth > this.#maxDepth) throw new KernelError("ELOOP", "Nested graph depth limit exceeded");
+    if (compiledPlan && context.generation !== undefined &&
+        compiledPlan.generation !== context.generation) {
+      throw new KernelError("ESTALE", "ExecutionGraph generation does not match the active Router generation");
+    }
 
     const nodeById = new Map(graph.nodes.map(node => [node.id, node]));
     if (nodeById.size !== graph.nodes.length) throw new KernelError("EINVAL", "Graph node IDs must be unique");
@@ -60,11 +113,25 @@ export class GraphExecutionEngine {
     const evaluation = new Map();
     const branches = new Map();
     const executed = [];
+    const compiledDataEdges = compiledPlan?.dataEdges || dataEdges(graph);
+    const compiledExecutionEdges = compiledPlan?.executionEdges || executionEdges(graph);
+    const dataIncomingIndex = compiledPlan?.dataIncoming || Object.create(null);
+    const executionOutgoingIndex = compiledPlan?.executionOutgoing || Object.create(null);
+    if (!compiledPlan) {
+      for (const node of graph.nodes) {
+        dataIncomingIndex[node.id] = (node.inputs || []).map(() => []);
+        executionOutgoingIndex[node.id] = [];
+      }
+      for (const edge of compiledDataEdges) dataIncomingIndex[edge.to]?.[edge.input]?.push(edge);
+      for (const edge of compiledExecutionEdges) executionOutgoingIndex[edge.from]?.push(edge);
+      for (const list of Object.values(dataIncomingIndex)) {
+        for (const edges of list) edges.sort((a, b) => String(a.from).localeCompare(String(b.from)));
+      }
+    }
     let steps = 0;
 
-    const incoming = (nodeId, inputIndex) => dataEdges(graph)
-      .filter(edge => edge.to === nodeId && Number(edge.input) === inputIndex)
-      .sort((a, b) => String(a.from).localeCompare(String(b.from)));
+    const incoming = (nodeId, inputIndex) =>
+      dataIncomingIndex[nodeId]?.[inputIndex] || [];
 
     const readNodeInput = async (node, inputIndex) => {
       const port = node.inputs?.[inputIndex];
@@ -74,7 +141,7 @@ export class GraphExecutionEngine {
         const supplied = inputValues?.[node.id]?.[port.name] ??
           inputValues?.[port.name] ??
           (node.kind === "source" || node.kind === "constant" ? inputValues?.[node.id] : undefined);
-        return cloneSafe(supplied);
+        return cloneSafe(supplied, context.preserveNativeBlobs === true);
       }
       const values = [];
       for (const edge of edges) {
@@ -111,15 +178,27 @@ export class GraphExecutionEngine {
       let branch = null;
 
       if (!enabledNode(node)) {
-        dataOutputs = [values.find(value => value !== undefined)];
+        throw new KernelError("ENOTCONN", "Disabled graph node blocks execution: " + node.id);
       } else {
         switch (node.kind) {
           case "source":
           case "container-input": {
             const outputPort = (node.outputs || []).find(port => !isExecution(port));
-            dataOutputs = [inputValues?.[node.id] ??
+            const sourceValue = inputValues?.[node.id] ??
               inputValues?.[outputPort?.name] ??
-              inputValues?.[graph.inputs?.[0]?.name]];
+              inputValues?.[graph.inputs?.[0]?.name];
+            if (node.routerEndpoint === true) {
+              const routePath = node.routerRoute;
+              if (typeof routePath !== "string" ||
+                  typeof context.routerDispatch !== "function") {
+                throw new KernelError("ENOSYS", "Router API endpoint has no trusted supervisor dispatch");
+              }
+              const frame = sourceValue && typeof sourceValue === "object" &&
+                Object.hasOwn(sourceValue, "frame") ? sourceValue.frame : sourceValue;
+              dataOutputs = [await context.routerDispatch(routePath, frame)];
+            } else {
+              dataOutputs = [sourceValue];
+            }
             break;
           }
 
@@ -149,35 +228,26 @@ export class GraphExecutionEngine {
             break;
           }
 
+          case "registered": {
+            if (!node.systemApi || typeof context.apiDispatch !== "function") {
+              throw new KernelError("ENOSYS", "Registered Router API node has no Kernel dispatcher: " + node.id);
+            }
+            const namedInputs = Object.create(null);
+            for (let index = 0; index < dataInputs.length; index++) {
+              namedInputs[dataInputs[index].port.name] = values[index];
+            }
+            dataOutputs = [await context.apiDispatch(node.systemApi, namedInputs, node)];
+            break;
+          }
+
           case "handler": {
             const handlerId = String(node.handlerId || node.handler || "");
             const handler = this.#resolveHandler(context.session, handlerId);
             if (!handler || typeof handler.process !== "function") {
               throw new KernelError("ENOENT", "Graph handler is not registered: " + handlerId);
             }
-            const result = await handler.process(values[0], {
-              session: context.session,
-              scopeId: context.scopeId,
-              node: cloneSafe(node),
-              graphId: graph.id,
-              generation: context.generation
-            });
+            const result = await this.#runHandler(handler, values[0], context, node, graph);
             dataOutputs = [result];
-            break;
-          }
-
-          case "kernel-core": {
-            if (typeof this.#kernelDispatch === "function") {
-              const requests = Object.create(null);
-              for (let index = 0; index < dataInputs.length; index++) {
-                requests[dataInputs[index].port.name] = values[index];
-              }
-              const response = await this.#kernelDispatch(context.session, requests, context);
-              const outputPorts = (node.outputs || []).filter(port => !isExecution(port));
-              dataOutputs = outputPorts.map(port => response?.[port.name] ?? []);
-            } else {
-              dataOutputs = values;
-            }
             break;
           }
 
@@ -187,8 +257,9 @@ export class GraphExecutionEngine {
             if (items.length > 1000) {
               throw new KernelError("E2BIG", "Multi-execution input exceeds 1000 items");
             }
-            const nested = node.childrenGraph;
-            if (!nested || !Array.isArray(nested.nodes) || !Array.isArray(nested.edges)) {
+            const nested = compiledPlan?.nestedPlans?.[node.id] || node.childrenGraph;
+            if (!nested || !Array.isArray(nested.graph?.nodes || nested.nodes) ||
+                !Array.isArray(nested.graph?.edges || nested.edges)) {
               throw new KernelError("EINVAL", "Multi-execution block has no nested graph field");
             }
             const multiplicity = node.multiplicity || "each";
@@ -203,7 +274,7 @@ export class GraphExecutionEngine {
             }
             const runOne = async (item, index) => {
               const key = keys[index];
-              const nestedInputName = nested.inputs?.[0]?.name || "item";
+              const nestedInputName = (nested.graph || nested).inputs?.[0]?.name || "item";
               const result = await this.execute(nested, {
                 [nestedInputName]: item,
                 item,
@@ -217,7 +288,7 @@ export class GraphExecutionEngine {
             };
             let results;
             if (multiplicity === "each") {
-              results = await Promise.all(items.map(runOne));
+              results = await this.#threadPool.map(items, runOne);
             } else {
               results = [];
               for (let index = 0; index < items.length; index++) {
@@ -230,9 +301,11 @@ export class GraphExecutionEngine {
           }
 
           case "set-container": {
-            if (!node.childrenGraph) throw new KernelError("EINVAL", "Set container has no nested graph field");
-            const nestedInputName = node.childrenGraph.inputs?.[0]?.name || "object";
-            const result = await this.execute(node.childrenGraph, {
+            const nested = compiledPlan?.nestedPlans?.[node.id] || node.childrenGraph;
+            if (!nested) throw new KernelError("EINVAL", "Set container has no nested graph field");
+            const nestedGraph = nested.graph || nested;
+            const nestedInputName = nestedGraph.inputs?.[0]?.name || "object";
+            const result = await this.execute(nested, {
               [nestedInputName]: values[0],
               object: values[0]
             }, {
@@ -263,9 +336,15 @@ export class GraphExecutionEngine {
             }];
             break;
 
-          case "transform-node":
-            dataOutputs = [values[0]];
+          case "transform-node": {
+            const handlerId = String(node.handlerId || node.handler || "");
+            const handler = this.#resolveHandler(context.session, handlerId);
+            if (!handler || typeof handler.process !== "function") {
+              throw new KernelError("ENOSYS", "Transform node has no registered implementation: " + node.id);
+            }
+            dataOutputs = [await this.#runHandler(handler, values[0], context, node, graph)];
             break;
+          }
 
           case "array-input":
             dataOutputs = [values.flatMap(value => Array.isArray(value) ? value : value === undefined ? [] : [value])];
@@ -294,8 +373,8 @@ export class GraphExecutionEngine {
             break;
 
           default:
-            dataOutputs = [values[0]];
-            break;
+            throw new KernelError("ENOSYS", "Graph node has no executable implementation: " +
+              String(node.kind || "unknown") + " (" + node.id + ")");
         }
       }
 
@@ -314,7 +393,7 @@ export class GraphExecutionEngine {
       nextActive.add(nodeId);
       await evaluateNode(nodeId);
       if (!executed.includes(nodeId)) executed.push(nodeId);
-      let outgoing = executionEdges(graph).filter(edge => edge.from === nodeId);
+      let outgoing = executionOutgoingIndex[nodeId] || [];
       const currentOutputs = outputs.get(nodeId) || [];
       if (node.kind === "conditional-splitter") {
         const branch = branches.get(nodeId) || "false";
@@ -326,9 +405,10 @@ export class GraphExecutionEngine {
       for (const edge of outgoing) await runTriggered(edge.to, nextActive);
     };
 
+    const executionTargets = new Set(compiledExecutionEdges.map(edge => edge.to));
     const entryNodes = graph.nodes.filter(node =>
       (node.kind === "source" || node.kind === "constant" || node.kind === "container-input") &&
-      !executionEdges(graph).some(edge => edge.to === node.id)
+      !executionTargets.has(node.id)
     );
     for (const entry of entryNodes) await runTriggered(entry.id);
 

@@ -1,36 +1,62 @@
 import ru from "./locales/ru.json" with { type: "json" };
 import en from "./locales/en.json" with { type: "json" };
 import { resolveLocalizer } from "../../modules/localization.js";
+import { ensureSystemPermissions } from "../../modules/system-permissions.js";
 
 const node = (component, props = {}, children = []) => ({ kind: "component", component, props, children });
 const Column = children => node("Column", {}, children);
 const Card = (title, subtitle, body, children = []) => node("Card", { title, subtitle, body }, children);
 const Button = (label, variant = "tonal") => node("Button", { label, variant });
+const Select = props => node("Select", props);
 
 export async function mountSettings(root, { core, session }) {
-  for (const capability of ["system.window-manager", "system.ui-design", "ui.design", "system.localization"]) {
-    const permission = await core.policy.ensure(session, capability);
-    if (permission.status !== "granted") throw Object.assign(new Error("Permission denied: " + capability), { code: "EACCES" });
-  }
+  await ensureSystemPermissions(core, session, [
+    "system.window-manager", "system.ui-design", "ui.design", "system.localization", "system.default-apps"
+  ]);
   const catalogs = { ru, en };
   const i18n = await resolveLocalizer(core, session, catalogs);
-  const t = key => i18n.t(key);
+  const t = (key, values = {}) => i18n.t(key, values);
   let dark = document.documentElement.dataset.theme !== "light";
   let disposed = false;
 
   async function render() {
     if (disposed) return;
-    const windows = await core.kernel.router.process(session, "system.window-manager", { action: "list" });
+    const [windows, defaultApps] = await Promise.all([
+      core.kernel.router.process(session, "system.window-manager", { action: "list" }),
+      core.kernel.router.process(session, "system.default-apps", { action: "snapshot" })
+    ]);
     if (disposed) return;
+    const defaultSections = defaultApps.roles.map(role => {
+      const desktopRole = role.role === "desktop";
+      const selected = role.selectedAppId || "";
+      const options = [
+        { value: "", label: t("selectDefaultApplication") },
+        ...role.choices.map(item => ({ value: item.id, label: item.name }))
+      ];
+      return Card(
+        desktopRole ? t("desktop") : role.role,
+        role.choices.find(item => item.id === selected)?.name || "",
+        "",
+        [Select({
+          label: desktopRole ? t("desktopApplication") : t("defaultApplication"),
+          fieldKey: "default-apps:" + role.role,
+          value: selected,
+          options,
+          disabled: role.choices.length === 0 || (Boolean(role.selectedAppId) && role.choices.length < 2)
+        })]
+      );
+    });
     const tree = Column([
       node("TopAppBar", { title: t("title") }),
-      Card(t("design"), t("subtitle"), "MD3 Expressive", [
+      Card(t("design"), "", "", [
         Button(t("theme"))
       ]),
       Card(t("language"), i18n.locale.toUpperCase(), "", [
         Button(t("russian")),
         Button(t("english"))
       ]),
+      Card(t("defaultApps"), t("defaultAppsDescription"), ""),
+      ...defaultSections,
       Card(t("windows"), t("openWindows", { count: windows.length }), "")
     ]);
     await core.design.render(tree, root, session);
@@ -52,7 +78,6 @@ export async function mountSettings(root, { core, session }) {
   async function changeLocale(locale) {
     try {
       await core.i18n.setLocale(session, locale);
-      await render();
     } catch (error) {
       showError(error);
     }
@@ -65,7 +90,25 @@ export async function mountSettings(root, { core, session }) {
     root.append(message);
   }
 
+  const onDesignChange = async event => {
+    const fieldKey = event.detail?.fieldKey || "";
+    if (!fieldKey.startsWith("default-apps:")) return;
+    const role = fieldKey.slice("default-apps:".length);
+    try {
+      await core.kernel.router.process(session, "system.default-apps", {
+        action: "set", role, appId: event.detail.value
+      });
+      await render();
+    } catch (error) {
+      showError(error);
+    }
+  };
+  root.addEventListener("baklava:design-change", onDesignChange);
   const unsubscribe = i18n.subscribe(() => render().catch(showError));
   await render().catch(showError);
-  return () => { disposed = true; unsubscribe(); };
+  return () => {
+    disposed = true;
+    unsubscribe();
+    root.removeEventListener("baklava:design-change", onDesignChange);
+  };
 }

@@ -5,6 +5,14 @@ import { createCore } from "../core.js";
 function noop() {}
 function moduleSet() {
   return {
+    process: {
+      on: noop,
+      status: noop, reserveMemory: noop, releaseMemory: noop,
+      storeRenderObject: noop, readRenderObject: noop, releaseRenderObject: noop,
+      beginCpuWork: noop, finishCpuWork: noop, spawn: noop, signal: noop, send: noop, exit: noop,
+      heapAllocate: noop, heapWrite: noop, heapRead: noop, heapStoreObject: noop,
+      heapLoadObject: noop, heapRelease: noop, accountExecution: noop
+    },
     layout: { compute: () => "layout-a" },
     animation: { open: noop, close: noop },
     vdom: { publish: noop, read: noop },
@@ -14,15 +22,22 @@ function moduleSet() {
       list: () => [], attach: noop, detach: noop, process: noop,
       attachMapBranch: noop, replaceMapBranch: noop, processMap: noop,
       replaceStateless: noop, attachPipelineNode: noop, detachPipelineNode: noop,
-      status: () => ({ generation: 1 }), visualGraphRead: noop, visualGraphCommit: noop,
+      status: () => ({ generation: 1 }), visualGraphRead: noop, visualGraphCommit: noop, subscribeVisualGraph: noop,
+      toolboxNodes: () => [], registerToolboxNodes: noop,
       registerGraphHandler: noop, unregisterGraphHandler: noop, executeGraph: noop
     },
     policy: { request: noop, ensure: noop, check: () => false, revoke: noop },
     network: { request: noop, attachHandler: noop, detachHandler: noop, status: noop },
     scopedStore: { writeTemp: noop, readTemp: noop, writeCache: noop, readCache: noop },
-    fs: { readFile: noop, writeFile: noop, unlink: noop, rename: noop, list: noop, stat: noop, lstat: noop,
+    fs: { readFile: noop, writeFile: noop, beginRead: noop, readChunk: noop, closeRead: noop,
+      beginWrite: noop, writeChunk: noop, commitWrite: noop, abortWrite: noop,
+      unlink: noop, rename: noop, list: noop, stat: noop, lstat: noop,
       mkdir: noop, rmdir: noop, symlink: noop, readlink: noop, mkfifo: noop, fsync: noop },
-    design: { render: noop, setThemeHandler: noop, setEffect: noop, setMD3Enabled: noop, setSeed: noop, status: noop },
+    design: {
+      render: noop, openPopup: noop, openDialog: noop, updatePopup: noop, closePopup: noop,
+      release: noop, releaseSession: noop, setThemeHandler: noop, setEffect: noop,
+      setMD3Enabled: noop, setSeed: noop, status: noop
+    },
     i18n: { getLocale: noop, setLocale: noop, subscribe: noop },
     installer: { preview: noop, install: noop, update: noop, list: noop, listPackages: noop, uninstall: noop, move: noop }
   };
@@ -51,6 +66,9 @@ test("maintainability §26.4: replace animation and router modules without chang
     status: () => ({ generation: 2, drops: 0 }),
     visualGraphRead: noop,
     visualGraphCommit: noop,
+    subscribeVisualGraph: noop,
+    toolboxNodes: () => [],
+    registerToolboxNodes: noop,
     registerGraphHandler: noop,
     unregisterGraphHandler: noop,
     executeGraph: noop

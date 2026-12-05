@@ -1,6 +1,5 @@
 {
   "title": "Параметры системы",
-  "subtitle": "Настройки среды Baklava",
   "design": "Внешний вид",
   "theme": "Переключить тему",
   "language": "Язык интерфейса",
@@ -10,5 +9,11 @@
   "openWindows": "Открыто окон: {count}",
   "themeChanged": "Тема изменена",
   "languageChanged": "Язык изменён",
-  "saveError": "Не удалось изменить язык: {error}"
+  "saveError": "Не удалось изменить язык: {error}",
+  "defaultApps": "Приложения по умолчанию",
+  "defaultAppsDescription": "Выбор системных приложений, которые обслуживают основные роли.",
+  "desktop": "Рабочий стол",
+  "desktopApplication": "Приложение рабочего стола",
+  "defaultApplication": "Приложение по умолчанию",
+  "selectDefaultApplication": "Выберите приложение"
 }

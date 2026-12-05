@@ -12,12 +12,32 @@ export async function startDesignService({ core, session }) {
   const bare = createBareHandler();
   const grayscale = createGrayscaleHandler({ enabled: false });
   let activeTheme = "com.system.md3";
+  const activeRenderObjects = new Map();
+  const renderQueues = new Map();
+
+  async function withRenderLock(processId, operation) {
+    const previous = renderQueues.get(processId) || Promise.resolve();
+    let unlock;
+    const gate = new Promise(resolve => { unlock = resolve; });
+    const tail = previous.catch(() => {}).then(() => gate);
+    renderQueues.set(processId, tail);
+    await previous.catch(() => {});
+    try {
+      return await operation();
+    } finally {
+      unlock();
+      if (renderQueues.get(processId) === tail) renderQueues.delete(processId);
+    }
+  }
 
   const renderPipeline = {
     id: "com.system.design.render-pipeline",
     stateless: false,
     async process(semanticTree, context) {
-      return executeUiDesignPlan(context.visualGraphPlan, semanticTree, {
+      const cpuTicket = await core.process.beginCpuWork(context.session);
+      let rendered;
+      try {
+        rendered = await executeUiDesignPlan(context.visualGraphPlan, semanticTree, {
         raw(input, metadata = {}) {
           return {
             plugin: "com.system.bare",
@@ -32,23 +52,26 @@ export async function startDesignService({ core, session }) {
           const renderer = activeTheme === "com.system.md3" ? md3 : bare;
           return renderer.process(input, context);
         },
-        async effects(rendered) {
-          const result = await grayscale.process(rendered, context);
-          return {
-            ...rendered,
-            effects: result.effects || []
-          };
+        async effects(composited, stage) {
+          const handlerId = stage.handler;
+          if (handlerId !== grayscale.id) {
+            const error = new Error("Display effect handler is not registered: " + String(handlerId));
+            error.code = "ENOSYS";
+            throw error;
+          }
+          return grayscale.process(composited, context);
         },
-        compositorBase(stage) {
+        compositorBase(stage, graph) {
           const baseInput = stage.inputs.find(input => input.inputIndex === 0);
-          return {
-            kind: "RenderObject",
-            sourceNode: baseInput?.nodeId || null,
-            children: [],
-            effectLayers: []
-          };
+          const baseNode = graph?.nodes?.find(node => node.id === baseInput?.nodeId);
+          if (baseNode?.kind !== "constant" || baseNode.constantValue?.kind !== "RenderObject") {
+            const error = new Error("Compositor base must come from the connected RenderObject constant");
+            error.code = "EINVAL";
+            throw error;
+          }
+          return structuredClone(baseNode.constantValue);
         },
-        compositorAdd(base, addition) {
+        compositorAdd(base, addition, stage, execution) {
           if (!base || base.kind !== "RenderObject") {
             const error = new Error("Compositor Add requires a RenderObject base input");
             error.code = "EINVAL";
@@ -71,10 +94,56 @@ export async function startDesignService({ core, session }) {
             ...addition,
             composited: true,
             renderObject,
-            pipeline: ["ui.api", "renderer", "effects.handler", "compositor.add"]
+            pipeline: [...(execution?.completedStages || ["ui.api", "renderer"]), "compositor.add"]
           };
         }
+        });
+      } finally {
+        await core.process.finishCpuWork(context.session, cpuTicket);
+      }
+      // RenderObject lives in the caller's process-scoped render-memory pool.
+      // Only its opaque handle crosses the route; the VDOM remains the UI payload.
+      const processId = context.session?.processId;
+      if (typeof processId !== "string") {
+        const error = new Error("ui.design requires an authenticated process identity");
+        error.code = "EACCES";
+        throw error;
+      }
+      const renderHandle = await withRenderLock(processId, async () => {
+        const previousId = activeRenderObjects.get(processId);
+        let stored;
+        try {
+          stored = await core.process.storeRenderObject(context.session, rendered.renderObject);
+        } catch (error) {
+          if (error?.code !== "EDQUOT" || !previousId) throw error;
+          await core.process.releaseRenderObject(context.session, previousId);
+          activeRenderObjects.delete(processId);
+          stored = await core.process.storeRenderObject(context.session, rendered.renderObject);
+          activeRenderObjects.set(processId, stored.objectId);
+          return stored;
+        }
+        if (previousId) {
+          try { await core.process.releaseRenderObject(context.session, previousId); }
+          catch (error) { if (error?.code !== "ENOENT") throw error; }
+        }
+        activeRenderObjects.set(processId, stored.objectId);
+        return stored;
       });
+      return {
+        kind: rendered.kind,
+        generation: context.generation,
+        renderObject: {
+          objectId: renderHandle.objectId,
+          bytes: renderHandle.bytes
+        },
+        plugin: rendered.plugin || "com.system.bare",
+        raw: rendered.raw === true,
+        tree: rendered.tree,
+        theme: rendered.theme || {},
+        effects: Array.isArray(rendered.effects) ? rendered.effects : [],
+        pipeline: Array.isArray(rendered.pipeline) ? rendered.pipeline : [],
+        graphFallback: rendered.graphFallback || null
+      };
     }
   };
 

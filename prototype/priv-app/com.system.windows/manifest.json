@@ -1,7 +1,7 @@
 {
   "id": "com.system.windows",
   "name": "Window Manager UI",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "execution_model": "main",
   "trusted_role": "system-window-manager-ui",
   "requested": [

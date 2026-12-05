@@ -13,10 +13,9 @@ export function renderPage(ctx, root) {
   createValue(storage, 'Настройки и данные браузера', formatBytes(localBytes));
   createValue(storage, 'Установленные приложения', String(Object.keys(ctx.fs?.getApps?.() || {}).length));
   const actions = createGroup(root, 'Очистка данных');
-  createAction(actions, 'История загрузок', 'Удалить только список загрузок Baklava', 'Очистить список', () => {
+  createAction(actions, 'История загрузок', '', 'Очистить список', () => {
     if (!confirm('Удалить список загрузок?')) return;
     try { localStorage.removeItem('downloads_list'); } catch {}
     root.dispatchEvent(new CustomEvent('settings-storage-refresh', { bubbles:true }));
   }, { danger:true });
-  createNote(root, 'Очищаются только данные Baklava. Данные браузера, файлы компьютера и данные других сайтов не затрагиваются.', 'info');
 }

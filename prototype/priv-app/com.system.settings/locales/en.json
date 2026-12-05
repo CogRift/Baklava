@@ -1,6 +1,5 @@
 {
   "title": "System settings",
-  "subtitle": "Configure the Baklava environment",
   "design": "Appearance",
   "theme": "Toggle theme",
   "language": "Interface language",
@@ -10,5 +9,11 @@
   "openWindows": "Open windows: {count}",
   "themeChanged": "Theme changed",
   "languageChanged": "Language changed",
-  "saveError": "Could not change language: {error}"
+  "saveError": "Could not change language: {error}",
+  "defaultApps": "Default applications",
+  "defaultAppsDescription": "Choose the system applications that handle supported roles.",
+  "desktop": "Desktop",
+  "desktopApplication": "Desktop application",
+  "defaultApplication": "Default application",
+  "selectDefaultApplication": "Choose an application"
 }

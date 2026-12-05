@@ -20,6 +20,7 @@ function fail(code, message) {
 
 export async function startPermissionsService({ core, session, systemServices }) {
   if (!systemServices?.permissionsSnapshot || !systemServices?.setAppPermission ||
+      !systemServices?.setAppSecurityMode ||
       !systemServices?.pendingPermissionRequests || !systemServices?.decidePermission) {
     throw new TypeError("Privileged permissions manager services are required");
   }
@@ -53,9 +54,15 @@ export async function startPermissionsService({ core, session, systemServices })
     async process(request, context) {
       const caller = context?.session;
       switch (request?.action) {
-        case "snapshot":
+        case "snapshot": {
           assertManagerSession(context);
-          return systemServices.permissionsSnapshot("local");
+          const local = systemServices.permissionsSnapshot("local");
+          const system = systemServices.permissionsSnapshot("system");
+          return {
+            ...local,
+            grants: [...local.grants, ...system.grants]
+          };
+        }
         case "pending":
           assertManagerSession(context);
           return systemServices.pendingPermissionRequests();
@@ -63,6 +70,13 @@ export async function startPermissionsService({ core, session, systemServices })
           assertManagerSession(context);
           if (typeof request.requestId !== "string" || typeof request.approved !== "boolean") {
             fail("EINVAL", "Permission decision is malformed");
+          }
+          if (request.capability === "process.memory.grow") {
+            if (!["once", "always", "deny"].includes(request.choice) ||
+                request.approved !== (request.choice !== "deny")) {
+              fail("EINVAL", "Memory growth choice is malformed");
+            }
+            return systemServices.decideMemoryGrowth(request.requestId, request.choice);
           }
           let scope;
           if (request.approved && request.mock === true) {
@@ -74,15 +88,41 @@ export async function startPermissionsService({ core, session, systemServices })
           }
           return systemServices.decidePermission(request.requestId, request.approved, scope);
         }
-        case "set":
+        case "set": {
           assertManagerSession(context);
+          const inventory = systemServices.permissionsSnapshot("local").apps;
+          const app = inventory.find(item => item.id === request.appId);
+          if (!app) fail("ENOENT", "Application is not installed");
+          const uid = request.uid === undefined ? app.uid : request.uid;
+          if (uid !== app.uid) fail("EACCES", "Permission owner does not match the installed application identity");
           return systemServices.setAppPermission(
             request.appId,
             request.capability,
             request.enabled === true,
             request.scope || {},
-            "local"
+            uid
           );
+        }
+        case "security-mode": {
+          assertManagerSession(context);
+          if (typeof request.appId !== "string" ||
+              !["quarantine", "isolation", "elevated", "root", "system"].includes(request.installMode) ||
+              (request.privilegeConfirmed !== undefined && typeof request.privilegeConfirmed !== "boolean")) {
+            fail("EINVAL", "Application security profile request is malformed");
+          }
+          const inventory = systemServices.permissionsSnapshot("local").apps;
+          const app = inventory.find(item => item.id === request.appId);
+          if (!app) fail("ENOENT", "Application is not installed");
+          if (app.uid !== "local" || app.baseImage === true || app.systemPackage === true) {
+            fail("EPERM", "Security profiles can be changed only for user-installed applications");
+          }
+          if (["root", "system"].includes(request.installMode) && app.namespace !== "priv-app") {
+            fail("EACCES", "Root and System profiles require /priv-app");
+          }
+          return systemServices.setAppSecurityMode(
+            request.appId, request.installMode, request.privilegeConfirmed === true
+          );
+        }
         case "audit":
           assertManagerSession(context);
           return core.services.audit().slice(-300).reverse();

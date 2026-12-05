@@ -30,13 +30,14 @@ npm run verify
 npm run verify:browser
 ```
 
-Runtime has no npm dependencies or runtime CDN requests. Drawflow and TweetNaCl are vendored locally under vendor/; see vendor/README.md and the upstream license for provenance.
+Runtime has no npm dependencies or runtime CDN requests. TweetNaCl is vendored locally under vendor/; see vendor/README.md and LICENSE.tweetnacl.
 
 ## Architecture
 
 ```
 index.html
-  ├── vendor/drawflow.min.js + graph-editor.js
+  ├── priv-app/com.system.dynarouter.ui/graph-editor.js + graph-editor.css
+  ├── modules/editor-field.js (system EditorField component + camera)
   └── bootstrap.js → Core facade
         ├── policy → MockKernel capability table
         ├── Dynarouter
@@ -62,10 +63,6 @@ The trusted system NetworkService owns the transport implementation. Application
 
 Network GET 2xx payloads are content-addressed by SHA-256. Reads verify the checksum. The cache enforces a configurable byte quota (32 MiB by default in the prototype) and evicts least-recently-used entries. This mock cache remains in-memory; it is not yet a durable system cache.
 
-## Drawflow vendor
-
-See vendor/README.md for exact version, upstream and hashes. The library is loaded only from local files; no runtime CDN access.
-
 ## Security scope
 
 This remains an executable contract demonstrator, not a production Kernel. Strict WASM/Worker app execution, full graph-to-WASM compilation, deterministic RTOS scheduling/state migration, hardware anti-rollback, publisher key enrollment/revocation/rotation, signed boot, hardware-backed master key, Merkle seal and durable network cache are not implemented. The Kernel has an HMAC-linked append-only audit journal, but no retention/rotation or hardware monotonic anchor. User-scoped filesystem data has an IndexedDB-backed browser implementation with HMAC-sealed records, app-relative API, independently scoped read/write capabilities, app+user-FS fencing, atomic rename, bounded symlinks/FIFO metadata, quarantine and uninstall cleanup; it is still not a mounted native POSIX filesystem. Signed BAP updates validate manifests, enforce anti-downgrade, and atomically publish package, grant revocation and optional user-data migration. Kernel Nucleus/Module Manager, System Extension Manager and Durable State/Migration Runner remain partial prototypes. See SPEC-COMPLIANCE.md and TECHNICAL_DEBT.md for exact boundaries.
@@ -78,7 +75,7 @@ The pinned key is a local development trust anchor, not a production publisher P
 
 ## Desktop shell 0.3.0
 
-The desktop now mounts system applications through core.windows and the Window Manager. priv-app/com.system.dynarouter.ui contains the graph editor. modules/graph-model.js defines the source VisualGraph, repeated window-rendering container, typed key-value array output and array collection helpers. The Network view is a region filter of that same VisualGraph.
+The desktop mounts system applications through core.windows and the Window Manager. priv-app/com.system.dynarouter.ui uses the shared system EditorField component for its root Dataflow canvas and every nested CodeSpace; one EditorFieldCamera owns pointer-anchored wheel zoom, middle/Space pan, touch pan/pinch and graph/client coordinate conversion per field. DOM nodes and SVG Bezier edges share one graph-space scene and one transform. The editor uses batched DOM mounts, per-frame port-anchor caching and lazy Toolbox previews to reduce startup and redraw work. It also provides Data/Execution channels, draggable nodes and an always-expanded Multi-Execution frame containing real editable child nodes. The nested CodeSpace has independent coordinates, scroll and pan/zoom; its childrenGraph is recursively compiled into immutable runtime indexes without topology validation and shares recursive Undo/Redo history with the root graph (toolbar and Ctrl/Meta+Z/Y shortcuts). A successful Apply is reported only after Kernel visualGraphCommit acknowledges the new generation. The editor does not run validity checks before Apply: every serializable graph is compiled into immutable per-route plans and saved even when nodes, ports, types or wires are broken. Diagnostics are evaluated only when the affected route is actually executed; one route's ENOTCONN does not prevent sibling routes from running. Kernel Router publishes built-in camera, location and filesystem nodes; `core.fs` is routed through `system.filesystem` and continues to enforce Kernel VFS capabilities. Applying a changed VisualGraph notifies subscribers, so the current ui.design mount is automatically re-rendered without another render request. A broken active UI route clears its mount and aborts only its WASM Worker. Kernel/Router/IPC/supervisor are trusted infrastructure outside VisualGraph and are not graph nodes. Node definitions are loaded from modules/router-graph-nodes.json. Drawflow and its adapters have been removed.
 
 ## Запуск
 
@@ -95,7 +92,7 @@ This is a runnable dispatcher runtime, not yet a compiler for arbitrary VisualGr
 
 The shared Durable State Store uses IndexedDB records with atomic `readwrite` transactions and `durability: strict`. Protected HMAC keys for Kernel master operations, app-registry seals, permission-grant seals and migration snapshots are non-extractable CryptoKeys stored in a separate object store. The lease API coordinates separate runtime instances with random fencing tokens, expiry, renewal and release. The in-memory adapter is explicitly non-persistent and is used only when IndexedDB is unavailable (tests/development).
 
-App Manager stores signed `.bap` files and HMAC-sealed registry descriptors atomically; boot revalidates publisher signatures and quarantines corrupt packages. Per-app permission grants are HMAC-sealed and survive restart/revoke. Kernel Migration Runner supports signed, source-hash-checked N→N+1 descriptors, deterministic replay, HMAC pre-migration snapshots, per-step journals, restart resume and explicit rollback. Each root is serialized locally and through a durable IndexedDB lease. The Chrome smoke test is available as `npm run verify:browser`; it requires the app to be open in Chrome with DevTools on port 9226.
+App Manager stores signed `.bap` files and HMAC-sealed registry descriptors atomically; boot revalidates publisher signatures and quarantines corrupt packages. Online boots refresh the small repository index and download only newer system-package archives before their providers start; unchanged archives stay cached, and offline boots use the durable package store. Per-app permission grants are HMAC-sealed and survive restart/revoke. Kernel Migration Runner supports signed, source-hash-checked N→N+1 descriptors, deterministic replay, HMAC pre-migration snapshots, per-step journals, restart resume and explicit rollback. Each root is serialized locally and through a durable IndexedDB lease. The Chrome smoke test is available as `npm run verify:browser`; it requires the app to be open in Chrome with DevTools on port 9226.
 
 This does not provide a native mounted POSIX filesystem, hardware-backed master key, Argon2id/KDF, Merkle seal or audit retention/rotation. A HMAC-linked append-only audit journal is persisted by the Durable State Store. In an insecure HTTP context without native WebCrypto the runtime intentionally falls back to in-memory state, so persistence across reload is not available. Signed BAP updates use staged verification and one fenced multi-record commit for the package, obsolete-grant revocation and declared app-data migration.
 
