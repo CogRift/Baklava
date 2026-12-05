@@ -291,14 +291,16 @@ export class EditorFieldCamera {
     this.#zoomAnimationAnchor = anchor;
     this.#zoomAnimationStart = Number(view.performance?.now?.()) || 0;
     const distance = Math.abs(Math.log(next / Math.max(this.#zoom, 0.000001)));
-    this.#zoomAnimationDuration = clamp(105 + distance * 48, 105, 185);
+    // Keep interpolation, but shorten its tail substantially: touch gestures
+    // should track the finger instead of feeling like a delayed spring.
+    this.#zoomAnimationDuration = clamp(58 + distance * 22, 58, 96);
     const tick = timestamp => {
       this.#zoomAnimationFrame = null;
       const elapsed = Math.max(0, Number(timestamp) - this.#zoomAnimationStart);
       const progress = clamp(elapsed / this.#zoomAnimationDuration, 0, 1);
-      // Ease-out cubic keeps small wheel steps responsive while interpolating
-      // large trackpad deltas over several frames rather than jumping at once.
-      const eased = 1 - Math.pow(1 - progress, 3);
+      // A lighter quadratic ease preserves visual continuity without the
+      // long inertial tail that made mobile pinch/wheel input feel detached.
+      const eased = 1 - Math.pow(1 - progress, 2);
       const current = this.#zoomAnimationFrom +
         (this.#zoomAnimationTo - this.#zoomAnimationFrom) * eased;
       this.#applyZoom(progress >= 1 ? this.#zoomAnimationTo : current, this.#zoomAnimationAnchor);

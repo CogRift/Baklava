@@ -96,6 +96,74 @@ test("keyed multi-execution rejects duplicate stable keys before any iteration",
   );
 });
 
+test("unconnected graph inputs receive deterministic empty values based on their declared type", async () => {
+  const trigger = withExecutionPorts({
+    id: "trigger",
+    label: "Trigger",
+    kind: "source",
+    x: 0,
+    y: 0,
+    inputs: [],
+    outputs: [{ name: "value", type: "Boolean" }]
+  });
+  const receiver = withExecutionPorts({
+    id: "receiver",
+    label: "Receiver",
+    kind: "registered",
+    x: 240,
+    y: 0,
+    inputs: [
+      { name: "number", type: "Number" },
+      { name: "text", type: "String" },
+      { name: "object", type: "KeyValueObject<Key<String>,Value<Any>>" },
+      { name: "array", type: "Array<Value<Number>>" },
+      { name: "samples", type: "Float32Array" },
+      { name: "enabled", type: "Boolean" },
+      { name: "unknown", type: "Any" },
+      { name: "manyNumbers", type: "Number", cardinality: "many" },
+      { name: "explicit", type: "String" },
+      { name: "wrappedNumber", type: "Value<Number>" },
+      { name: "audio", type: "AudioBuffer" }
+    ],
+    outputs: [{ name: "result", type: "Any" }],
+    systemApi: { service: "test", method: "capture" }
+  });
+  const graph = {
+    id: "typed-empty-inputs",
+    schemaVersion: 1,
+    nodes: [trigger, receiver],
+    edges: [
+      { from: "trigger", to: "receiver", output: 1, input: 11, channel: "execution" }
+    ]
+  };
+  let received = null;
+  const result = await createEngine().execute(graph, {
+    explicit: "kept"
+  }, {
+    apiDispatch: async (_api, inputs) => {
+      received = inputs;
+      return inputs;
+    }
+  });
+
+  assert.ok(result.executed.includes("receiver"));
+  assert.equal(received.number, 0);
+  assert.equal(received.text, "");
+  assert.deepEqual(received.object, {});
+  assert.deepEqual(received.array, []);
+  assert.ok(received.samples instanceof Float32Array);
+  assert.equal(received.samples.length, 0);
+  assert.equal(received.enabled, false);
+  assert.deepEqual(received.unknown, {});
+  assert.deepEqual(received.manyNumbers, []);
+  assert.equal(received.explicit, "kept");
+  assert.equal(received.wrappedNumber, 0);
+  assert.deepEqual(received.audio, {
+    samples: new Float32Array(0),
+    sampleRate: 48000
+  });
+});
+
 test("constants emit immutable typed values without an execution channel", async () => {
   const constant = createConstant("constant", 0, 0, { answer: 42 });
   const output = sink("output", "value", "KeyValueObject");

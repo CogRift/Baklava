@@ -39,8 +39,6 @@ button { color: inherit; }
 .files-target-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .files-target-form button { min-height: 35px; border: 0; border-radius: 9px; background: var(--files-panel-high); cursor: pointer; }
 .files-target-form button:hover { background: color-mix(in srgb, var(--files-primary) 18%, var(--files-panel-high)); }
-.files-mock-toggle { display: flex; align-items: center; gap: 7px; color: var(--files-muted); font-size: 11px; }
-.files-mock-toggle input { width: auto; min-height: 0; accent-color: var(--files-primary); }
 .files-sidebar-note { margin: auto 8px 2px; padding-top: 16px; border-top: 1px solid var(--files-outline); color: var(--files-muted); font: 9px ui-monospace, monospace; letter-spacing: .1em; }
 .files-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .files-toolbar { min-height: 58px; padding: 9px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--files-outline); }

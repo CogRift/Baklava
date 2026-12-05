@@ -1,3 +1,53 @@
+## Unreleased
+- Stop seeding phantom system-package records in the Kernel constructor. Trusted manifests remain an authorization catalogue; signed BAPs must be installed before a package is considered present in the base image.
+- Preserve package name/category in the validated repository descriptors so cached BAP metadata can be checked against the catalogue.
+- Bump the Kernel, package-boot and desktop module cache keys for the corrected first-boot path.
+## Unreleased — Root-wide Files access and reliable permission commits
+
+### Fixed
+- Root Files now determines its mode from the Kernel-enforced `files.system.write` grant alone. That grant is false unless the exact session has the confirmed Root profile and `system-api.root.console`, so the UI no longer performs a second capability check that could fall back to `files.home.*` / `files.app.*` consent prompts.
+- Permission decisions and Files access use the same verified Root authority. Root can browse and modify the mounted VFS across user homes, other apps' data, VDOM and process-scoped temporary/cache mounts without redundant per-path grants; non-Root checks remain unchanged.
+- Kernel package refresh now verifies the cached HMAC-sealed package descriptor and skips redundant full BAP signature reconstruction while that verified descriptor is unchanged. Any descriptor change still triggers full signed-package validation before a new record is published.
+- Advanced the signed Baklava Files package from the existing 1.0.10 source state to 1.0.11.
+
+### Verification
+- Root VFS tests cover cross-user home/app data, lazy Durable Store enumeration after Kernel reconstruction, VDOM, temporary/cache operations and non-Root denial.
+- Permission prompt and permission security regressions cover trusted Allow/Deny decisions and persistent grant state.
+
+## Unreleased — Lazy App Manager startup for application inventory
+
+### Fixed
+- Fixed `No handler attached` on the first `core.apps.list()` call: the API now checks `system.app-inventory.read`, starts the lazy App Manager system service through the trusted desktop supervisor, then dispatches the inventory request.
+- Applications without the inventory grant receive `EACCES` before App Manager startup and cannot use inventory reads to wake a system provider.
+- Added an integration regression that starts App Manager only on the first authorized inventory request and reuses the service for subsequent refreshes.
+- Bumped the Application API and desktop module cache versions so already-open clients load the supervisor change.
+
+### Verification
+- App inventory integration, Application RPC, Activity Manager, installed package cache and Files regressions pass.
+
+## Unreleased — Lazy module loading for embedded Activities
+
+### Fixed
+- Fixed embedded Activity mounts that passed `runtime.modules` directly to the sandbox even when ordinary installed BAPs intentionally keep that field empty and load code lazily.
+- Embedded screens now use the same entry/dependency-closure loader and per-entry in-flight promise cache as ordinary Activity windows, then recheck the package registration revision before mounting.
+- Added regression coverage for mounting an embedded screen from a package registered without eager module sources.
+
+### Verification
+- `prototype/tests/activity-manager.test.js` passes, including the new lazy embedded Activity regression.
+
+## Unreleased — Ordinary app inventory permission and system-owned mock datasets
+
+### Fixed
+- `system.app-inventory.read` is now an ordinary permission requestable by Normal user applications; it no longer requires a Privileged or Root profile.
+- The trusted permission prompt offers real installed-app metadata or one of three Kernel-owned datasets (demo apps, developer sample, or an empty list). The grant stores the chosen mode and fixture ID.
+- Mock mode returns only its selected fixture and never exposes real installed applications. Apps can no longer inject arbitrary synthetic records through `core.apps.list`; the public API accepts only pagination arguments.
+- Baklava Files no longer owns a client-side fake-app list or toggle. Mock entries are labelled as demo data and cannot be opened as filesystem roots.
+- Advanced the signed App Manager service to 0.2.5 and Baklava Files to 1.0.8 so existing installations reconcile the updated provider and UI.
+
+### Verification
+- Added a Normal-profile integration test covering real/mock consent, fixture selection, pagination, empty data, no cross-mode leakage, and rejection of caller-supplied records.
+- Updated the Application RPC regression to reject the retired `includeSynthetic` / `syntheticApps` injection parameters.
+
 ## Unreleased — System UI applications appear on the desktop
 
 ### Fixed
@@ -85,13 +135,14 @@
 ## Unreleased — Privileged Files system browse and installed-app inventory
 
 ### Added
-- Added priv-app-only `files.system.read` and Root-only `files.system.write`. A privileged Files session can browse `/`; only a confirmed Root-profile session can write, create, rename and delete files/directories across ordinary system mounts. Kernel denies those mutations in every other profile.
-- Kept `/users` enumeration, `/security`, VDOM internals, process-scoped temporary/cache mounts and package staging outside the system browse/mutation view. Existing exact home and cross-app grants remain independently enforced even for Root.
+- Root Files now receives complete authorization over the mounted VFS namespace: `/users` and all lazy-loaded home/app-data trees, ordinary system mounts, VDOM and process-scoped temporary/cache paths. Root can browse and mutate these paths without separate `files.home.*` / `files.app.*` grants; non-Root path scopes remain unchanged.
+- Root directory enumeration reads and verifies Durable Store metadata without loading document blobs into memory. Temporary/cache mutations remain volatile; VDOM and ordinary system changes use the sealed Kernel overlay. The separate Kernel security object store and publisher-signed BAP blobs remain integrity-protected.
+- Files 1.0.9 advances the embedded editor to the 16 MiB per-file VFS ceiling and adds editable HEX mode for binary files; Root directory copy/delete no longer use the UI's non-Root traversal cap.
 - Added the delegated `system.app-inventory` read-only route with a separate `system.app-inventory.read` capability. It returns bounded metadata pages without granting any `system.app-manager` install/update/move/uninstall powers.
 - Added opt-in synthetic inventory records under reserved `mock.*` IDs. They are marked synthetic, cannot shadow installed apps and never map to real VFS paths. Files 1.0.5 adds the system-root location, app picker and Root-aware editor: Save is enabled for system paths only while the confirmed Root write grant is active.
 
 ### Verification
-- Privileged VFS and delegated app-inventory regression tests cover Root mutation, non-Root write denial, protected mount boundaries, fake-ID collisions and manager-action isolation.
+- VFS regressions cover Root cross-user home/app data, lazy Durable Store enumeration after Kernel reconstruction, VDOM and process-scoped temporary/cache operations, while confirming that Privileged/non-Root sessions retain their original denials. App-inventory tests continue to cover fake-ID collisions and manager-action isolation.
 
 ## Unreleased — System Design EditorField API and shared camera ownership
 
@@ -1009,3 +1060,12 @@
 - `desktop: false` hides only the shortcut; package installation, background Activities, Package Manager inventory and programmatic launch remain available.
 - Kernel desktop-layout validation and recovery now apply the same two independent checks as the desktop inventory.\n- Audit journal append now uses a prefix count and authenticated tail read instead of loading and cloning every historical audit record on each permission decision.\n
 - BAP data migrations now stage copied file blobs until the final package/data commit, clean up source blobs only when no migrated descriptor retains them, and avoid premature durable writes during legacy inline-record conversion. Rename/delete do not read file payloads; copy reads and verifies only its declared sources. Regression tests cover copy+delete, blob reclamation, owner isolation and failed multi-lease commit atomicity.
+
+- Graph Editor 0.3.18: wire endpoints now derive horizontal insets from each rendered port radius and the SVG X-axis screen scale; EditorField retains zoom interpolation with a shorter, lighter easing curve for touch responsiveness. Added per-window `core.input` (pointer snapshots, swipe, wheel, multi-touch pinch/rotation) guarded by `input.events`; all install profiles except quarantine receive the grant automatically.
+
+
+## Unreleased — UX architecture requirements
+
+- Specified a dedicated UX Service separate from the existing UI/Design renderer, including migration of popup/dialog orchestration, declarative nested adaptive layouts and mandatory horizontal/vertical split templates.
+- Specified default `text-editor` resolution and Activity-based editor embedding into a UX layout, including exact-scope embedding consent and a Kernel-brokered isolated live working-document option with atomic authorized commit.
+- These are normative implementation requirements; the spec and compliance matrix explicitly mark the new UX runtime and Document Broker as pending.

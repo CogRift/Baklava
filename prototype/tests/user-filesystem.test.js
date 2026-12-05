@@ -198,8 +198,9 @@ test("two Kernel runtimes serialize app filesystem writes with durable fencing a
   assert.equal(new TextDecoder().decode(await second.core.fs.readFile(sessionB, "one/a.txt")), "from-runtime-a");
   await first.core.fs.rename(sessionA, "one", "renamed");
   assert.equal(new TextDecoder().decode(await second.core.fs.readFile(sessionB, "renamed/a.txt")), "from-runtime-a");
-  assert.equal((await storage.list("fs/users/alice/user/alice/filesystem.multi/")).length, 4,
-    "three directories and two files are durable; no partial or duplicate keys appear");
+  const durableRows = await storage.list("fs/users/alice/user/alice/filesystem.multi/");
+  assert.equal(durableRows.length, 6,
+    "two directories and two file descriptors plus their two blobs are durable; no partial or duplicate keys appear");
 });
 
 test("personal home is separate from application data and requires independent read/write grants", async () => {
@@ -322,7 +323,8 @@ test("personal home records are not removed when an application is uninstalled",
   await env.systemServices.setAppPermission("filesystem.home.reader", "files.home.read", true,
     { path: "home", mode: "read" }, "alice");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(reader, "home/keep.txt")), "personal data");
-  assert.equal((await storage.list("fs/home/alice/")).length, 1);
+  const homeRows = await storage.list("fs/home/alice/");
+  assert.equal(homeRows.length, 2, "the retained home file has one descriptor and one content blob");
 });
 
 test("privileged user packages do not bypass home, cross-app or VFS-root filesystem boundaries", async () => {
@@ -334,7 +336,7 @@ test("privileged user packages do not bypass home, cross-app or VFS-root filesys
   await installForUid(env, await createDemoBap(env.systemServices, {
     id: "priv.files.viewer", name: "Privileged Files Viewer",
     requested: ["system-api.dynarouter.edit", "files.home.read", "files.app.read", "files.system.read"]
-  }), true, { mode: "isolation", distribution: "user", privilegeLevel: "privileged", ownerUid: "alice" });
+  }), true, { mode: "isolation", distribution: "user", privilegeLevel: "privileged", ownerUid: "alice", privilegeConfirmed: true });
 
   const owner = env.kernel.createSession({ appId: "priv.files.owner", uid: "alice" });
   const viewer = env.kernel.createSession({ appId: "priv.files.viewer", uid: "alice" });
@@ -376,9 +378,20 @@ test("privileged user packages do not bypass home, cross-app or VFS-root filesys
     error => error.code === "EACCES", "system tree access must not imply consent to another app's data");
 });
 
-test("confirmed Root profile can mutate ordinary system mounts but cannot bypass protected user and Kernel mounts", async () => {
+test("confirmed Root profile can browse and mutate the complete VFS across user, app, system and VDOM paths", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+  const targetInstalled = await installForUid(env, await createDemoBap(env.systemServices, {
+    id: "filesystem.root-target", name: "Root Target", requested: ["files.home.write", "files.home.read"]
+  }), true);
+  const target = env.kernel.createSession({ appId: targetInstalled.id, uid: "alice" });
+  await env.systemServices.setAppPermission(targetInstalled.id, "files.home.write", true,
+    { path: "home", mode: "write" }, "alice");
+  await env.systemServices.setAppPermission(targetInstalled.id, "files.home.read", true,
+    { path: "home", mode: "read" }, "alice");
+  await env.core.fs.writeFile(target, "home/root-home.txt", "home-before-root");
+  await env.core.fs.writeFile(target, "private.txt", "app-before-root");
+
   const requested = ["files.system.read", "files.system.write"];
   const file = await createDemoBap(env.systemServices, {
     id: "priv.files.root-writer", name: "Root Files Writer", requested
@@ -394,6 +407,7 @@ test("confirmed Root profile can mutate ordinary system mounts but cannot bypass
   assert.equal(env.kernel.hasGrant(root, "files.system.read"), true);
   assert.equal(env.kernel.hasGrant(root, "files.system.write"), true);
 
+  // System mounts remain mutable.
   for (const directory of ["/boot", "/modules", "/patches"]) {
     try { await env.core.fs.mkdir(root, directory); }
     catch (error) { if (error.code !== "EEXIST") throw error; }
@@ -407,7 +421,6 @@ test("confirmed Root profile can mutate ordinary system mounts but cannot bypass
   await env.core.fs.writeFile(root, "/priv-app/priv.files.root-writer/root-note.txt", "priv-app-edit");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/boot/__root-test-os.conf")), "boot-config");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/priv-app/priv.files.root-writer/root-note.txt")), "priv-app-edit");
-
   const moved = await env.core.fs.rename(root, "/boot/__root-test-os.conf", "/modules/__root-test-os.conf");
   assert.equal(moved.moved, 1);
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/modules/__root-test-os.conf")), "boot-config");
@@ -416,15 +429,73 @@ test("confirmed Root profile can mutate ordinary system mounts but cannot bypass
   assert.equal(await env.core.fs.stat(root, "/modules").then(value => value.type), "directory");
   await env.core.fs.rmdir(root, "/patches/__root-test-empty");
 
-  const systemRoot = await env.core.fs.list(root, "/");
-  assert.ok(systemRoot.some(item => item.name === "boot"));
-  assert.ok(systemRoot.some(item => item.name === "patches"));
-  await assert.rejects(env.core.fs.list(root, "/security"), error => error.code === "ENOENT");
-  await assert.rejects(env.core.fs.list(root, "/users/bob/home"), error => error.code === "ENOENT");
-  await assert.rejects(env.core.fs.writeFile(root, "/users/local/home/root-must-not-bypass.txt", "private"),
-    error => error.code === "EACCES");
-  await assert.rejects(env.core.fs.writeFile(root, "/vdom/nodes/alice/priv.files.root-writer/item.json", "{}"),
-    error => error.code === "EACCES");
+  // Root sees the global user mount and does not need files.home.* grants.
+  const rootEntries = await env.core.fs.list(root, "/");
+  assert.ok(rootEntries.some(item => item.name === "users"));
+  const userEntries = await env.core.fs.list(root, "/users");
+  assert.ok(userEntries.some(item => item.name === "alice"));
+  const homeEntries = await env.core.fs.list(root, "/users/alice/home");
+  assert.ok(homeEntries.some(item => item.name === "root-home.txt"));
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/users/alice/home/root-home.txt")),
+    "home-before-root");
+  await env.core.fs.writeFile(root, "/users/alice/home/root-home.txt", "home-after-root");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(target, "home/root-home.txt")),
+    "home-after-root", "Root writes are visible to the home owner without a Files home grant");
+
+  // The exact package-data identity is resolved by Kernel, but Root bypasses
+  // the app's per-target consent prompt and can update another app's data.
+  const otherAppPath = "app/user/alice/filesystem.root-target/private.txt";
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, otherAppPath)), "app-before-root");
+  await env.core.fs.writeFile(root, otherAppPath, "app-after-root");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(target, "private.txt")), "app-after-root");
+
+  // Root can also inspect and mutate VDOM paths through the same VFS facade.
+  const vdomPath = "/vdom/nodes/local/priv.files.root-writer/root-state.json";
+  await env.core.fs.mkdir(root, "/vdom/nodes/local/priv.files.root-writer", { recursive: true });
+  await env.core.fs.writeFile(root, vdomPath, "{\"root\":true}");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, vdomPath)), "{\"root\":true}");
+  assert.ok((await env.core.fs.list(root, "/vdom/nodes/local/priv.files.root-writer"))
+    .some(item => item.name === "root-state.json"));
+
+  // Root sees and changes other processes' volatile temporary/cache namespaces.
+  const processScratch = "/tmp/scoped/alice/user/alice/filesystem.root-target";
+  await env.core.fs.mkdir(root, processScratch, { recursive:true });
+  await env.core.fs.writeFile(root, processScratch + "/scratch.bin", new Uint8Array([0, 1, 255]));
+  assert.deepEqual([...await env.core.fs.readFile(root, processScratch + "/scratch.bin")], [0, 1, 255]);
+  await env.core.fs.rename(root, processScratch + "/scratch.bin", processScratch + "/renamed.bin");
+  await env.core.fs.unlink(root, processScratch + "/renamed.bin");
+  await env.core.fs.rmdir(root, processScratch);
+
+  // Rename/delete permissions are equally covered by the same Root authority.
+  await env.core.fs.rename(root, vdomPath, "/vdom/nodes/local/priv.files.root-writer/renamed.json");
+  await env.core.fs.unlink(root, "/vdom/nodes/local/priv.files.root-writer/renamed.json");
+  await assert.rejects(env.core.fs.stat(root, "/vdom/nodes/local/priv.files.root-writer/renamed.json"),
+    error => error.code === "ENOENT");
+
+  // User files are lazy-loaded after boot. Root directory enumeration must
+  // discover verified descriptors without loading document blobs into memory.
+  const recovered = createPrototypeEnvironment({ documentRef:null, durableStateStore:env.durableStore });
+  await recovered.ready;
+  const recoveredRoot = recovered.kernel.createSession({ appId:installed.id, uid:"local" });
+  const recoveredUsers = await recovered.core.fs.list(recoveredRoot, "/");
+  assert.ok(recoveredUsers.some(item => item.name === "users" && item.type === "directory"));
+  const recoveredUserIds = await recovered.core.fs.list(recoveredRoot, "/users");
+  assert.ok(recoveredUserIds.some(item => item.name === "alice" && item.type === "directory"));
+  const recoveredUserMounts = await recovered.core.fs.list(recoveredRoot, "/users/alice");
+  assert.ok(recoveredUserMounts.some(item => item.name === "home"));
+  assert.ok(recoveredUserMounts.some(item => item.name === "scoped"));
+  const recoveredScoped = await recovered.core.fs.list(recoveredRoot, "/users/alice/scoped");
+  assert.ok(recoveredScoped.some(item => item.name === "user"));
+  const recoveredOwner = await recovered.core.fs.list(recoveredRoot,
+    "/users/alice/scoped/user/alice/filesystem.root-target");
+  assert.ok(recoveredOwner.some(item => item.name === "data"));
+  const recoveredData = await recovered.core.fs.list(recoveredRoot,
+    "/users/alice/scoped/user/alice/filesystem.root-target/data");
+  assert.ok(recoveredData.some(item => item.name === "private.txt"));
+  assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(recoveredRoot,
+    "/users/alice/home/root-home.txt")), "home-after-root");
+  assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(recoveredRoot,
+    "/users/alice/scoped/user/alice/filesystem.root-target/data/private.txt")), "app-after-root");
 });
 
 test("files.system.write cannot be used outside a confirmed Root-profile package", async () => {
@@ -434,7 +505,7 @@ test("files.system.write cannot be used outside a confirmed Root-profile package
     id: "priv.files.no-root", name: "Non-root Files", requested: ["files.system.read", "files.system.write"]
   });
   const installed = await installForUid(env, file, true, {
-    mode: "isolation", distribution: "user", privilegeLevel: "root", ownerUid: "alice"
+    mode: "isolation", distribution: "user", privilegeLevel: "root", ownerUid: "alice", privilegeConfirmed: true
   });
   const session = env.kernel.createSession({ appId: installed.id, uid: "alice" });
   assert.equal(session.isPrivApp, true);

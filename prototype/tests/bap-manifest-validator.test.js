@@ -30,6 +30,7 @@ test("BAP manifest validator returns a normalized immutable application descript
   const result = validateBapManifest(JSON.parse(new TextDecoder().decode(entries.get("manifest.json"))), entries);
   assert.equal(result.id, "manifest.demo");
   assert.equal(result.entry, "code/main.js");
+  assert.equal(result.category, "other", "the package category has a stable fallback key");
   assert.equal(result.icon, "assets/icon.svg");
   assert.ok(result.activities.some(activity => activity.id === "main"),
     "the package declares its launchable main activity separately");
@@ -77,6 +78,19 @@ test("signed system package workerEntry is restricted to package-owned code modu
         serviceExport: "startService", uiExport: "mountUI", workerEntry
       }
     });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
+  }
+});
+
+test("BAP manifest persists a stable application category key", () => {
+  for (const category of ["productivity", "development", "multimedia", "security", "system", "other"]) {
+    const entries = validEntries({ category });
+    const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+    assert.equal(validateBapManifest(parsed, entries).category, category);
+  }
+  for (const category of ["", "Productivity", "../security", "security/app", "x".repeat(49), 5, null]) {
+    const entries = validEntries({ category });
     const parsed = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
     assert.throws(() => validateBapManifest(parsed, entries), error => error.code === "EINVAL");
   }

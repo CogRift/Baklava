@@ -35,6 +35,7 @@ function packageInventorySummary(record) {
     id: record.id,
     name: record.name,
     version: record.version,
+    category: record.category || "other",
     state: record.state,
     distribution: record.distribution,
     ownerUid: record.ownerUid,
@@ -58,6 +59,7 @@ function inventoryEntry(record) {
     id: record.id,
     name: record.name,
     version: record.version,
+    category: record.category || "other",
     state: record.state,
     distribution: record.distribution,
     ownerUid: record.ownerUid,
@@ -71,7 +73,7 @@ function inventoryEntry(record) {
   };
 }
 
-function syntheticInventoryEntries(input) {
+function syntheticInventoryEntries(input, installedIds = new Set()) {
   if (!Array.isArray(input) || input.length > 64) {
     const error = new Error("Trusted app inventory fixture is malformed");
     error.code = "EIO";
@@ -87,6 +89,11 @@ function syntheticInventoryEntries(input) {
         !version || version.length > 32 || !/^[a-z0-9.+-]+$/i.test(version) || seen.has(id)) {
       const error = new Error("Trusted app inventory fixture contains invalid metadata");
       error.code = "EIO";
+      throw error;
+    }
+    if (installedIds.has(id)) {
+      const error = new Error("Mock app inventory ID collides with an installed package");
+      error.code = "EEXIST";
       throw error;
     }
     seen.add(id);
@@ -123,7 +130,13 @@ export async function startAppManagerService({ core, session, systemServices }) 
       const callerUid = caller.userUid || caller.uid;
       switch (request?.action) {
         case "list": {
-          const records = core.installer.listPackages(callerUid);
+          // The manager's inventory is a merged view: shared System packages and
+          // the caller's own User distribution. Keep both identities so a User
+          // install can shadow a System package without hiding either record.
+          const systemRecords = core.installer.listPackages("system");
+          const userRecords = callerUid === "system" ? [] : core.installer.listPackages(callerUid);
+          const records = [...systemRecords, ...userRecords.filter(record =>
+            record.distribution !== "system" || record.ownerUid !== "system")];
           const offset = request.offset ?? 0;
           const requestedLimit = request.limit ?? 12;
           if (!Number.isSafeInteger(offset) || offset < 0 || offset > records.length ||
@@ -150,6 +163,21 @@ export async function startAppManagerService({ core, session, systemServices }) 
           return systemServices.readInstalledModule(request.appId, request.path, callerUid, request.distribution || null);
         case "preview":
           return core.installer.preview(request.file);
+        case "install-system": {
+          if (caller.appId !== "com.system.installer" || request.confirmed !== true) {
+            const error = new Error("Only the trusted System Installer may install a confirmed System package");
+            error.code = "EACCES";
+            throw error;
+          }
+          const candidate = await core.installer.preview(request.file);
+          if (!candidate.system || !candidate.signaturePresent || !candidate.signature) {
+            const error = new Error("A signed system-package manifest and publisher signature are required");
+            error.code = "EACCES";
+            throw error;
+          }
+          const record = await core.installer.installSystemPackage(request.file);
+          return packageInventorySummary(record);
+        }
         case "install": {
           if (callerUid === "system") {
             const error = new Error("User package installation requires an active non-system user session");
@@ -290,9 +318,13 @@ export async function startAppManagerService({ core, session, systemServices }) 
         const descriptor = findAppPermission("system.app-inventory.read");
         const mockId = (descriptor?.mockIds || []).find(id =>
           core.policy.check(caller, "system.app-inventory.read", { mode: "mock", mockId: id }));
+        const installedPackages = core.installer.listPackages(caller.userUid || caller.uid);
         const allItems = mockId
-          ? syntheticInventoryEntries(getPermissionMockData("system.app-inventory.read", mockId))
-          : core.installer.listPackages(caller.userUid || caller.uid).map(inventoryEntry);
+          ? syntheticInventoryEntries(
+            getPermissionMockData("system.app-inventory.read", mockId),
+            new Set(installedPackages.map(record => record.id))
+          )
+          : installedPackages.map(inventoryEntry);
         if (offset > allItems.length) {
           const error = new Error("Invalid app inventory page");
           error.code = "EINVAL";

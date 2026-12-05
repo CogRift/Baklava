@@ -45,8 +45,8 @@ test("signed desktop providers are selectable default-app roles, not ordinary de
   assert.equal(role.selectedAppId, grid.id);
   assert.deepEqual(role.choices.map(item => item.id).sort(), [grid.id, compact.id].sort());
   assert.equal(role.choices.find(item => item.id === grid.id).isDefault, true);
-  assert.equal(packages.find(item => item.id === grid.id).desktop, true,
-    "desktop providers keep the compatible package default but are excluded by their provider role");
+  assert.equal(packages.find(item => item.id === grid.id).desktop, false,
+    "desktop providers explicitly disable ordinary shortcuts independently from their default-app role");
   const { buildDesktopAppInventory } = await import("../modules/desktop-launcher.js");
   assert.equal(buildDesktopAppInventory({
     installedApps: packages,

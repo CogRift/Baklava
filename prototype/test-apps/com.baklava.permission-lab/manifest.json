@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.permission-lab",
   "name": "Permission Lab",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "execution_model": "main",
   "requested": [
     "audio.out.speaker",
@@ -25,5 +25,6 @@
       "exported": true,
       "launchMode": "singleTask"
     }
-  ]
+  ],
+  "category": "security"
 }

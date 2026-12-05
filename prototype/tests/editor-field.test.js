@@ -254,7 +254,7 @@ test("EditorField interpolates wheel zoom over animation frames and keeps the po
   assert.equal(camera.zoom, 1, "the first input schedules animation rather than jumping immediately");
   const firstFrame = animation.frames.values().next().value;
   animation.frames.clear();
-  animation.now = 75;
+  animation.now = 30;
   firstFrame(animation.now);
   assert.ok(camera.zoom > 1 && camera.zoom < 2, "intermediate frame must interpolate the target scale");
   const intermediate = camera.clientToGraph(anchor.clientX, anchor.clientY);

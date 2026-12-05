@@ -178,21 +178,37 @@ test("Router executes an attached service through the compiled graph and fails c
   const routePlan = committed.executionGraph.routerRoutes["audio.out.speaker"];
   assert.ok(routePlan, "audio route must have a compiled ExecutionGraph");
   assert.deepEqual(routePlan.graph.nodes.map(node => node.id).sort(), [
-    "service-api-audio.out.speaker", "service-result-audio.out.speaker"
+    "audio-speaker-buffer",
+    "service-api-audio.out.speaker",
+    "service-result-audio.out.speaker"
   ]);
   assert.equal(routePlan.graph.nodes.some(node =>
     node.kind === "kernel-core" || node.kernelBoundary === true
   ), false);
   assert.ok(routePlan.graph.edges.some(edge =>
     edge.from === "service-api-audio.out.speaker" &&
+    edge.to === "audio-speaker-buffer" &&
+    edge.channel === "data"
+  ));
+  assert.ok(routePlan.graph.edges.some(edge =>
+    edge.from === "audio-speaker-buffer" &&
     edge.to === "service-result-audio.out.speaker" &&
     edge.channel === "data"
   ));
   assert.ok(routePlan.graph.edges.some(edge =>
     edge.from === "service-api-audio.out.speaker" &&
+    edge.to === "audio-speaker-buffer" &&
+    edge.channel === "execution"
+  ));
+  assert.ok(routePlan.graph.edges.some(edge =>
+    edge.from === "audio-speaker-buffer" &&
     edge.to === "service-result-audio.out.speaker" &&
     edge.channel === "execution"
   ));
+  assert.equal(routePlan.graph.edges.some(edge =>
+    edge.from === "service-api-audio.out.speaker" &&
+    edge.to === "service-result-audio.out.speaker"
+  ), false, "speaker route must execute through the PCM buffer stage");
 
   const packageFile = await createDemoBap(env.systemServices, {
     id: "graph.route.integration",
@@ -233,7 +249,7 @@ test("Router executes an attached service through the compiled graph and fails c
   disconnected.edges = disconnected.edges.filter(edge =>
     !(
       edge.to === "service-result-audio.out.speaker" &&
-      edge.from === "service-api-audio.out.speaker"
+      edge.from === "audio-speaker-buffer"
     ) &&
     !(
       edge.to === "service-result-fs.io.transform" &&

@@ -2,9 +2,8 @@ const clamp = (value, min, max, fallback) =>
   Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Number(value))) : fallback;
 
 function copyFrame(frame) {
-  if (!(frame?.samples instanceof Float32Array) ||
-      frame.samples.length < 1 || frame.samples.length > 4096) {
-    throw Object.assign(new TypeError("Audio processor expects 1..4096 Float32 samples"), { code: "EINVAL" });
+  if (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096) {
+    throw Object.assign(new TypeError("Audio processor expects 0..4096 Float32 samples"), { code: "EINVAL" });
   }
   return new Float32Array(frame.samples);
 }

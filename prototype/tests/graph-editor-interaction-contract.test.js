@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { graphWireEndpointInset } from "../priv-app/com.system.dynarouter.ui/graph-editor.js";
 import { readFile } from "node:fs/promises";
 
 const source = await readFile(new URL("../priv-app/com.system.dynarouter.ui/graph-editor.js", import.meta.url), "utf8");
@@ -21,8 +22,32 @@ test("whole node surface is draggable while graph ports remain interactive", () 
 });
 
 test("nested graph insertion passes the graph under the pointer explicitly", () => {
-  assert.match(source, /this\.addNode\(definition, \{[\s\S]*?\}, context\.graph\)/);
+  assert.match(source, /this\.#safelyAddNode\(definition, \{[\s\S]*?\}, context\.graph\)/);
   assert.match(source, /const renderedContext = \[\.\.\.this\.contexts\]\.find/);
+});
+
+test("graph port anchors use the SVG screen matrix shared with the node scene", () => {
+  assert.match(source, /svg\?\.getScreenCTM\?\.\(\)/);
+  assert.match(source, /point\.matrixTransform\(matrix\.inverse\(\)\)/);
+  assert.match(source, /this\.#localPoint\(context,[\s\S]*?rect\.left \+ rect\.width \/ 2/);
+});
+
+test("adding a node is transactional and reports failures without destroying the editor", () => {
+  assert.match(source, /#safelyAddNode\(definition, position = null, explicitGraph = null\)/);
+  assert.match(source, /const snapshot = clone\(this\.graph\)/);
+  assert.match(source, /this\.graph = normalizeGraph\(snapshot\)/);
+  assert.match(source, /this\.onError\(error\)/);
+  assert.match(entrySource, /onError: error => \{/);
+  assert.match(entrySource, /Не удалось добавить узел/);
+});
+
+test("mobile pointer cancellation only ends the gesture owned by that pointer", () => {
+  assert.match(source, /pointercancel", event => this\.#cancelInteraction\(event\)/);
+  assert.match(source, /lostpointercapture", event => this\.#cancelInteraction\(event\)/);
+  assert.match(source, /if \(event && activePointerId !== null && event\.pointerId !== activePointerId\) return/);
+  assert.match(styles, /\.graph-port::before[^}]*width:32px;\s*height:32px/);
+  assert.match(styles, /#graph-canvas[\s\S]*?\.system-editor-field__viewport[^}]*touch-action:none/);
+  assert.match(styles, /\.graph-wires, \.graph-edge-hit \{ touch-action:none; \}/);
 });
 
 test("camera movement redraws SVG wires in the same frame as the scene transform", () => {
@@ -152,7 +177,12 @@ test("connections render above node surfaces with a wide transparent hit stroke 
   assert.match(styles, /\.graph-wires \{ z-index:3; pointer-events:none; \}/);
   assert.match(styles, /\.graph-edge-hit \{[^}]*stroke-width:16[^}]*pointer-events:stroke/);
   assert.match(styles, /\.graph-node-layer\.has-dragging-node \{ z-index:4; \}/);
-  assert.match(source, /const edgeGap = 18 \/ Math\.max\(0\.1, context\.zoom \|\| 1\)/);
+  assert.match(source, /graphWireEndpointInset\(matrix, context\.zoom \|\| 1, from\.screenRadiusX/);
+  assert.match(source, /screenRadiusX: Math\.max\(0, rect\.width \/ 2\)/);
+  assert.equal(graphWireEndpointInset({ a: 2, b: 0 }), 3.5);
+  assert.equal(graphWireEndpointInset({ a: 0.5, b: 0 }), 14);
+  assert.equal(graphWireEndpointInset(null, 2), 3.5);
+  assert.equal(graphWireEndpointInset({ a: 2, b: 0 }, 1, 10), 5);
   assert.match(source, /class: "graph-edge " \+ edgeClass \+ \(selected \? " is-selected" : ""\)/);
   assert.match(source, /visible\.style\.pointerEvents = "none"/);
   assert.match(source, /event\.target\.closest\?\.\("path\.graph-edge-hit\[data-edge-index\]"\)/);

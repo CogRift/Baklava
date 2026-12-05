@@ -17,5 +17,6 @@
     ],
     "path": "locales/{locale}.json"
   },
-  "serviceEntry": "service.js"
+  "serviceEntry": "service.js",
+  "category": "development"
 }

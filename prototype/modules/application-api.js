@@ -103,7 +103,8 @@ function createApplicationNetwork(network) {
 }
 
 export function createApplicationApi(core, {
-  appId, activities = null, requestedCapabilities = [], resolveProcessEntry = null
+  appId, activities = null, requestedCapabilities = [], resolveProcessEntry = null,
+  ensureSystemService = null
 } = {}) {
   if (!core || typeof core !== "object") throw new TypeError("Core API is required");
   if (!APP_ID.test(appId || "")) throw new KernelError("EINVAL", "Application API requires a bound appId");
@@ -161,6 +162,16 @@ export function createApplicationApi(core, {
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
           !Number.isSafeInteger(limit) || limit < 1 || limit > 48) {
         throw new KernelError("EINVAL", "Invalid application inventory options");
+      }
+      if (typeof core.policy?.check === "function" &&
+          !core.policy.check(session, "system.app-inventory.read")) {
+        throw new KernelError("EACCES", "Application inventory permission is not granted");
+      }
+      if (typeof ensureSystemService === "function") {
+        const serviceSession = await ensureSystemService("com.system.app-manager");
+        if (!serviceSession) {
+          throw new KernelError("ENOTCONN", "Application inventory service could not be started");
+        }
       }
       return core.kernel.router.process(session, "system.app-inventory", {
         action: "list", offset, limit

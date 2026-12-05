@@ -28,6 +28,21 @@ function fakeAudioContext() {
   return { context, sources };
 }
 
+test("an empty PCM frame is a valid silent no-op and does not create an AudioContext", async () => {
+  let contextCreated = false;
+  const speaker = new WebAudioSpeaker({
+    AudioContextCtor: function AudioContext() {
+      contextCreated = true;
+      throw new Error("empty audio must not open the device");
+    }
+  });
+  const result = await speaker.process({ samples: new Float32Array(0), sampleRate: 48000 });
+  assert.equal(result.accepted, 0);
+  assert.equal(result.output, "speaker");
+  assert.equal(contextCreated, false);
+  await speaker.close();
+});
+
 test("Kernel speaker stops all playing and queued sources immediately on route disconnect", async () => {
   const fake = fakeAudioContext();
   const speaker = new WebAudioSpeaker({ AudioContextCtor: function AudioContext() { return fake.context; } });

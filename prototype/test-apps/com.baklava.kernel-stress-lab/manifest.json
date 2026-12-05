@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.kernel-stress-lab",
   "name": "Kernel Stress Lab",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "execution_model": "main",
   "description": "Bounded stability and backpressure tests for the Baklava Kernel.",
   "requested": [
@@ -26,5 +26,6 @@
       "exported": true,
       "launchMode": "singleTask"
     }
-  ]
+  ],
+  "category": "development"
 }

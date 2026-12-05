@@ -5,6 +5,7 @@ import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { mountPermissionPrompts } from "../modules/permission-prompts.js";
+import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -301,6 +302,45 @@ test("real Router/Kernel permission prompt accepts a trusted Allow click exactly
     assert.equal(harness.root.hidden, true);
   } finally {
     disposePrompt?.();
+    manager?.dispose();
+    await env.ready;
+  }
+});
+
+test("trusted permission decisions reuse the HMAC-verified package snapshot while its descriptor is unchanged", async () => {
+  const durableStore = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef:null, durableStateStore:durableStore });
+  let manager;
+  try {
+    const { app, session } = await installApp(env, {
+      id: "redteam.permission.cached-package",
+      requested: ["audio.out.speaker"]
+    });
+    manager = await startManager(env);
+
+    const packageFilesPrefix = "packages-v2/users/local/apps/" + app.id + "/files/";
+    const originalListKeys = durableStore.listKeys.bind(durableStore);
+    let packageFileIndexReads = 0;
+    durableStore.listKeys = async prefix => {
+      if (prefix === packageFilesPrefix) packageFileIndexReads += 1;
+      return originalListKeys(prefix);
+    };
+
+    const scope = { path:"audio.out.speaker" };
+    const request = env.core.policy.request(session, "audio.out.speaker", scope);
+    assert.equal(request.status, "pending");
+    const startedAt = Date.now();
+    const decision = await env.core.kernel.router.process(manager.session, "system.permissions", {
+      action:"decide", requestId:request.requestId, capability:request.capability, approved:true
+    });
+    assert.equal(decision.status, "granted");
+    assert.equal(env.kernel.permissionRequestStatus(session, request.requestId), "granted");
+    assert.equal(env.core.policy.check(session, "audio.out.speaker", scope), true);
+    assert.equal(packageFileIndexReads, 0,
+      "an unchanged publisher-verified descriptor must not trigger full BAP file-index reconstruction");
+    assert.ok(Date.now() - startedAt < 5000,
+      "the persistent permission decision must finish without waiting for a full package reload");
+  } finally {
     manager?.dispose();
     await env.ready;
   }

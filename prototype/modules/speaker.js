@@ -21,9 +21,8 @@ export class WebAudioSpeaker {
   // pre-queuing seconds of output that would survive a later grant revoke.
   async process(frame, { authorize = null } = {}) {
     if (this.#closed) throw Object.assign(new Error("Audio output is closed"), { code: "ESTALE" });
-    if (!(frame?.samples instanceof Float32Array) ||
-        frame.samples.length < 1 || frame.samples.length > 4096) {
-      throw Object.assign(new TypeError("Speaker expects 1..4096 Float32 samples"), { code: "EINVAL" });
+    if (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096) {
+      throw Object.assign(new TypeError("Speaker expects 0..4096 Float32 samples"), { code: "EINVAL" });
     }
     const epoch = this.#epoch;
     const assertActive = () => {
@@ -34,6 +33,9 @@ export class WebAudioSpeaker {
       }
     };
     assertActive();
+    if (frame.samples.length === 0) {
+      return { accepted: 0, output: "speaker", sampleRate: this.#sampleRate, scheduledAt: null };
+    }
     if (!this.AudioContextCtor) return { accepted: frame.samples.length, output: "mock-unavailable" };
     this.#context ||= new this.AudioContextCtor({ sampleRate: this.#sampleRate });
     if (this.#context.state === "suspended") await this.#context.resume();
@@ -74,8 +76,8 @@ export class WebAudioSpeaker {
     };
   }
 
-  // Called synchronously when the applied VisualGraph disconnects or replaces
-  // the speaker provider. Stop both currently playing and scheduled sources.
+  // Called synchronously when the applied speaker route is disconnected or the
+  // Kernel provider is replaced. Stop all already scheduled buffers as well.
   stop() {
     this.#epoch += 1;
     const stopped = this.#sources.size;

@@ -1,10 +1,10 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.37";
-import { createApplicationApi } from "./modules/application-api.js?v=0.8.14";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.41";
+import { createApplicationApi } from "./modules/application-api.js?v=0.8.15";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.17";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.13";
+} from "./modules/application-sandbox.js?v=0.9.18";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.15";
 import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
@@ -17,9 +17,9 @@ import { createInstalledPackageSourceCache } from "./modules/installed-package-c
 import { getSystemAppIcon } from "./modules/system-app-icons.js";
 import { buildDesktopAppInventory, findDesktopApp } from "./modules/desktop-launcher.js?v=0.1.2";
 import { MemoryDurableStateStore } from "./modules/durable-state-store.js";
-import { WebAudioSpeaker } from "./modules/speaker.js";
-import { AudioProcessor } from "./modules/audio-dsp.js";
-import { AudioMixer } from "./modules/audio-mixer.js";
+import { WebAudioSpeaker } from "./modules/speaker.js?v=0.1.1";
+import { AudioProcessor } from "./modules/audio-dsp.js?v=0.1.1";
+import { AudioMixer } from "./modules/audio-mixer.js?v=0.1.1";
 
 const reportBoot = progress => window.BaklavaBoot?.update(progress);
 reportBoot({ phase: "kernel", percent: 3, title: "Запуск ядра", detail: "Создание системного окружения" });
@@ -56,7 +56,8 @@ reportBoot({ phase: "kernel", percent: 7, title: "Ядро готово", detail
 const { core, kernel, systemServices, systemSession } = env;
 
 // Native audio devices are owned by the Kernel, never by an application realm.
-// Every client frame must traverse the applied VisualGraph and pass its own grant.
+// Every frame still traverses the applied Router ExecutionGraph and the caller's
+// exact audio.out.speaker grant before reaching the system mixer and speaker.
 const systemSpeaker = new WebAudioSpeaker({ sampleRate: 48000 });
 const systemAudioProcessor = new AudioProcessor();
 const AUDIO_SETTINGS_KEY = "baklava.system.audio-mixer.v1";
@@ -408,7 +409,10 @@ async function loadInstalledLocalization(record, preferredLocale = systemLocale)
 const activityManager = new ActivityManager({
   core, windows, systemServices,
   mountSandboxedApplication,
-  createApplicationApi,
+  createApplicationApi: (applicationCore, options) => createApplicationApi(applicationCore, {
+    ...options,
+    ensureSystemService
+  }),
   createApplicationApiShape
 });
 try { await activityManager.setSystemLocale(systemLocale); }

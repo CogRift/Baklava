@@ -281,6 +281,20 @@ test("embedded Activity mounts as a separate surface and updates geometry throug
   assert.equal(env.terminated.length, 1);
 });
 
+test("embedded Activities load lazy package modules before sandbox mounting", async () => {
+  const env = fixture({ lazyModules: true });
+  const result = await env.manager.embedActivity(
+    env.caller, { appId: "com.target", activityId: "details", data: { itemId: "lazy-file-editor" } },
+    "slot-lazy", { x: 0, y: 0, width: 320, height: 240, viewportWidth: 1000, viewportHeight: 700 }
+  );
+  assert.equal(result.activityId, "details");
+  assert.deepEqual(env.loadedEntries, ["code/details.js"],
+    "the embedded screen must resolve its signed package module graph through the lazy loader");
+  assert.equal(env.mounted.length, 1);
+  assert.ok(env.mounted[0].modules["code/details.js"]);
+  assert.equal(env.mounted[0].styles, "");
+});
+
 test("embedded Activity is disposed when the destination application window closes", async () => {
   const env = fixture();
   await env.manager.embedActivity(env.caller, {

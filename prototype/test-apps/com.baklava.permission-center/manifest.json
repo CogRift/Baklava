@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.permission-center",
   "name": "Центр разрешений",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "execution_model": "main",
   "requested": [
     "device.location",
@@ -45,5 +45,6 @@
       "exported": true,
       "launchMode": "singleTask"
     }
-  ]
+  ],
+  "category": "security"
 }

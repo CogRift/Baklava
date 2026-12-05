@@ -35,13 +35,32 @@ test("VisualGraph contains every registered Router path without a Kernel graph n
     );
     assert.ok(source, path + " API endpoint missing");
     assert.ok(result, path + " result sink missing");
-    assert.ok(graph.edges.some(edge =>
-      edge.from === source.id && edge.to === result.id &&
-      edge.channel === "data" && edge.output === 0 && edge.input === 0
-    ), path + " direct data route missing");
-    assert.ok(graph.edges.some(edge =>
-      edge.from === source.id && edge.to === result.id && edge.channel === "execution"
-    ), path + " direct execution route missing");
+    const routeNodes = graph.nodes.filter(item => item.routerRoute === path);
+    const hasPath = channel => {
+      const adjacency = new Map(routeNodes.map(item => [item.id, []]));
+      for (const edge of graph.edges) {
+        if ((edge.channel || "data") === channel && adjacency.has(edge.from) && adjacency.has(edge.to)) {
+          adjacency.get(edge.from).push(edge.to);
+        }
+      }
+      const pending = [source.id], visited = new Set();
+      while (pending.length) {
+        const current = pending.shift();
+        if (current === result.id) return true;
+        if (visited.has(current)) continue;
+        visited.add(current);
+        pending.push(...(adjacency.get(current) || []));
+      }
+      return false;
+    };
+    assert.equal(hasPath("data"), true, path + " compiled data route missing");
+    assert.equal(hasPath("execution"), true, path + " compiled execution route missing");
+    if (path === "audio.out.speaker") {
+      assert.ok(routeNodes.some(item => item.id === "audio-speaker-buffer" && item.kind === "passthrough"),
+        "speaker output must pass through a typed PCM buffer stage");
+      assert.equal(graph.edges.some(edge => edge.from === source.id && edge.to === result.id), false,
+        "speaker must not have a synthetic direct bypass edge");
+    }
   }
   assert.equal(graph.nodes.some(item => item.id === "audio-speaker"), false);
   assert.equal(graph.nodes.some(item => item.id === "fs-transform-handler"), false);

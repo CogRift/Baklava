@@ -73,7 +73,8 @@ test("normal User installs silently suppress privileged-only declarations; Privi
 
   await env.core.installer.uninstall(ordinary.id);
   const privileged = await env.core.installer.install(file, true, {
-    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged",
+    privilegeConfirmed: true
   });
   const appSession = env.kernel.createSession({ appId: privileged.id, uid: "local", packageDistribution: "user" });
   assert.equal(appSession.packageDistribution, "user");
@@ -116,7 +117,8 @@ test("privileged-only APIs cannot be used by Normal packages regardless of User 
     id: "privilege.request.allowed", name: "Privileged app", requested: ["system-api.dynarouter.edit"]
   });
   const privileged = await env.core.installer.install(privilegedFile, true, {
-    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "privileged",
+    privilegeConfirmed: true
   });
   const privilegedSession = env.kernel.createSession({
     appId: privileged.id, uid: "local", packageDistribution: "user"

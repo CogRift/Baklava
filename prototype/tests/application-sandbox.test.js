@@ -195,8 +195,10 @@ test("every method in the real Application API has an RPC schema and session pol
   assert.ok(APPLICATION_RPC_SESSION_METHODS.has("kernel.router.registerNode"));
 });
 
-test("apps.list is a session-bound, read-only inventory facade with bounded synthetic fixtures", async () => {
+test("apps.list is session-bound, starts its lazy provider and rejects caller-injected mock fixtures", async () => {
   const calls = [];
+  const serviceStarts = [];
+  const callOrder = [];
   const session = Object.freeze({ appId: "com.test.inventory", uid: "alice" });
   const core = {
     version: "0.9.0",
@@ -207,6 +209,7 @@ test("apps.list is a session-bound, read-only inventory facade with bounded synt
     kernel: {
       router: {
         async process(...args) {
+          callOrder.push("route");
           calls.push(args);
           return { items: [], total: 0, offset: args[2].offset, nextOffset: args[2].offset, limit: args[2].limit };
         },
@@ -221,11 +224,19 @@ test("apps.list is a session-bound, read-only inventory facade with bounded synt
       put: async () => ({ sha256: "digest", bytes: 0 }),
       status: () => ({ usedBytes: 0, itemCount: 0 })
     },
-    layout: {}, animation: {}, vdom: {}, policy: {},
+    layout: {}, animation: {}, vdom: {}, policy: {
+      check: (_session, capability) => capability === "system.app-inventory.read"
+    },
     network: {}, scopedStore: {}, fs: {}
   };
   const api = createApplicationApi(core, {
-    appId: session.appId, requestedCapabilities: ["system.app-inventory.read"]
+    appId: session.appId,
+    requestedCapabilities: ["system.app-inventory.read"],
+    ensureSystemService: async appId => {
+      callOrder.push("service");
+      serviceStarts.push(appId);
+      return { appId: "com.system.app-manager", processId: "service-process" };
+    }
   });
   const shape = createApplicationApiShape(api);
   assert.deepEqual(shape.apps, ["list"]);
@@ -237,28 +248,22 @@ test("apps.list is a session-bound, read-only inventory facade with bounded synt
   try {
     const response = await rpc(port2, {
       type: "RPC_REQUEST", id: 7001, module: "apps", method: "list",
-      args: [{
-        offset: 0,
-        limit: 24,
-        includeSynthetic: true,
-        syntheticApps: [{ id: "mock.notes", name: "Mock Notes", version: "0.0.1" }]
-      }]
+      args: [{ offset: 0, limit: 24 }]
     });
     assert.equal(response.ok, true);
+    assert.deepEqual(serviceStarts, ["com.system.app-manager"],
+      "the lazy App Manager system service must start before inventory dispatch");
+    assert.deepEqual(callOrder, ["service", "route"]);
     assert.deepEqual(calls, [[session, "system.app-inventory", {
-      action: "list", offset: 0, limit: 24,
-      synthetic: [{ id: "mock.notes", name: "Mock Notes", version: "0.0.1" }]
+      action: "list", offset: 0, limit: 24
     }]]);
 
-    const collision = await rpc(port2, {
+    const callerSuppliedFixture = await rpc(port2, {
       type: "RPC_REQUEST", id: 7002, module: "apps", method: "list",
-      args: [{
-        includeSynthetic: true,
-        syntheticApps: [{ id: "real.application", name: "Shadow" }]
-      }]
+      args: [{ syntheticApps: [{ id: "mock.injected", name: "Caller supplied" }] }]
     });
-    assert.equal(collision.ok, false);
-    assert.equal(collision.error.code, "EINVAL");
+    assert.equal(callerSuppliedFixture.ok, false);
+    assert.equal(callerSuppliedFixture.error.code, "EINVAL");
 
     const unknownOption = await rpc(port2, {
       type: "RPC_REQUEST", id: 7003, module: "apps", method: "list",

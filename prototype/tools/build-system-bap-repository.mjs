@@ -21,7 +21,14 @@ const roles = {
   "com.system.desktop.grid": { role: "ui", ui: "entry.js", uiExport: "mountDesktopGrid", bootOrder: 500, desktopProvider: true, desktopDefault: true },
   "com.system.desktop.compact": { role: "ui", ui: "entry.js", uiExport: "mountDesktopCompact", bootOrder: 500, desktopProvider: true },
   "com.system.dynarouter.ui": { role: "ui", ui: "entry.js", uiExport: "mountGraphEditor", bootOrder: 500 },
-  "com.system.installer": { role: "ui", ui: "entry.js", uiExport: "mountInstaller", bootOrder: 500, screen: true },
+  "com.system.installer": {
+    role: "ui", ui: "entry.js", uiExport: "mountInstaller", bootOrder: 500, screen: true,
+    activities: [
+      { id: "store", exported: false, screen: true, launchMode: "singleTask" },
+      { id: "details", exported: false, screen: true, launchMode: "standard",
+        inputSchema: { type: "object", properties: { packageId: { type: "string", minLength: 1, maxLength: 64 } }, required: ["packageId"] } }
+    ]
+  },
   "com.system.localization": { role: "service", service: "service.js", serviceExport: "startLocalizationService", bootOrder: 10 },
   "com.system.network": { role: "service", service: "service.js", serviceExport: "startNetworkService", bootOrder: 90 },
   "com.system.permissions": {
@@ -150,15 +157,22 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
     // Shortcut visibility is an explicit package flag, independent from both
     // the screen-bearing main Activity and the presence of an icon asset.
     desktop: manifest.desktop ?? Boolean(spec.ui),
+    category: manifest.category || "other",
     system,
     ...(spec.ui ? {
       ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
-      activities: [{
-        id: "main", entry: "code/main.js", exported: true,
-        screen: spec.screen !== false,
-        ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
-        launchMode: "singleTask"
-      }]
+      activities: [
+        {
+          id: "main", entry: "code/main.js", exported: true,
+          screen: spec.screen !== false,
+          ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
+          launchMode: "singleTask"
+        },
+        ...(spec.activities || []).map(activity => ({
+          ...activity,
+          entry: "code/main.js"
+        }))
+      ]
     } : {})
   };
   entries.set("manifest.json", new TextEncoder().encode(JSON.stringify(manifestJson, null, 2) + "\n"));
@@ -178,6 +192,9 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
   await writeFile(output, new Uint8Array(await archive.arrayBuffer()), { mode: 0o644 });
   descriptors.push({
     id,
+    name: manifest.name,
+    description: "Подписанный системный компонент Baklava",
+    category: manifest.category || "other",
     version: manifest.version,
     filename,
     url: "/system-packages/" + filename,
@@ -193,29 +210,33 @@ const catalogue = {
 };
 await writeFile(resolve(outputRoot, "index.json"), JSON.stringify(catalogue, null, 2) + "\n");
 
-// The same catalogue includes ordinary installable packages, allowing the
-// per-app update checker to compare every installed BAP with repository versions.
+// Publish signed application releases alongside system packages. Metadata comes
+// from the signed package manifest, not from filenames or user-controlled UI labels.
 const repositoryPackages = [...descriptors];
-for (const [directory, filename] of [
-  ["system-packages", "com.baklava.redteam-lab.bap"],
-  ["releases", "com.baklava.permission-center-1.0.7.bap"],
-  ["releases", "com.baklava.files-1.0.7.bap"],
-  ["releases", "com.baklava.tone-player-1.0.2.bap"],
-  ["releases", "com.baklava.audio-nodes-1.0.4.bap"]
-]) {
-  const path = resolve(projectRoot, directory, filename);
+for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(projectRoot, "test-apps"), { withFileTypes: true }))
+  .filter(item => item.isDirectory()).map(item => item.name).sort()) {
+  const sourceManifestPath = resolve(projectRoot, "test-apps", appDir, "manifest.json");
+  let app;
+  try { app = JSON.parse(await readFile(sourceManifestPath, "utf8")); }
+  catch (error) { if (error?.code === "ENOENT") continue; throw error; }
+  const filename = app.id + "-" + app.version + ".bap";
+  const path = resolve(projectRoot, "releases", filename);
   try {
     const archive = await readBapArchive(new Blob([await readFile(path)]));
-    const app = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
-    if (!repositoryPackages.some(item => item.id === app.id)) {
-      repositoryPackages.push({
-        id: app.id,
-        version: app.version,
-        filename,
-        url: "/" + directory + "/" + filename,
-        systemPackage: false
-      });
+    const signedManifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(archive.entries.get("manifest.json")));
+    if (signedManifest.id !== app.id || signedManifest.version !== app.version) {
+      throw new Error("Release archive does not match source manifest: " + filename);
     }
+    repositoryPackages.push({
+      id: signedManifest.id,
+      name: signedManifest.name,
+      description: signedManifest.description || "",
+      category: signedManifest.category || "other",
+      version: signedManifest.version,
+      filename,
+      url: "/releases/" + filename,
+      systemPackage: false
+    });
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }

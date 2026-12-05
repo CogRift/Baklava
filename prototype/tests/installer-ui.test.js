@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
@@ -7,6 +8,11 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import { startLocalizationService } from "../priv-app/com.system.localization/service.js";
+
+async function installSystemPackage(env, appId) {
+  const bytes = await readFile(new URL(`../system-packages/${appId}.bap`, import.meta.url));
+  return env.core.installer.installSystemPackage(new Blob([bytes], { type: "application/vnd.baklava.app+zip" }));
+}
 
 class FakeElement {
   constructor(tagName, ownerDocument) {
@@ -93,10 +99,12 @@ test("System Installer renders its package picker, security profile, destination
   await env.ready;
 
   async function startSystemApp(appId, start) {
+    await installSystemPackage(env, appId);
     const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
-      appId, uid: "system", sandboxMode: "strict"
+      appId, uid: "system", userUid: "local",
+      packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
     });
     for (const capability of manifest.bootstrapCapabilities) {
       env.systemServices.grantCritical(session, capability);
@@ -118,9 +126,11 @@ test("System Installer renders its package picker, security profile, destination
     const manager = await startSystemApp("com.system.app-manager", startAppManagerService);
     disposers.push(manager.dispose);
 
+    await installSystemPackage(env, "com.system.installer");
     const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
     const installerSession = env.kernel.createSession({
-      appId: installerManifest.id, uid: "system", sandboxMode: "strict"
+      appId: installerManifest.id, uid: "system", userUid: "local",
+      packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
     });
     for (const capability of installerManifest.bootstrapCapabilities) {
       env.systemServices.grantCritical(installerSession, capability);
@@ -157,13 +167,11 @@ test("System Installer renders its package picker, security profile, destination
       const mutableBaseImageCount = SYSTEM_PACKAGE_MANIFESTS.filter(item =>
         item.role !== "service" && item.role !== "permissions-manager" &&
         item.id !== "com.system.installer").length;
-      const baseImageMoveButtons = (root.textContent.match(/Переместить в \/apps/g) || []).length;
-      assert.equal(baseImageMoveButtons, mutableBaseImageCount + 1,
-        "only non-critical base-image UI packages expose move actions");
-      assert.match(root.textContent, /Переместить в \/priv-app/,
-        "ordinary packages expose the move-to-priv-app action");
-      assert.match(root.textContent, /Переместить в \/apps/,
-        "root-profile packages also expose the move-to-apps action");
+      const baseImageMoveButtons = (root.textContent.match(/Переместить к пользователю/g) || []).length;
+      assert.equal(baseImageMoveButtons, mutableBaseImageCount,
+        "only non-critical base-image UI packages expose move-to-user actions");
+      assert.match(root.textContent, /Переместить в систему/,
+        "ordinary User packages expose the move-to-System action");
     } finally {
       dispose();
     }
@@ -176,8 +184,12 @@ test("System Installer renders its package picker, security profile, destination
 test("App Manager blocks mutations of live system providers to prevent self-invalidating sessions", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+  await installSystemPackage(env, "com.system.app-manager");
   const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
-  const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
+  const session = env.kernel.createSession({
+    appId: manifest.id, uid: "system", userUid: "local",
+    packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
+  });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
   const dispose = await startAppManagerService({ core: env.core, session, systemServices: env.systemServices });
   try {
@@ -220,16 +232,18 @@ function dispatchRoot(root, type, target) {
   }
 }
 
-async function createInstallerHarness({ beforeMount } = {}) {
+async function createInstallerHarness({ beforeMount, activity = { id: "main" }, intent = null } = {}) {
   const documentRef = new FakeDocument();
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
   const disposers = [];
   async function startSystemApp(appId, start) {
+    await installSystemPackage(env, appId);
     const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
     const session = env.kernel.createSession({
-      appId, uid: "system", sandboxMode: "strict"
+      appId, uid: "system", userUid: "local",
+      packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
     });
     for (const capability of manifest.bootstrapCapabilities) {
       env.systemServices.grantCritical(session, capability);
@@ -243,14 +257,28 @@ async function createInstallerHarness({ beforeMount } = {}) {
   await startSystemApp("com.system.localization", startLocalizationService);
   await startSystemApp("com.system.design", startDesignService);
   const installerSession = await startSystemApp("com.system.app-manager", startAppManagerService);
+  await installSystemPackage(env, "com.system.installer");
   const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
-  const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
+  const session = env.kernel.createSession({
+    appId: manifest.id, uid: "system", userUid: "local",
+    packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
+  });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
-  await beforeMount?.({ env, session });
+  const activityCalls = [];
+  const activityCore = new Proxy(env.core, {
+    get(target, key) {
+      if (key === "activities") return Object.freeze({
+        ...target.activities,
+        startActivity: async request => { activityCalls.push(structuredClone(request)); return { windowId: "test-window", ...request }; }
+      });
+      return Reflect.get(target, key, target);
+    }
+  });
+  await beforeMount?.({ env, session, documentRef });
   const root = new FakeElement("div", documentRef);
-  const dispose = await mountInstaller(root, { core: env.core, session });
+  const dispose = await mountInstaller(root, { core: activityCore, session, activity, intent });
   return {
-    documentRef, env, root, installerSession: session, installerServiceSession: installerSession,
+    documentRef, env, root, installerSession: session, installerServiceSession: installerSession, activityCalls,
     async dispose() {
       dispose();
       for (const cleanup of disposers.reverse()) await cleanup?.();
@@ -290,12 +318,13 @@ test("App Manager checks the live repository and applies a confirmed signed upda
     await env.core.installer.install(original, true);
 
     const candidate = await createDemoBap(env.systemServices, {
-      id: "ui.app-manager.update-test", name: "App Manager update test", version: "2.0.0", requested: []
+      id: "ui.app-manager.update-test", name: "App Manager update test", version: "2.0.0", category: "other", requested: []
     });
     const catalogue = {
       schema: "baklava-bap-repository-v1",
       packages: [{
-        id: "ui.app-manager.update-test", version: "2.0.0",
+        id: "ui.app-manager.update-test", name: "App Manager update test",
+        description: "Test update descriptor", category: "other", version: "2.0.0",
         filename: "ui.app-manager.update-test-2.0.0.bap",
         url: "/releases/ui.app-manager.update-test-2.0.0.bap",
         systemPackage: false
@@ -405,6 +434,200 @@ test("App Manager always releases its repository-check lock after a fetch failur
     assert.equal(retry.disabled, false, "the check button is re-enabled after a failure");
     assert.equal(retry.textContent, "Проверить обновления");
     assert.match(root.textContent, /Не удалось проверить обновления: offline-for-test/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+
+test("Installer Store opens the package details Activity with the selected package ID", async () => {
+  const packageFile = await createDemoBap({ signDemoPackage: async () => "fixture" }, {
+    id: "store.details.sample",
+    name: "Store Details Sample",
+    version: "1.0.0",
+    category: "productivity",
+    requested: []
+  });
+  const harness = await createInstallerHarness({
+    activity: { id: "store" },
+    beforeMount: async ({ documentRef }) => {
+      documentRef.defaultView.fetch = async url => {
+        if (String(url).endsWith("/repository/index.json")) return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            schema: "baklava-bap-repository-v1",
+            packages: [{
+              id: "store.details.sample", name: "Store Details Sample",
+              description: "A package used to validate the details screen.",
+              category: "productivity", version: "1.0.0",
+              filename: "store.details.sample-1.0.0.bap",
+              url: "/releases/store.details.sample-1.0.0.bap",
+              systemPackage: false
+            }]
+          })
+        };
+        if (String(url).endsWith("/releases/store.details.sample-1.0.0.bap")) return {
+          ok: true, status: 200, blob: async () => packageFile
+        };
+        return { ok: false, status: 404 };
+      };
+    }
+  });
+  try {
+    const { root, activityCalls } = harness;
+    assert.match(root.textContent, /Store Details Sample/);
+    assert.match(root.textContent, /Магазин приложений/);
+    assert.match(root.textContent, /Менеджер/);
+    const details = findElement(root, item => item.dataset?.action === "view-app" &&
+      item.dataset?.appId === "store.details.sample");
+    assert.ok(details, "the Store entry exposes a separate Details Activity action");
+    dispatchRoot(root, "click", details);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(activityCalls, [{
+      appId: "com.system.installer",
+      activityId: "details",
+      distribution: "system",
+      ownerUid: "system",
+      data: { packageId: "store.details.sample" }
+    }]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+
+test("Installer Store downloads and installs an ordinary signed BAP into the active user's distribution", async () => {
+  const harness = await createInstallerHarness({
+    activity: { id: "store" },
+    beforeMount: async ({ env, documentRef }) => {
+      const candidate = await createDemoBap(env.systemServices, {
+        id: "store.install.user-sample", name: "Store User Sample", version: "2.0.0",
+        category: "productivity", requested: []
+      });
+      documentRef.defaultView.fetch = async url => {
+        if (String(url).endsWith("/repository/index.json")) return {
+          ok: true, status: 200,
+          json: async () => ({ schema: "baklava-bap-repository-v1", packages: [{
+            id: "store.install.user-sample", name: "Store User Sample",
+            description: "A regular application from the catalogue.", category: "productivity",
+            version: "2.0.0", filename: "store.install.user-sample-2.0.0.bap",
+            url: "/releases/store.install.user-sample-2.0.0.bap", systemPackage: false
+          }] })
+        };
+        if (String(url).endsWith("/releases/store.install.user-sample-2.0.0.bap")) return {
+          ok: true, status: 200, blob: async () => candidate
+        };
+        return { ok: false, status: 404 };
+      };
+    }
+  });
+  try {
+    const { env, root } = harness;
+    const install = findElement(root, item => item.dataset?.action === "store-install" &&
+      item.dataset?.appId === "store.install.user-sample");
+    assert.ok(install);
+    dispatchRoot(root, "click", install);
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.match(root.textContent, /Скачать и установить «Store User Sample» версии 2\.0\.0/);
+    const confirm = findElement(root, item => item.dataset?.action === "confirm-action");
+    assert.ok(confirm);
+    dispatchRoot(root, "click", confirm);
+    await new Promise(resolve => setTimeout(resolve, 180));
+
+    const installed = env.core.installer.listPackages("local").find(item =>
+      item.id === "store.install.user-sample");
+    assert.equal(installed?.version, "2.0.0");
+    assert.equal(installed?.distribution, "user");
+    assert.equal(installed?.ownerUid, "local");
+    assert.equal(installed?.category, "productivity",
+      "the category is stored in the signed BAP manifest and recovered by Kernel");
+    assert.match(root.textContent, /Установлено: Store User Sample 2\.0\.0/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+
+test("Installer Store installs a signed System BAP through the dedicated Kernel system-package path", async () => {
+  const harness = await createInstallerHarness({
+    activity: { id: "store" },
+    beforeMount: async ({ env, documentRef }) => {
+      const candidate = await createDemoBap(env.systemServices, {
+        id: "store.install.system-sample", name: "Store System Sample", version: "1.0.0",
+        category: "system", requested: [],
+        system: { role: "service", bootstrapCapabilities: [], bootOrder: 900, serviceExport: "startStoreSample" }
+      });
+      documentRef.defaultView.fetch = async url => {
+        if (String(url).endsWith("/repository/index.json")) return {
+          ok: true, status: 200,
+          json: async () => ({ schema: "baklava-bap-repository-v1", packages: [{
+            id: "store.install.system-sample", name: "Store System Sample",
+            description: "A signed package for the shared System distribution.", category: "system",
+            version: "1.0.0", filename: "store.install.system-sample-1.0.0.bap",
+            url: "/system-packages/store.install.system-sample.bap", systemPackage: true
+          }] })
+        };
+        if (String(url).endsWith("/system-packages/store.install.system-sample.bap")) return {
+          ok: true, status: 200, blob: async () => candidate
+        };
+        return { ok: false, status: 404 };
+      };
+    }
+  });
+  try {
+    const { env, root } = harness;
+    const install = findElement(root, item => item.dataset?.action === "store-install" &&
+      item.dataset?.appId === "store.install.system-sample");
+    assert.ok(install);
+    dispatchRoot(root, "click", install);
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.match(root.textContent, /область «Системные»/);
+    const confirm = findElement(root, item => item.dataset?.action === "confirm-action");
+    assert.ok(confirm);
+    dispatchRoot(root, "click", confirm);
+    await new Promise(resolve => setTimeout(resolve, 180));
+
+    const installed = env.core.installer.listPackages("local").find(item =>
+      item.id === "store.install.system-sample");
+    assert.equal(installed?.version, "1.0.0");
+    assert.equal(installed?.distribution, "system");
+    assert.equal(installed?.ownerUid, "system");
+    assert.equal(installed?.systemPackage, true);
+    assert.equal(installed?.category, "system");
+    assert.match(root.textContent, /будет зарегистрирован оболочкой после перезапуска системы/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+
+test("Installer Details Activity renders the package information from the shared catalogue", async () => {
+  const harness = await createInstallerHarness({
+    activity: { id: "details" },
+    intent: { data: { packageId: "store.details.direct" } },
+    beforeMount: async ({ documentRef }) => {
+      documentRef.defaultView.fetch = async url => String(url).endsWith("/repository/index.json")
+        ? { ok: true, status: 200, json: async () => ({
+            schema: "baklava-bap-repository-v1",
+            packages: [{
+              id: "store.details.direct", name: "Direct Details Sample",
+              description: "Description visible on its own Activity screen.",
+              category: "development", version: "1.4.0",
+              filename: "store.details.direct-1.4.0.bap",
+              url: "/releases/store.details.direct-1.4.0.bap", systemPackage: false
+            }]
+          }) }
+        : { ok: false, status: 404 };
+    }
+  });
+  try {
+    assert.match(harness.root.textContent, /О приложении/);
+    assert.match(harness.root.textContent, /Direct Details Sample/);
+    assert.match(harness.root.textContent, /Description visible on its own Activity screen/);
+    assert.match(harness.root.textContent, /Разработка/);
+    assert.match(harness.root.textContent, /Магазин/);
+    assert.match(harness.root.textContent, /Менеджер/);
   } finally {
     await harness.dispose();
   }

@@ -1,7 +1,7 @@
 {
   "id": "com.system.app-manager",
   "name": "Application Manager Service",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "execution_model": "main",
   "trusted_role": "system-service",
   "requested": [
@@ -25,5 +25,6 @@
     ],
     "path": "locales/{locale}.json"
   },
-  "serviceEntry": "service.js"
+  "serviceEntry": "service.js",
+  "category": "system"
 }

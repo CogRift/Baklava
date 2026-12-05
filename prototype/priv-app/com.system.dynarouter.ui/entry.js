@@ -166,6 +166,10 @@ export async function mountGraphEditor(root, { core, session }) {
       onHistoryChange: history => {
         undoButton.disabled = !history.canUndo;
         redoButton.disabled = !history.canRedo;
+      },
+      onError: error => {
+        status.dataset.compileState = "error";
+        status.textContent = "Не удалось добавить узел: " + (error?.message || String(error));
       }
     });
     const exported = editor.exportGraph();

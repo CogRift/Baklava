@@ -1,5 +1,16 @@
 export const APP_PERMISSION_CATALOG = Object.freeze([
   Object.freeze({
+    id: "input.events",
+    category: "interface",
+    label: { ru: "Системный ввод и касания", en: "System input and touch events" },
+    description: {
+      ru: "Единый поток указателя: мышь, несколько касаний, свайпы, жесты масштабирования и поворота, колесо мыши.",
+      en: "Unified pointer stream: mouse, multi-touch, swipes, zoom and rotation gestures, and mouse wheel."
+    },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
     id: "device.location",
     category: "device",
     label: { ru: "Геолокация", en: "Location" },
@@ -169,8 +180,8 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     category: "files",
     label: { ru: "Просмотр системной файловой системы", en: "Browse the system filesystem" },
     description: {
-      ru: "Чтение системного дерева /. Домашние файлы, личные данные приложений, секретный раздел и временные области процессов остаются отдельно защищены.",
-      en: "Read access to the / system tree. Personal files, application data, the security mount and process-scoped temporary areas remain separately protected."
+      ru: "Чтение файловой системы /. В подтверждённом Root-профиле доступ распространяется на все смонтированные пользовательские, системные, VDOM, временные и cache-каталоги без отдельных разрешений home/app.",
+      en: "Read access to the / filesystem. In a confirmed Root profile this includes all mounted user, system, VDOM, temporary and cache paths without separate home/app grants."
     },
     managed: true,
     scoped: false,
@@ -182,8 +193,8 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     category: "dangerous",
     label: { ru: "Изменение системных файлов (Root)", en: "Modify system files (Root)" },
     description: {
-      ru: "Запись, создание, переименование и удаление файлов системных разделов. Выдаётся только приложению в подтверждённом профиле Root; не открывает /users, /security и внутренний VDOM.",
-      en: "Write, create, rename and delete files in system mounts. Granted only to an app in the confirmed Root profile; does not expose /users, /security or the internal VDOM."
+      ru: "Полный просмотр и изменение всех смонтированных путей VFS, включая домашние каталоги, данные приложений, системные разделы, VDOM и временные/cache-каталоги. Только для подтверждённого Root-профиля; внутренняя база безопасности и подписанные package blobs остаются отдельными защищёнными хранилищами.",
+      en: "Full read and write access to all mounted VFS paths, including home directories, app data, system mounts, VDOM and temporary/cache paths. Confirmed Root profile only; the Kernel security store and signed package blobs remain separate protected stores."
     },
     managed: true,
     scoped: false,

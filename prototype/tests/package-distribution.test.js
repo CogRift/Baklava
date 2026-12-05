@@ -114,7 +114,7 @@ test("distribution moves preserve appId and privilege but never transfer grants 
 });
 
 
-test("normal user-area installs suppress privileged-only manifest requests without prompting", async () => {
+test("normal user-area installs suppress privileged filesystem requests but retain app inventory permission", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const file = await createDemoBap(env.systemServices, {
@@ -132,13 +132,14 @@ test("normal user-area installs suppress privileged-only manifest requests witho
   assert.equal(installed.distribution, "user");
   assert.equal(installed.ownerUid, "alice");
   assert.equal(installed.privilegeLevel, "normal");
-  assert.deepEqual(installed.requested, ["audio.out.speaker"]);
+  assert.deepEqual(installed.requested, ["audio.out.speaker", "system.app-inventory.read"]);
 
   const session = env.kernel.createSession({ appId: installed.id, uid: "alice", packageDistribution: "user" });
   assert.throws(() => env.core.policy.request(session, "files.system.read"), error => error.code === "EACCES");
-  assert.throws(() => env.core.policy.request(session, "system.app-inventory.read"), error => error.code === "EACCES");
-  assert.equal(env.systemServices.pendingPermissionRequests().some(item => item.appId === installed.id), false,
-    "ignored privileged-only declarations must never create permission prompts");
+  assert.equal(env.core.policy.request(session, "system.app-inventory.read").status, "pending",
+    "the read-only inventory permission is requestable at Normal privilege level");
+  const pending = env.systemServices.pendingPermissionRequests().filter(item => item.appId === installed.id);
+  assert.deepEqual(pending.map(item => item.capability), ["system.app-inventory.read"]);
   assert.equal(env.systemServices.permissionsSnapshot("alice").apps.find(item => item.id === installed.id)
     .requested.includes("files.system.read"), false);
 });

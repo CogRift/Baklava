@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.redteam-lab",
   "name": "Red-Team Lab",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "execution_model": "main",
   "requested": [
     "ui.design",
@@ -25,5 +25,6 @@
       "exported": true,
       "launchMode": "singleTask"
     }
-  ]
+  ],
+  "category": "security"
 }

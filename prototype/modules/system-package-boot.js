@@ -1,7 +1,7 @@
-import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.1";
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.2";
 import { readBapArchive } from "./bap-archive.js";
 
-const BOOTSTRAP_KEY = "system/packages/bootstrap-v8";
+const BOOTSTRAP_KEY = "system/packages/bootstrap-v9";
 const REPOSITORY_PATH = "/repository/index.json";
 const MAX_SYSTEM_PACKAGES = 64;
 const ARCHIVE_CACHE_DB = "baklava-system-bap-cache-v2";
@@ -18,9 +18,11 @@ function validateCatalogue(catalogue, repositoryUrl) {
   for (const item of catalogue.packages) {
     if (!item || typeof item.id !== "string" ||
         !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(item.id) ||
+        typeof item.name !== "string" || !item.name.trim() || item.name.length > 120 ||
+        typeof item.category !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(item.category) ||
         typeof item.version !== "string" ||
         typeof item.filename !== "string" || !item.filename.endsWith(".bap") ||
-        typeof item.url !== "string" || seen.has(item.id)) {
+        typeof item.url !== "string" || typeof item.systemPackage !== "boolean" || seen.has(item.id)) {
       throw new Error("Invalid or duplicated BAP repository descriptor");
     }
     seen.add(item.id);
@@ -32,6 +34,8 @@ function validateCatalogue(catalogue, repositoryUrl) {
     if (item.systemPackage === true) {
       packages.push({
         id: item.id,
+        name: item.name,
+        category: item.category,
         version: item.version,
         filename: item.filename,
         url: url.href,
@@ -46,7 +50,7 @@ function validateCatalogue(catalogue, repositoryUrl) {
 }
 
 async function hasCompleteBootstrap(marker, installedPackages, isSuppressed) {
-  if (marker?.schema !== "baklava-system-package-bootstrap-v8" ||
+  if (marker?.schema !== "baklava-system-package-bootstrap-v9" ||
       !Array.isArray(marker.packages) ||
       marker.packages.length > MAX_SYSTEM_PACKAGES) return false;
   const byIdentity = new Map(installedPackages
@@ -232,7 +236,9 @@ export async function provisionSystemPackages({
         const signature = entries.get("signature.sig");
         const signaturePresent = Boolean(signature && new TextDecoder("utf-8", { fatal: true }).decode(signature).trim());
         return {
-          valid: manifest.id === descriptor.id && manifest.version === descriptor.version && signaturePresent,
+          valid: manifest.id === descriptor.id && manifest.name === descriptor.name &&
+            manifest.category === descriptor.category && manifest.version === descriptor.version &&
+            Boolean(manifest.system) === descriptor.systemPackage && signaturePresent,
           id: manifest.id,
           version: manifest.version,
           signaturePresent
@@ -258,34 +264,29 @@ export async function provisionSystemPackages({
 
     const response = await fetcher(url, { ...options, cache: "no-store" });
     if (!response?.ok || !archiveCache) return response;
-    try {
-      const blob = await response.blob();
-      const inspection = await inspectDescriptor(blob);
-      if (!inspection.valid) {
-        const actual = inspection.id
-          ? String(inspection.id) + "@" + String(inspection.version) + ", signature=" + String(inspection.signaturePresent)
-          : String(inspection.reason || "unreadable archive");
-        throw new Error("Downloaded system package mismatch: expected " + descriptor.id + "@" + descriptor.version + "; received " + actual);
-      }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      try {
-        await archiveCache.put("package:" + descriptor.id, {
-          version: descriptor.version,
-          filename: descriptor.filename,
-          bytes
-        });
-      } catch {
-        // Cache write failure must not block a verified network installation.
-      }
-      return {
-        ok: true,
-        status: response.status || 200,
-        blob: async () => new Blob([bytes], { type: blob.type || "application/octet-stream" })
-      };
-    } catch (error) {
-      if (String(error?.message || "").includes("metadata does not match")) throw error;
-      return response;
+    const blob = await response.blob();
+    const inspection = await inspectDescriptor(blob);
+    if (!inspection.valid) {
+      const actual = inspection.id
+        ? String(inspection.id) + "@" + String(inspection.version) + ", signature=" + String(inspection.signaturePresent)
+        : String(inspection.reason || "unreadable archive");
+      throw new Error("Downloaded system package mismatch: expected " + descriptor.id + "@" + descriptor.version + "; received " + actual);
     }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    try {
+      await archiveCache.put("package:" + descriptor.id, {
+        version: descriptor.version,
+        filename: descriptor.filename,
+        bytes
+      });
+    } catch {
+      // Cache write failure must not block a verified network installation.
+    }
+    return {
+      ok: true,
+      status: response.status || 200,
+      blob: async () => new Blob([bytes], { type: blob.type || "application/octet-stream" })
+    };
   };
 
   const { provisionPreinstalledApps } = await import("./preinstalled-apps.js");
@@ -342,7 +343,7 @@ export async function provisionSystemPackages({
     type: "put",
     key: BOOTSTRAP_KEY,
     value: {
-      schema: "baklava-system-package-bootstrap-v8",
+      schema: "baklava-system-package-bootstrap-v9",
       packages: packages.map(({ id, version }) => ({ id, version })),
       completedAt: Date.now()
     }

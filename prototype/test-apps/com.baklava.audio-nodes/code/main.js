@@ -15,10 +15,30 @@ const audioNode = (id, label, action, inputs, output = samplesOutput) => ({
   outputs: [output, executionOutput],
   dynamicPorts: { enabled: false },
   systemApi: { service: "kernel.router", method: "process", path: "audio.fx.process", action },
-  requiresCapabilities: id === "audio.output" ? ["audio.out.speaker"] : ["audio.fx.process"]
+  requiresCapabilities: ["audio.fx.process"]
+});
+
+const audioOutputNode = Object.freeze({
+  id: "audio.output",
+  label: "Вывод звука",
+  description: "Передаёт PCM-буфер в системный аудиовыход через Kernel Router",
+  kind: "registered",
+  category: "Audio",
+  toolboxCategory: "audio",
+  schemaLevel: "isolation",
+  inputs: [samplesInput, executionInput],
+  outputs: [{ name: "result", type: "Any" }, executionOutput],
+  dynamicPorts: { enabled: false },
+  systemApi: {
+    service: "kernel.router",
+    method: "process",
+    path: "audio.out.speaker"
+  },
+  requiresCapabilities: ["audio.out.speaker"]
 });
 
 const AUDIO_TOOLBOX_NODES = Object.freeze([
+  audioOutputNode,
   audioNode("audio.gain", "Звук · громкость", "gain", [samplesInput, { name: "gain", type: "Number" }]),
   audioNode("audio.soft-clip", "Звук · мягкое насыщение", "soft-clip", [samplesInput, { name: "drive", type: "Number" }]),
   audioNode("audio.hard-clip", "Звук · ограничитель", "hard-clip", [samplesInput, { name: "threshold", type: "Number" }]),

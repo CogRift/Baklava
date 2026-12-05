@@ -1,7 +1,7 @@
 const APP_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const NAME_PATTERN = /^[^/\\\x00-\x1f\x7f]+$/u;
 const FILE_MANAGER_APP_ID = "com.baklava.files";
-const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+const MAX_EDIT_BYTES = 16 * 1024 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TREE_ITEMS = 1024;
 const MAX_TREE_DEPTH = 32;
@@ -322,16 +322,24 @@ export async function mount(root, { core }) {
   }
 
   let systemWriteGranted = false;
+  let rootFilesystemAccess = false;
 
   function systemRootWritable() {
-    return systemWriteGranted;
+    return rootFilesystemAccess && systemWriteGranted;
   }
 
   async function refreshSystemWritePermission() {
     try {
-      systemWriteGranted = await core.policy?.check?.("files.system.write", {}) === true;
+      const writeGranted = await core.policy?.check?.("files.system.write", {});
+      systemWriteGranted = writeGranted === true;
+      // Kernel only reports this grant while the exact session is in confirmed
+      // Root mode and holds system-api.root.console as well. Do not duplicate
+      // that check through the sandbox policy facade: a false negative here
+      // would trigger unnecessary home/app consent prompts.
+      rootFilesystemAccess = systemWriteGranted;
     } catch {
       systemWriteGranted = false;
+      rootFilesystemAccess = false;
     }
     if (!disposed) {
       updateActions();
@@ -340,6 +348,10 @@ export async function mount(root, { core }) {
   }
 
   function permissionFor(path, mode) {
+    // Root authority is verified by Kernel-backed grants before navigation.
+    // The syscall remains the final authority; the UI must not ask for scoped
+    // home/app/system grants when the caller already has full Root VFS access.
+    if (rootFilesystemAccess) return null;
     if (path === "/" || path.startsWith("/")) {
       if (mode === "write" && !systemRootWritable()) {
         throw Object.assign(new Error(t("error.systemRootRequired")), { code:"EACCES" });
@@ -370,6 +382,8 @@ export async function mount(root, { core }) {
   }
 
   async function authorize(path, mode) {
+    assertUsable();
+    await refreshSystemWritePermission();
     assertUsable();
     const request = permissionFor(path, mode);
     if (!request) return;
@@ -577,8 +591,10 @@ export async function mount(root, { core }) {
     await authorize(path,"read");
     const listed = await core.fs.list(path);
     if (disposed) return;
-    const safeItems = Array.isArray(listed) ? listed.slice(0,MAX_TREE_ITEMS).filter(item =>
-      item && validateName(item.name) && ["file","directory","symlink","fifo"].includes(item.type)) : [];
+    const visibleItems = Array.isArray(listed)
+      ? (rootFilesystemAccess ? listed : listed.slice(0, MAX_TREE_ITEMS)) : [];
+    const safeItems = visibleItems.filter(item =>
+      item && validateName(item.name) && ["file","directory","symlink","fifo"].includes(item.type));
     const stats = await mapLimited(safeItems,8,async item=>{
       const itemPath=joinPath(path,item.name);
       try {
@@ -742,6 +758,45 @@ export async function mount(root, { core }) {
     return null;
   }
 
+  async function mountEmbeddedEditor(item, stat, body, { binary = false } = {}) {
+    if (typeof core.activities?.embedActivity !== "function") {
+      throw Object.assign(new Error("Embedded editor Activity API is unavailable"), { code:"ENOSYS" });
+    }
+    const host = document.createElement("div");
+    host.className = "files-editor-host";
+    host.dataset.editorActivity = "pending";
+    body.replaceChildren(host);
+    activeEditorActivity = await core.activities.embedActivity({
+      appId: FILE_MANAGER_APP_ID,
+      activityId: "editor",
+      data: {
+        path: item.path, name: item.name, size: stat.size,
+        ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}),
+        ...(binary ? { binary:true } : {})
+      }
+    }, host);
+    if (host.isConnected) host.dataset.editorActivity = "mounted";
+  }
+
+  async function openBinaryEditor(item, stat, body, controls) {
+    if (busy || disposed || sessionInvalidated || editorClosePending) return;
+    if (!await confirmEmbeddedEditorClose()) return;
+    setBusy(true);
+    releasePreviewObjectUrl();
+    try {
+      await authorize(item.path, "read");
+      await mountEmbeddedEditor(item, stat, body, { binary:true });
+      const close=document.createElement("button"); close.type="button"; close.className="files-button";
+      close.textContent=t("editor.close");
+      close.addEventListener("click",()=>void confirmEmbeddedEditorClose().then(ok=>{if(ok)drawPreviewPlaceholder();}).catch(showError));
+      controls.append(close);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function openFile(item) {
     if (!item || item.type === "directory" || busy || disposed || sessionInvalidated || editorClosePending) return;
     if (!await confirmEmbeddedEditorClose()) return;
@@ -767,6 +822,10 @@ export async function mount(root, { core }) {
       if (stat.size > MAX_FILE_BYTES) {
         note.textContent=t("editor.overLimit"); body.append(note);
       } else if (media) {
+        const editBytes=document.createElement("button"); editBytes.type="button"; editBytes.className="files-button";
+        editBytes.textContent=t("editor.editHex");
+        editBytes.addEventListener("click",()=>void openBinaryEditor(item,stat,body,controls));
+        controls.append(editBytes);
         const data=await readBytes(item.path,MAX_FILE_BYTES);
         const blob=new Blob([data],{type:media.mime});
         previewObjectUrl=URL.createObjectURL(blob);
@@ -798,17 +857,7 @@ export async function mount(root, { core }) {
       ui.preview.dataset.binary="false";
       selectedItem=item; selectedPath=item.path; drawEntries(); updateActions();
 
-      if (editorHost) {
-        if (typeof core.activities?.embedActivity !== "function") {
-          throw Object.assign(new Error("Embedded editor Activity API is unavailable"), { code:"ENOSYS" });
-        }
-        activeEditorActivity = await core.activities.embedActivity({
-          appId: FILE_MANAGER_APP_ID,
-          activityId: "editor",
-          data: { path:item.path, name:item.name, size:stat.size, ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}) }
-        }, editorHost);
-        if (editorHost.isConnected) editorHost.dataset.editorActivity="mounted";
-      }
+      if (editorHost) await mountEmbeddedEditor(item, stat, body);
     } catch(error){showError(error);} finally{setBusy(false);}
   }
 
@@ -840,7 +889,7 @@ export async function mount(root, { core }) {
 
   async function deleteTree(path,type,context={nodes:0},depth=0) {
     assertUsable();
-    if (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS) {
+    if (!rootFilesystemAccess && (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS)) {
       throw Object.assign(new Error(t("error.treeLimit")), { code:"EDQUOT" });
     }
     if(type!=="directory") { await core.fs.unlink(path); return; }
@@ -860,7 +909,7 @@ export async function mount(root, { core }) {
 
   async function copyTree(source,destination,type,context={nodes:0},depth=0) {
     assertUsable();
-    if (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS) {
+    if (!rootFilesystemAccess && (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS)) {
       throw Object.assign(new Error(t("error.treeLimit")), { code:"EDQUOT" });
     }
     if (type === "symlink" || type === "fifo") {
@@ -1142,7 +1191,11 @@ export async function mount(root, { core }) {
   // Mount the file UI before waiting for a user permission decision. The
   // policy prompt can remain open while the app window is already responsive;
   // the sandbox mount handshake must never be blocked by user interaction.
-  void navigate("home",true);
+  // Detect Root before the first path decision. Keep this asynchronous so the
+  // sandbox MOUNTED handshake is never blocked by permission or storage work.
+  void refreshSystemWritePermission().then(() => {
+    if (!disposed) void navigate(rootFilesystemAccess ? "/" : "home", true);
+  }).catch(showError);
   return ()=>{
     disposed=true;
     queuedNavigation = null;

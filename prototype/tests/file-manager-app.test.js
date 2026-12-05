@@ -47,7 +47,8 @@ test("Baklava Files requests explicit home, app-data, system browse/write and ap
   assert.deepEqual(editorActivity.embeddableTo, ["com.baklava.files"]);
   assert.deepEqual(editorActivity.inputSchema.required, ["path", "name", "size"]);
   assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
-  assert.equal(sourceManifest.version, "1.0.7");
+  assert.equal(editorActivity.inputSchema.properties.binary.type, "boolean");
+  assert.equal(sourceManifest.version, "1.0.11");
 });
 
 test("Baklava Files asks for one exact other-app target and leaves own app-data implicit", async () => {
@@ -57,7 +58,10 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(source, /capability:mode === "write" \? "files.system.write" : "files.system.read"/);
   assert.match(source, /core\.apps\.list\(/);
   assert.match(source, /async function refreshSystemWritePermission\(/);
-  assert.match(source, /systemWriteGranted = await core\.policy\?\.check\?\.\("files\.system\.write"/);
+  assert.match(source, /const writeGranted = await core\.policy\?\.check\?\.\("files\.system\.write"/);
+  assert.match(source, /rootFilesystemAccess = systemWriteGranted/);
+  assert.doesNotMatch(source, /core\.policy\?\.check\?\.\("system-api\.root\.console"/,
+    "Root UI detection relies on the Kernel-enforced Root-only files.system.write grant");
   assert.match(source, /system\.app-inventory\.read/);
   assert.match(source, /if \(path === "" \|\| !path\.startsWith\("app\/"\)\) return null/);
   assert.match(source, /scope:\{ targetAppId, targetDistribution, targetOwnerUid, mode \}/);
@@ -82,6 +86,11 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(editorSource, /const readOnly = args\?\.readOnly === true/);
   assert.match(editorSource, /saveButton\.hidden = readOnly/);
   assert.match(editorSource, /if \(readOnly \|\| busy \|\| !dirty/);
+  assert.match(editorSource, /rootFilesystemAccess = writeGranted === true/);
+  assert.match(editorSource, /function fromHex\(/);
+  assert.match(editorSource, /function toHex\(/);
+  assert.match(editorSource, /const content = binaryMode \? fromHex\(hex\.value\)/);
+  assert.equal((editorSource.match(/MAX_EDIT_BYTES = 16 \* 1024 \* 1024/g) || []).length, 1);
   assert.match(source, /\.\.\.\(currentLocation === "system" && !systemRootWritable\(\) \? \{ readOnly:true \} : \{\}\)/);
   assert.match(editorSource, /core\.fs\.beginWrite\(path, data\.byteLength\)/);
   assert.doesNotMatch(editorSource, /core\.activities\.finishActivity\(/,
@@ -95,10 +104,10 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(source, /core\.policy\.ensure\("ui\.design"/);
   assert.doesNotMatch(source, /<dialog\b|showModal\(/i,
     "all app confirmation dialogs must be rendered by the system Design API");
-  assert.match(source, /void navigate\("home",true\)/,
-    "initial file permission prompts must not block the sandbox MOUNTED handshake");
-  assert.doesNotMatch(source, /await navigate\("home",true\)/,
-    "mount must finish while a user is deciding whether to grant home access");
+  assert.match(source, /refreshSystemWritePermission\(\)\.then\(\(\) => \{/,
+    "the initial root permission check must finish before selecting the initial VFS path");
+  assert.match(source, /navigate\(rootFilesystemAccess \? \"\/\" : \"home\", true\)/,
+    "confirmed Root sessions begin at the VFS root rather than requesting home consent");
 });
 
 test("Baklava Files locale catalogs use the nested package localization contract", async () => {
@@ -122,7 +131,7 @@ test("ordinary repository catalogue contains signed Baklava Files release", asyn
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.7");
+  assert.equal(item.version, "1.0.11");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.files-1.0.7.bap");
+  assert.equal(item.url, "/releases/com.baklava.files-1.0.11.bap");
 });

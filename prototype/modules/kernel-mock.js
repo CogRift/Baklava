@@ -1,6 +1,6 @@
 import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry-authority.js";
 import { hasDesktopIcon, hasMainActivity } from "./activity-eligibility.js?v=0.1.2";
-import { KernelRouter } from "./dynarouter.js?v=0.9.15";
+import { KernelRouter } from "./dynarouter.js?v=0.9.18";
 import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.1";
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
@@ -354,6 +354,7 @@ export class MockKernel {
   #auditJournalRecovered = false;
   #earlyAuditEvents = [];
   #sessions = new WeakSet();
+  #rootFsDelegates = new WeakMap();
   #kernelSessions = new WeakSet();
   #revokedSessions = new WeakSet();
   #sessionsByApp = new Map();
@@ -403,7 +404,7 @@ export class MockKernel {
     cryptoProvider = globalThis.crypto,
     durableStore = null,
     preinstalledAppIds = [],
-    privilegedAppManifests = SYSTEM_PACKAGE_MANIFESTS,
+    privilegedAppManifests = [],
     publisherKeyResolver = null,
     permissionClock = () => Date.now(),
     processWorkerCtor = globalThis.Worker,
@@ -443,7 +444,7 @@ export class MockKernel {
           (manifest.bootstrapCapabilities || []).some(capability =>
             !manifest.requested.includes(capability) ||
             !(PRIVILEGED_PERMISSION_IDS.includes(capability) ||
-              DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) || capability === "ui.design" ||
+              DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) || capability === "input.events" || capability === "ui.design" ||
               (manifest.id === "com.system.dynarouter.ui" && capability === "audio.fx.process")) ||
             findAppPermission(capability)?.dangerous === true) ||
           new Set(manifest.bootstrapCapabilities || []).size !== (manifest.bootstrapCapabilities || []).length ||
@@ -454,6 +455,7 @@ export class MockKernel {
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
+        category: manifest.category || "other",
         requested: [...manifest.requested],
         bootstrapCapabilities: [...(manifest.bootstrapCapabilities || [])],
         provides: Object.freeze({ system_api: [] }),
@@ -1256,17 +1258,24 @@ export class MockKernel {
     if (typeof path !== "string") return null;
     const activeUserUid = this.#userStorageUid(session);
     const rootAccess = this.#hasRootFsAccess(session);
+    const makeOwnerSession = values => {
+      const ownerSession = Object.freeze({ ...session, ...values });
+      if (rootAccess) {
+        const authority = this.#rootFsDelegates.get(session) || session;
+        this.#rootFsDelegates.set(ownerSession, authority);
+      }
+      return ownerSession;
+    };
     const homeMatch = path.match(/^\/users\/([a-z0-9][a-z0-9._-]{0,63})\/home(?:\/|$)/i);
     if (homeMatch && (homeMatch[1] === activeUserUid || rootAccess)) {
-      return Object.freeze({ ...session, userUid: homeMatch[1], appId: USER_HOME_OWNER_ID });
+      return makeOwnerSession({ userUid: homeMatch[1], appId: USER_HOME_OWNER_ID });
     }
     const identity = parsePackageDataPath(path);
     if (!identity || (identity.uid !== activeUserUid && !rootAccess)) return null;
     const target = this.#packageRecord(identity.appId, identity.ownerUid, identity.distribution);
     if (!target) return null;
     if (identity.distribution === "user" && identity.ownerUid !== identity.uid) return null;
-    return Object.freeze({
-      ...session,
+    return makeOwnerSession({
       userUid: identity.uid,
       appId: identity.appId,
       packageDistribution: identity.distribution,
@@ -1278,6 +1287,11 @@ export class MockKernel {
   #isUserDataPath(session, path) {
     const owner = this.#userFsOwnerSession(session, path);
     return Boolean(owner && (path === this.#userDataRoot(owner) || this.#isDurableUserFilePath(path, owner)));
+  }
+
+  #isRootVolatileFsPath(path) {
+    return typeof path === "string" && ["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"]
+      .some(root => path === root || path.startsWith(root + "/"));
   }
 
   #isScopedTemporaryPath(session, path) {
@@ -1394,7 +1408,7 @@ export class MockKernel {
     }
     const first = path.split("/").filter(Boolean)[0] || "";
     const segments = path.split("/").filter(Boolean);
-    if (["users", "security", "vdom", "system", "packages"].includes(first)) return false;
+    if (["users", "security", "system", "packages"].includes(first)) return false;
     if (["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
       path === prefix || path.startsWith(prefix + "/"))) return false;
     if (this.#isCodeSpaceStatePath(path)) return false;
@@ -1460,25 +1474,32 @@ export class MockKernel {
       throw new KernelError("EINVAL", "System filesystem transaction must contain 1..20000 entries");
     }
     const records = [];
+    const volatileUpdates = [];
     for (const [path, update] of updates) {
+      if (this.#isRootVolatileFsPath(path)) {
+        volatileUpdates.push({ path, update });
+        continue;
+      }
       const record = await this.#makeSystemFsRecord(path, update.kind, update.content ?? null);
       records.push({ path, record, key: await this.#systemFsStorageKey(path) });
     }
 
-    await this.#withDurableLease("systemfs/locks/tree", async lease => {
-      if (this.#durableStore?.list && this.#durableStore?.commit) {
-        const existing = await this.#durableStore.list("systemfs/overrides/");
-        const nextBytes = new Map(existing.map(row => [row.key, Number(row.value?.byteLength) || 0]));
-        for (const item of records) nextBytes.set(item.key, item.record.byteLength || 0);
-        if (nextBytes.size > 20000) throw new KernelError("EDQUOT", "System filesystem overlay exceeds 20,000 entries");
-        const totalBytes = [...nextBytes.values()].reduce((sum, size) => sum + size, 0);
-        if (totalBytes > 512 * 1024 * 1024) {
-          throw new KernelError("EDQUOT", "System filesystem overlay exceeds 512 MiB");
+    if (records.length) {
+      await this.#withDurableLease("systemfs/locks/tree", async lease => {
+        if (this.#durableStore?.list && this.#durableStore?.commit) {
+          const existing = await this.#durableStore.list("systemfs/overrides/");
+          const nextBytes = new Map(existing.map(row => [row.key, Number(row.value?.byteLength) || 0]));
+          for (const item of records) nextBytes.set(item.key, item.record.byteLength || 0);
+          if (nextBytes.size > 20000) throw new KernelError("EDQUOT", "System filesystem overlay exceeds 20,000 entries");
+          const totalBytes = [...nextBytes.values()].reduce((sum, size) => sum + size, 0);
+          if (totalBytes > 512 * 1024 * 1024) {
+            throw new KernelError("EDQUOT", "System filesystem overlay exceeds 512 MiB");
+          }
+          await lease.renew();
+          await lease.commit(records.map(item => ({ type: "put", key: item.key, value: item.record })));
         }
-        await lease.renew();
-        await lease.commit(records.map(item => ({ type: "put", key: item.key, value: item.record })));
-      }
-    }, 30000);
+      }, 30000);
+    }
 
     for (const { path, record } of records) {
       if (record.kind === "file") {
@@ -1493,8 +1514,24 @@ export class MockKernel {
         this.#fifoStates.delete(path);
       }
     }
+    for (const { path, update } of volatileUpdates) {
+      if (update.kind === "file") {
+        this.#userFsMeta.delete(path);
+        this.#files.set(path, bytes(update.content));
+      } else if (update.kind === "directory") {
+        this.#files.delete(path);
+        this.#userFsMeta.set(path, { kind: "directory", target: null, modifiedAt: Date.now() });
+      } else if (update.kind === "deleted") {
+        this.#files.delete(path);
+        this.#userFsMeta.delete(path);
+        this.#fifoStates.delete(path);
+      } else {
+        throw new KernelError("EINVAL", "Unsupported volatile filesystem node type");
+      }
+    }
     return Object.freeze({
-      committed: true, entries: records.length, durable: this.#durableStore?.persistent === true
+      committed: true, entries: records.length + volatileUpdates.length,
+      durable: records.length > 0 && this.#durableStore?.persistent === true
     });
   }
 
@@ -2267,6 +2304,7 @@ export class MockKernel {
       id: validation.id,
       name: validation.name,
       version: validation.version,
+      category: validation.category || "other",
       requested: [...meta.requestedCapabilities],
       provides: structuredClone(validation.provides),
       locales: validation.locales ? structuredClone(validation.locales) : null,
@@ -2472,6 +2510,26 @@ export class MockKernel {
       }
     }
     if (!current || !this.#durableStore) return current;
+
+    const packageKey = packageRegistryKey(current);
+    const knownSeal = this.#appRegistrySeals.get(packageKey);
+    if (knownSeal) {
+      const meta = await this.#durableStore.get(packageDurablePrefix(current) + "meta");
+      if (meta && meta.seal === knownSeal) {
+        if (meta.schema !== "bap-installed-v2" || meta.appId !== current.id ||
+            meta.distribution !== current.distribution || meta.ownerUid !== current.ownerUid ||
+            meta.privilegeLevel !== current.privilegeLevel ||
+            await this.#verifyAppRegistrySeal(appId, meta) !== true) {
+          throw new KernelError("E_INTEGRITY", "Installed package registry descriptor failed its cached identity seal");
+        }
+        // The descriptor was publisher-verified when this exact seal entered
+        // the in-memory registry. Rechecking its HMAC is sufficient until the
+        // durable descriptor changes; do not reconstruct and reverify the full
+        // BAP signature on every permission decision or filesystem operation.
+        return current;
+      }
+    }
+
     const loaded = await this.#loadInstalledAppFromDurable(appId, current.ownerUid, current.distribution);
     if (!loaded) {
       this.#invalidateAppSessions(appId, current);
@@ -2499,22 +2557,10 @@ export class MockKernel {
   }
 
   async #refreshInstalledAppForPermissionDecision(appId, uid = "local", distribution = null) {
-    const current = await this.#refreshInstalledApp(appId, uid, distribution);
-    if (!current || !this.#durableStore || current.baseImage === true && current.fileCount === 0) return current;
-    const knownSeal = this.#appRegistrySeals.get(packageRegistryKey(current));
-    const prefix = packageDurablePrefix(current);
-    const meta = await this.#durableStore.get(prefix + "meta");
-    if (!meta) return null;
-    if (meta.schema !== "bap-installed-v2" || meta.appId !== appId || meta.distribution !== current.distribution ||
-        meta.ownerUid !== current.ownerUid || meta.privilegeLevel !== current.privilegeLevel ||
-        !Array.isArray(meta.entryPaths) || meta.entryPaths.length < 2 || meta.entryPaths.length > 1000 ||
-        new Set(meta.entryPaths).size !== meta.entryPaths.length || typeof meta.signature !== "string" ||
-        !Number.isSafeInteger(meta.signatureBytesLength) || meta.signatureBytesLength < 1 ||
-        meta.signatureBytesLength > 4096 || await this.#verifyAppRegistrySeal(appId, meta) !== true) {
-      throw new KernelError("E_INTEGRITY", "Durable installed app registry descriptor is invalid");
-    }
-    if (meta.seal === knownSeal) return current;
-    return this.#refreshInstalledApp(appId, uid, current.distribution);
+    // #refreshInstalledApp authenticates the current descriptor HMAC and skips
+    // expensive BAP reconstruction when its already-verified seal is unchanged.
+    // If the descriptor changed, it performs the complete signed-package reload.
+    return this.#refreshInstalledApp(appId, uid, distribution);
   }
 
   get audit() {
@@ -3421,15 +3467,29 @@ export class MockKernel {
   }
 
   #hasRootFsAccess(session) {
-    return session?.installMode === "root" && session?.sandboxMode === "root" &&
-      session?.packagePrivilegeLevel === "root" && this.hasGrant(session, "system-api.root.console") &&
-      this.hasGrant(session, "files.system.write");
+    // User-FS owner views are Kernel-created immutable session projections.
+    // Resolve them back to the authenticated caller before checking grants;
+    // never pass a synthetic owner projection to the session authenticator.
+    const authority = this.#rootFsDelegates.get(session) || session;
+    return authority?.installMode === "root" && authority?.sandboxMode === "root" &&
+      authority?.packagePrivilegeLevel === "root" && this.hasGrant(authority, "system-api.root.console") &&
+      this.hasGrant(authority, "files.system.write");
   }
 
   #authorizePathInternal(session, path, operation) {
     this.#assertSession(session);
     const normalized = normalizeFsPath(path);
     const first = normalized.split("/")[1];
+
+    // A confirmed Root session owns the complete VFS namespace. The check is
+    // bound to the exact installed package profile and its Kernel grants; it is
+    // not inferred from a client-supplied path or privilege-level field.
+    if (this.#hasRootFsAccess(session)) {
+      this.#recordAuditEvent(operation === "write" ? "fs.root.write" : "fs.root.read", session, {
+        path: normalized, rootProfile: true
+      });
+      return normalized;
+    }
 
     // CodeSpace state is a narrowly-scoped system service exception. It does
     // not grant a general view of /state or any other VFS mount.
@@ -3456,26 +3516,17 @@ export class MockKernel {
       throw new KernelError("EACCES", "Raw cache is Kernel-managed");
     }
 
-    const rootSystemAccess = this.#hasRootFsAccess(session);
     const systemReadAccess = operation === "read" && this.hasGrant(session, "files.system.read");
 
     if (normalized.startsWith("/system/apps/")) {
-      if (rootSystemAccess || systemReadAccess) {
-        this.#recordAuditEvent(operation === "write" ? "fs.system.write" : "fs.system.read", session, {
-          path: normalized, packageTree: true, rootProfile: rootSystemAccess
-        });
+      if (systemReadAccess) {
+        this.#recordAuditEvent("fs.system.read", session, { path: normalized, packageTree: true });
         return normalized;
       }
       throw new KernelError("ENOENT", "System package tree is outside this filesystem view");
     }
 
     if (/^\/users\/[^/]+\/apps\//.test(normalized)) {
-      if (rootSystemAccess) {
-        this.#recordAuditEvent(operation === "write" ? "fs.system.write" : "fs.system.read", session, {
-          path: normalized, packageTree: true, rootProfile: true
-        });
-        return normalized;
-      }
       throw new KernelError("ENOENT", "Installed user package code is accessible only through package APIs or Root");
     }
 
@@ -3509,19 +3560,6 @@ export class MockKernel {
       ["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
         normalized === prefix || normalized.startsWith(prefix + "/")) ||
       (first === "apps" && segments[2] === "staging");
-    // A confirmed Root installation gets full mutation rights over ordinary
-    // system mounts. The Kernel-managed security/user/VDOM and process-private
-    // mounts remain separate trust boundaries even for a Root Files process.
-    if (rootSystemAccess) {
-      if (protectedSystemPath) {
-        throw new KernelError("ENOENT", "Protected Kernel/user mount is outside the Root filesystem view");
-      }
-      this.#recordAuditEvent(operation === "write" ? "fs.system.write" : "fs.system.read", session, {
-        path: normalized, rootProfile: true
-      });
-      return normalized;
-    }
-
     // Privileged applications without the confirmed Root profile get an
     // explicitly read-only view of the same ordinary system mounts.
     if (operation === "read" && this.hasGrant(session, "files.system.read")) {
@@ -3806,6 +3844,87 @@ export class MockKernel {
       : inspect(session);
   }
 
+  async #rootUserDirectoryEntries(session, directory) {
+    if (!this.#hasRootFsAccess(session) || !this.#durableStore?.listKeys) return [];
+    if (directory !== "/users" && !/^\/users\/[a-z0-9][a-z0-9._-]{0,63}(?:\/scoped(?:\/(?:user|system)(?:\/[a-z0-9][a-z0-9._-]{0,63}){0,2})?)?$/i.test(directory)) {
+      return [];
+    }
+
+    const userMatch = directory.match(/^\/users\/([a-z0-9][a-z0-9._-]{0,63})/i);
+    const uid = userMatch?.[1] || null;
+    const prefixes = uid
+      ? ["fs/home/" + uid + "/", "fs/users/" + uid + "/"]
+      : ["fs/home/", "fs/users/"];
+    const keys = (await Promise.all(prefixes.map(prefix => this.#durableStore.listKeys(prefix))))
+      .flat()
+      .filter(key => !key.includes("/blobs/"));
+    const children = new Map();
+    const addPath = (path, type) => {
+      if (!path.startsWith(directory + "/")) return;
+      const rest = path.slice(directory.length + 1);
+      if (!rest) return;
+      const name = rest.split("/")[0];
+      const immediate = !rest.includes("/");
+      const childType = immediate ? type : "directory";
+      const previous = children.get(name);
+      children.set(name, { name, type: previous?.type === "directory" ? "directory" : childType });
+    };
+
+    for (const key of keys) {
+      const record = await this.#durableStore.get(key);
+      if (!record || typeof record.path !== "string" || typeof record.uid !== "string" ||
+          !SAFE_ID.test(record.uid) || !Number.isFinite(record.modifiedAt)) continue;
+      const homePath = "/users/" + record.uid + "/home";
+      const isHome = record.appId === USER_HOME_OWNER_ID &&
+        (record.path === homePath || record.path.startsWith(homePath + "/")) &&
+        key.startsWith("fs/home/" + record.uid + "/");
+      const identity = isHome ? null : parsePackageDataPath(record.path);
+      const isAppData = Boolean(identity && identity.uid === record.uid &&
+        identity.appId === record.appId && identity.distribution === record.distribution &&
+        identity.ownerUid === record.ownerUid && this.#packageRecord(
+          identity.appId, identity.ownerUid, identity.distribution
+        ));
+      if (!isHome && !isAppData) continue;
+      if (record.schema === "user-file-v2") {
+        const blobPrefix = isHome
+          ? "fs/home/" + record.uid + "/blobs/"
+          : "fs/users/" + record.uid + "/" + identity.distribution + "/" +
+            identity.ownerUid + "/" + identity.appId + "/blobs/";
+        if (!Number.isSafeInteger(record.byteLength) || record.byteLength < 0 ||
+            record.byteLength > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/i.test(record.sha256) ||
+            typeof record.blobKey !== "string" || !record.blobKey.startsWith(blobPrefix) ||
+            await this.#verifyUserFileSeal(record) !== true ||
+            key !== await this.#userFileKey(record.uid, record.appId, record.path)) continue;
+        addPath(record.path, "file");
+      } else if (record.schema === "user-fs-node-v1") {
+        if (!["directory", "symlink", "fifo"].includes(record.kind) ||
+            await this.#verifyUserFsNodeSeal(record) !== true ||
+            key !== await this.#userFileKey(record.uid, record.appId, record.path)) continue;
+        addPath(record.path, record.kind);
+      }
+    }
+
+    if (directory === "/users") {
+      // A user mount is represented while at least one signed/owned home or
+      // app-data descriptor exists. Directory names are derived from record
+      // identity, never from arbitrary caller input.
+      for (const key of keys) {
+        const match = key.match(/^fs\/(?:home|users)\/([a-z0-9][a-z0-9._-]{0,63})\//i);
+        if (!match) continue;
+        const name = match[1];
+        if (!children.has(name)) children.set(name, { name, type: "directory" });
+      }
+    } else if (/^\/users\/[^/]+$/i.test(directory)) {
+      const hasHome = keys.some(key => key.startsWith("fs/home/"));
+      const hasApps = keys.some(key => key.startsWith("fs/users/"));
+      if (hasHome) children.set("home", { name: "home", type: "directory" });
+      if (hasApps) children.set("scoped", { name: "scoped", type: "directory" });
+    }
+
+    return [...children.values()].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+  }
+
   async list(session, path) {
     const normalized = this.#authorizePath(session, path, "read");
     await this.ready;
@@ -3814,19 +3933,28 @@ export class MockKernel {
       const directory = userDataPath ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
       const prefix = directory === "/" ? "/" : directory + "/";
       const children = new Map();
+      const rootAccess = this.#hasRootFsAccess(session);
       for (const candidate of [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()]) {
         if (!candidate.startsWith(prefix) || candidate === directory) continue;
         const rest = candidate.slice(prefix.length);
         const name = rest.split("/")[0];
         if (!name) continue;
-        // Never expose internal user/security/VDOM mounts through a system-root
-        // directory listing. Their authorization remains independent of this view.
-        if (directory === "/" && ["users", "security", "vdom", "system", "packages"].includes(name)) continue;
-        if (directory === "/tmp" && ["scoped", "dom"].includes(name)) continue;
-        if (directory === "/cache" && ["scoped", "raw"].includes(name)) continue;
+        // Only a confirmed Root session may enumerate the global user, VDOM,
+        // package and process-private mount entries. Other profiles retain the
+        // deliberately narrow system-root view.
+        if (!rootAccess && directory === "/" && ["users", "security", "vdom", "system", "packages"].includes(name)) continue;
+        if (!rootAccess && directory === "/tmp" && ["scoped", "dom"].includes(name)) continue;
+        if (!rootAccess && directory === "/cache" && ["scoped", "raw"].includes(name)) continue;
         const immediate = !rest.includes("/");
         const type = immediate ? (this.#userFsMeta.get(candidate)?.kind || "file") : "directory";
         children.set(name, { name, type });
+      }
+      if (rootAccess) {
+        if (directory === "/") children.set("users", { name: "users", type: "directory" });
+        for (const item of await this.#rootUserDirectoryEntries(session, directory)) {
+          const existing = children.get(item.name);
+          children.set(item.name, existing?.type === "directory" ? existing : item);
+        }
       }
       return [...children.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
     };
@@ -3856,7 +3984,10 @@ export class MockKernel {
         });
       }
       const prefix = resolved === "/" ? "/" : resolved + "/";
-      if (resolved === "/" || resolved === this.#userDataRoot(fsOwner) ||
+      const rootMetadataChildren = this.#hasRootFsAccess(session)
+        ? await this.#rootUserDirectoryEntries(session, resolved) : [];
+      if (resolved === "/" || resolved === "/users" || resolved === this.#userDataRoot(fsOwner) ||
+          rootMetadataChildren.length > 0 ||
           [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item => item.startsWith(prefix))) {
         return Object.freeze({ path: resolved, type: "directory", size: 0 });
       }
@@ -5658,6 +5789,7 @@ export class MockKernel {
     // with Normal privilege. Keep the signed manifest intact, but omit those
     // capabilities from the effective installed request set. They cannot prompt,
     // be granted, or be used until an explicit privileged reinstall/profile change.
+    declaredRequested.add("input.events");
     const requestedCapabilities = effectiveRequestedCapabilities([...declaredRequested], policyPrincipal);
 
     let autoGrantedCapabilities = [];
@@ -5667,6 +5799,7 @@ export class MockKernel {
             (capability !== "files.system.write" || installMode === "root"))
         : requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability));
     }
+    if (installMode !== "quarantine") autoGrantedCapabilities.push("input.events");
     if (installMode === "root" || installMode === "system") {
       autoGrantedCapabilities.push("system-api.root.console");
     }
@@ -5701,6 +5834,7 @@ export class MockKernel {
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
+        category: manifestValidation.category || "other",
         requested: [...requestedCapabilities],
         provides: structuredClone(manifestValidation.provides),
         locales: packageLocales ? structuredClone(packageLocales) : null,
@@ -5958,6 +6092,7 @@ export class MockKernel {
             ...current,
             name: validation.name,
             version: validation.version,
+            category: validation.category || "other",
             requested: nextRequested,
             provides: structuredClone(validation.provides),
             locales: validation.locales ? structuredClone(validation.locales) : null,
@@ -6362,6 +6497,7 @@ export class MockKernel {
     if (nextMode === "root" || nextMode === "system") declaredRequested.add("system-api.root.console");
     if (nextMode === "system") declaredRequested.add("system-api.execution.unsandboxed");
     const policyRecord = { ...current, ...nextIdentity };
+    declaredRequested.add("input.events");
     const requestedCapabilities = effectiveRequestedCapabilities([...declaredRequested], policyRecord);
     let autoGrantedCapabilities = [];
     if (nextMode === "quarantine") {
@@ -6370,6 +6506,7 @@ export class MockKernel {
       autoGrantedCapabilities = requestedCapabilities.filter(capability => capability !== "application.screen.embed" &&
         (capability !== "files.system.write" || nextMode === "root"));
     }
+    if (nextMode !== "quarantine") autoGrantedCapabilities.push("input.events");
     if (nextMode === "root" || nextMode === "system") autoGrantedCapabilities.push("system-api.root.console");
     if (nextMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
     autoGrantedCapabilities = [...new Set(autoGrantedCapabilities)];

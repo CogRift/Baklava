@@ -180,10 +180,24 @@ function makeSvgElement(tag, attrs = {}) {
   return element;
 }
 
+export function graphWireEndpointInset(screenMatrix, fallbackScale = 1, screenInset = 7) {
+  // Use the rendered port radius in CSS pixels, then convert it only through
+  // the SVG X-axis scale. A fixed graph-space offset drifts horizontally when
+  // the page/iframe is scaled independently from the graph camera.
+  const matrixScale = screenMatrix
+    ? Math.hypot(Number(screenMatrix.a) || 0, Number(screenMatrix.b) || 0)
+    : 0;
+  const scale = Number.isFinite(matrixScale) && matrixScale > 0
+    ? matrixScale
+    : Math.max(0.0001, Number(fallbackScale) || 1);
+  return Math.max(0, Number(screenInset) || 0) / scale;
+}
+
 export class GraphEditor {
   constructor({
     fieldMount, createEditorField, toolbox, inspector, graph, definitions, profile = "system",
-    onChange = () => {}, onHistoryChange = () => {}, onDeleteNode = null
+    onChange = () => {}, onHistoryChange = () => {}, onDeleteNode = null,
+    onError = () => {}
   }) {
     if (!fieldMount || typeof createEditorField !== "function" || !toolbox || !inspector) {
       throw new TypeError("GraphEditor requires the System Design EditorField factory, mount, toolbox and inspector");
@@ -196,6 +210,7 @@ export class GraphEditor {
     this.onChange = onChange;
     this.onHistoryChange = onHistoryChange;
     this.onDeleteNode = onDeleteNode;
+    this.onError = onError;
     this.graph = normalizeGraph(graph);
     this.history = new GraphHistory(this.graph, { limit: 120 });
     this.definitions = definitions || [];
@@ -367,7 +382,7 @@ export class GraphEditor {
             delete button.dataset.wasDragged;
             return;
           }
-          this.addNode(definition);
+          this.#safelyAddNode(definition);
         }, { signal: this.toolboxAbort.signal });
         button.addEventListener("dragstart", event => {
           event.dataTransfer?.setData("application/x-baklava-graph-node", definition.id);
@@ -455,7 +470,7 @@ export class GraphEditor {
       this.selectedGraph = context.graph;
       this.selectedId = null;
       const point = this.#localPoint(context, event.clientX, event.clientY);
-      this.addNode(definition, {
+      this.#safelyAddNode(definition, {
         x: Math.max(0, point.x - 128),
         y: Math.max(0, point.y - 70)
       }, context.graph);
@@ -493,7 +508,8 @@ export class GraphEditor {
     this.canvas.addEventListener("pointerdown", event => this.#pointerDown(event), { signal });
     this.canvas.addEventListener("pointermove", event => this.#pointerMove(event), { signal });
     this.canvas.addEventListener("pointerup", event => this.#pointerUp(event), { signal });
-    this.canvas.addEventListener("pointercancel", () => this.#cancelInteraction(), { signal });
+    this.canvas.addEventListener("pointercancel", event => this.#cancelInteraction(event), { signal });
+    this.canvas.addEventListener("lostpointercapture", event => this.#cancelInteraction(event), { signal });
     this.canvas.addEventListener("click", event => {
       const control = event.target.closest?.("[data-port-action]");
       if (!control) return;
@@ -625,6 +641,27 @@ export class GraphEditor {
     this.#scheduleWires();
     this.#changed();
     return node;
+  }
+
+  #safelyAddNode(definition, position = null, explicitGraph = null) {
+    const snapshot = clone(this.graph);
+    try {
+      return this.addNode(definition, position, explicitGraph);
+    } catch (error) {
+      // A malformed/custom node definition must never tear down the editor or
+      // leave a half-mounted graph behind. Restore the last consistent graph.
+      this.graph = normalizeGraph(snapshot);
+      this.rootContext.graph = this.graph;
+      this.selectedGraph = this.graph;
+      this.selectedId = null;
+      this.selectedEdge = null;
+      try { this.render(); } catch (restoreError) {
+        console.error("Graph Editor recovery failed", restoreError);
+      }
+      console.error("Graph Editor could not add node", definition?.id, error);
+      this.onError(error);
+      return null;
+    }
   }
 
   setGraph(graph) {
@@ -1014,6 +1051,22 @@ export class GraphEditor {
   }
 
   #localPoint(context, clientX, clientY) {
+    // Convert through the SVG's actual screen matrix. The SVG and node layer
+    // share one transformed scene; camera arithmetic can drift when the page,
+    // viewport or an enclosing CodeSpace is independently scaled.
+    const svg = context.svg;
+    const matrix = svg?.getScreenCTM?.();
+    if (matrix && typeof svg.createSVGPoint === "function") {
+      try {
+        const point = svg.createSVGPoint();
+        point.x = clientX;
+        point.y = clientY;
+        const local = point.matrixTransform(matrix.inverse());
+        if (Number.isFinite(local.x) && Number.isFinite(local.y)) {
+          return { x: local.x, y: local.y };
+        }
+      } catch {}
+    }
     return context.camera.clientToGraph(clientX, clientY);
   }
 
@@ -1195,7 +1248,13 @@ export class GraphEditor {
     }
   }
 
-  #cancelInteraction() {
+  #cancelInteraction(event = null) {
+    // Mobile browsers may cancel an unrelated secondary touch (or transfer
+    // capture while a nested field is active). Never tear down the active
+    // graph gesture unless the canceled pointer owns it.
+    const activePointerId = this.drag?.pointerId ?? this.connection?.pointerId ?? null;
+    if (event && activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (event && activePointerId === null) return;
     if (this.drag) {
       this.drag.context.nodes.get(this.drag.id)?.classList.remove("is-dragging");
       this.drag.context.nodeLayer.classList.remove("has-dragging-node");
@@ -1263,18 +1322,23 @@ export class GraphEditor {
     const handle = node.querySelector(selector);
     if (!handle) return null;
     const rect = handle.getBoundingClientRect();
-    const point = context.camera.clientToGraph(
-      rect.left + rect.width / 2, rect.top + rect.height / 2
-    );
-    const result = { x: point.x, y: point.y };
+    const point = this.#localPoint(context,
+      rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const result = { x: point.x, y: point.y, screenRadiusX: Math.max(0, rect.width / 2) };
     cache.set(key, result);
     return result;
   }
 
   #wirePathData(context, from, to) {
-    const edgeGap = 18 / Math.max(0.1, context.zoom || 1);
-    const startX = from.x + edgeGap;
-    const endX = to.x - edgeGap;
+    // SVG coordinates are transformed by the complete screen matrix, which
+    // may include both EditorField zoom and an enclosing CSS/page scale.
+    // Derive the endpoint inset from that same matrix so it stays in lockstep
+    // with the rendered port circles at every scale.
+    const matrix = context.svg?.getScreenCTM?.();
+    const startGap = graphWireEndpointInset(matrix, context.zoom || 1, from.screenRadiusX ?? 7);
+    const endGap = graphWireEndpointInset(matrix, context.zoom || 1, to.screenRadiusX ?? 7);
+    const startX = from.x + startGap;
+    const endX = to.x - endGap;
     const bend = Math.max(48, Math.abs(endX - startX) * 0.45);
     return "M " + startX + " " + from.y + " C " + (startX + bend) + " " + from.y +
       ", " + (endX - bend) + " " + to.y + ", " + endX + " " + to.y;

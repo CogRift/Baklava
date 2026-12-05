@@ -856,13 +856,16 @@ test("legacy PRIV APP install target selects a confirmed Privileged profile thro
       action: "install", file: normalFile, confirmed: true, mode: "isolation", target: "apps"
     });
     assert.equal(normal.privilegeLevel, "normal");
-    assert.deepEqual(normal.requested, [], "Normal installation suppresses privileged-only manifest declarations");
+    assert.deepEqual(normal.requested, ["system.app-inventory.read"],
+      "Normal installation keeps the ordinary app-inventory permission but suppresses system filesystem access");
     const normalSession = env.systemServices.processStart({
       appId: normal.id, uid: "local", packageDistribution: "user",
       sandboxMode: "standard", processName: "Normal test app"
     });
-    assert.throws(() => env.kernel.requestGrant(normalSession, "system.app-inventory.read"),
-      error => error.code === "EACCES" && /requires the Privileged or Root profile/.test(error.message));
+    const normalInventoryRequest = env.kernel.requestGrant(normalSession, "system.app-inventory.read");
+    assert.equal(normalInventoryRequest.status, "pending",
+      "a Normal app must be able to request application inventory without privilege elevation");
+    await env.permissionsUI.decide(normalInventoryRequest.requestId, false);
 
     const promoted = await env.core.kernel.router.process(installerSession, "system.app-manager", {
       action: "security-profile", appId: normal.id, distribution: "user",
@@ -878,7 +881,7 @@ test("legacy PRIV APP install target selects a confirmed Privileged profile thro
     });
     const inventoryRequest = env.kernel.requestGrant(promotedSession, "system.app-inventory.read");
     assert.equal(inventoryRequest.status, "pending",
-      "system.app-inventory.read must enter the trusted prompt once the app is Privileged");
+      "the ordinary inventory permission remains requestable after a separate profile change");
     await env.permissionsUI.decide(inventoryRequest.requestId, true);
     assert.equal(env.kernel.hasGrant(promotedSession, "system.app-inventory.read"), true);
 

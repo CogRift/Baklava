@@ -1,4 +1,5 @@
 import { APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT } from "./application-capability-lockdown.js";
+import { createInputApi } from "./input-api.js?v=0.1.0";
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PACKAGE_MODULES = 128;
@@ -219,6 +220,7 @@ body{box-sizing:border-box}
 <body>
 <div id="baklava-app-root"></div>
 <script>${APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT}</script>
+<script>${createInputApi.toString()}</script>
 <script>
 let activePort=null;
 let moduleUrls=[];
@@ -583,6 +585,7 @@ function makeApi(shape,session,version,localeConfiguration){
   let dispatchDesignEvent=()=>{};
   const localizer=createAppLocalizer(localeConfiguration);
   api.i18n=localizer.api;
+  api.input=createInputApi(window,()=>api.policy?.check?.("input.events").then(Boolean));
   if(api.activities)api.activities=createActivityDomFacade(api.activities);
   if(api.design){
     const facade=createApplicationDesignFacade(api.design);

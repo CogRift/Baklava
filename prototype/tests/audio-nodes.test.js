@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import { validateBapManifest } from "../modules/bap-manifest-validator.js";
 import { readBapArchive } from "../modules/bap-archive.js";
 import { hasDesktopIcon, hasMainActivity } from "../modules/desktop-launcher.js";
-import { createVisualGraph } from "../modules/graph-model.js";
+import { createVisualGraph, withExecutionPorts } from "../modules/graph-model.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
-import { AudioProcessor } from "../test-apps/com.baklava.audio-nodes/code/processors.js";
+import { GraphExecutionEngine } from "../modules/graph-runtime.js";
+import { AudioProcessor } from "../modules/audio-dsp.js";
 import { mount, AUDIO_TOOLBOX_NODES } from "../test-apps/com.baklava.audio-nodes/code/main.js";
 
 const appRoot = fileURLToPath(new URL("../test-apps/com.baklava.audio-nodes/", import.meta.url));
@@ -41,8 +42,18 @@ test("Audio Nodes has a screen-capable main activity but explicitly hides its de
   assert.equal(manifest.activities[0].screen, true);
   assert.equal(manifest.activities[0].exported, false);
   assert.equal(entries.has("code/processors.js"), true);
-  assert.equal(AUDIO_TOOLBOX_NODES.length, 6);
+  assert.equal(AUDIO_TOOLBOX_NODES.length, 7);
   assert.ok(AUDIO_TOOLBOX_NODES.every(node => node.toolboxCategory === "audio"));
+  const output = AUDIO_TOOLBOX_NODES.find(node => node.id === "audio.output");
+  assert.ok(output, "the Toolbox must include a dedicated speaker output node");
+  assert.equal(output.systemApi.path, "audio.out.speaker");
+  assert.deepEqual(output.requiresCapabilities, ["audio.out.speaker"]);
+  assert.equal(output.inputs[0].type, "Float32Array");
+  assert.equal(output.outputs[0].type, "Any");
+  const effects = AUDIO_TOOLBOX_NODES.filter(node => node.id !== "audio.output");
+  assert.equal(effects.length, 6);
+  assert.ok(effects.every(node => node.systemApi.path === "audio.fx.process"));
+  assert.ok(effects.every(node => node.requiresCapabilities.includes("audio.fx.process")));
 });
 
 test("Audio Nodes registers app-owned effect templates through the ordinary Router API", async () => {
@@ -67,10 +78,111 @@ test("Audio Nodes registers app-owned effect templates through the ordinary Rout
   const dispose = await mount(null, { core });
   try {
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(registered.length, 6);
+    assert.equal(registered.length, 7);
     assert.ok(registered.every(node => node.toolboxCategory === "audio"));
+    const output = registered.find(node => node.id === "audio.output");
+    assert.equal(output?.systemApi?.path, "audio.out.speaker");
+    assert.deepEqual(output?.requiresCapabilities, ["audio.out.speaker"]);
   } finally { await dispose(); }
-  assert.equal(registered.length, 6, "the app registered its complete Toolbox catalog before cleanup");
+  assert.equal(registered.length, 7, "the app registered its complete Toolbox catalog before cleanup");
+});
+
+test("Audio output Toolbox node dispatches PCM to the Kernel speaker route under the consuming app grant", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const packageFile = await createDemoBap(env.systemServices, {
+    id: "audio.output.client",
+    name: "Audio Output Client",
+    requested: ["audio.out.speaker"]
+  });
+  await env.core.installer.install(packageFile, true);
+  const session = env.kernel.createSession({
+    appId: "audio.output.client", uid: "local", sandboxMode: "standard"
+  });
+  await env.systemServices.setAppPermission(
+    session.appId, "audio.out.speaker", true, { path: "audio.out.speaker" }, session.uid
+  );
+
+  const initial = await env.core.router.visualGraphRead(env.systemSession);
+  await env.core.router.visualGraphCommit(
+    env.systemSession, createVisualGraph(env.core.router.list()), initial.generation
+  );
+
+  let received = null;
+  await env.core.router.attach(env.systemSession, "audio.out.speaker", {
+    stateless: true,
+    process: (frame, context) => {
+      received = {
+        samples: Array.from(frame.samples),
+        appId: context.session.appId
+      };
+      return { accepted: frame.samples.length, output: "test-speaker" };
+    }
+  });
+
+  const output = AUDIO_TOOLBOX_NODES.find(node => node.id === "audio.output");
+  const source = withExecutionPorts({
+    id: "pcm-source",
+    label: "PCM source",
+    kind: "source",
+    x: 0,
+    y: 0,
+    inputs: [],
+    outputs: [{ name: "samples", type: "Float32Array" }]
+  });
+  const graph = {
+    id: "audio-output-node-test",
+    schemaVersion: 1,
+    nodes: [source, structuredClone(output)],
+    edges: [
+      { from: source.id, to: output.id, output: 0, input: 0, channel: "data" },
+      { from: source.id, to: output.id, output: 1, input: 1, channel: "execution" }
+    ]
+  };
+  const samples = Float32Array.from([0.25, -0.5, 0.125]);
+  const engine = new GraphExecutionEngine({
+    objects: {
+      get: async () => null,
+      set: async (_session, _scope, _name, value) => value
+    },
+    handlerExecutor: { execute: async handler => handler.process() }
+  });
+  const result = await engine.execute(graph, { samples }, {
+    session,
+    apiDispatch: async (api, input) => {
+      assert.equal(api.service, "kernel.router");
+      assert.equal(api.method, "process");
+      assert.equal(api.path, "audio.out.speaker");
+      return env.core.router.process(session, api.path, input);
+    }
+  });
+
+  assert.ok(result.executed.includes(output.id));
+  assert.deepEqual(received, {
+    samples: [0.25, -0.5, 0.125],
+    appId: "audio.output.client"
+  });
+  assert.equal(result.outputs[output.id][0].accepted, 3);
+
+  // The execution wire remains connected, but the PCM data input is not.
+  // Its declared Float32Array type supplies an empty no-op frame.
+  const unconnectedInputGraph = {
+    ...graph,
+    edges: graph.edges.filter(edge => edge.channel === "execution")
+  };
+  const silent = await engine.execute(unconnectedInputGraph, {}, {
+    session,
+    apiDispatch: async (api, input) => {
+      assert.equal(api.path, "audio.out.speaker");
+      assert.ok(input.samples instanceof Float32Array);
+      assert.equal(input.samples.length, 0);
+      return env.core.router.process(session, api.path, input);
+    }
+  });
+  assert.ok(silent.executed.includes(output.id));
+  assert.equal(silent.outputs[output.id][0].accepted, 0);
+  assert.deepEqual(received.samples, [],
+    "the Kernel speaker must receive the empty typed input, not a bypassed old frame");
 });
 
 test("Audio Nodes mount completes while permission approval is pending", async () => {
@@ -97,7 +209,7 @@ test("Audio Nodes mount completes while permission approval is pending", async (
   assert.equal(registered.length, 0, "a disposed background activity must not register after permission arrives");
 });
 
-test("audio routes require app grants, Kernel-only providers and a connected applied graph", async () => {
+test("speaker output follows the applied Router graph and stops when its Data or Execution route is broken", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const file = await createDemoBap(env.systemServices, {
@@ -107,18 +219,19 @@ test("audio routes require app grants, Kernel-only providers and a connected app
   const session = env.kernel.createSession({ appId: "audio.fx.client", uid: "local", sandboxMode: "standard" });
   const frame = { action: "invert", samples: Float32Array.from([0.5, -0.25]), sampleRate: 48000 };
   const initial = await env.core.router.visualGraphRead(env.systemSession);
-  await env.core.router.visualGraphCommit(env.systemSession,
-    createVisualGraph(env.core.router.list()), initial.generation);
+  const initialGraph = createVisualGraph(env.core.router.list());
+  await env.core.router.visualGraphCommit(env.systemSession, initialGraph, initial.generation);
 
   await assert.rejects(env.core.router.process(session, "audio.fx.process", frame), error => error.code === "EACCES");
   await assert.rejects(env.core.router.process(session, "audio.out.speaker", frame), error => error.code === "EACCES");
   await env.systemServices.setAppPermission(session.appId, "audio.fx.process", true, {}, session.uid);
   await env.systemServices.setAppPermission(session.appId, "audio.out.speaker", true,
     { path: "audio.out.speaker" }, session.uid);
-  await assert.rejects(env.core.router.process(session, "audio.fx.process", frame), error => error.code === "ENOTCONN",
-    "an empty system DSP provider graph must fail closed instead of running a built-in fallback");
+
   await assert.rejects(env.core.router.process(session, "audio.out.speaker", frame), error => error.code === "ENOTCONN",
-    "an absent speaker provider must fail closed");
+    "a graph-connected route without a Kernel speaker provider cannot emit audio");
+  await assert.rejects(env.core.router.process(session, "audio.fx.process", frame), error => error.code === "ENOTCONN",
+    "a graph-connected DSP route without a processor cannot transform audio");
 
   const processor = new AudioProcessor();
   await env.core.router.attach(env.systemSession, "audio.fx.process", {
@@ -130,29 +243,43 @@ test("audio routes require app grants, Kernel-only providers and a connected app
     process: input => ({ accepted: input.samples.length, output: "kernel-test-speaker" }),
     onRouteDisabled: detail => { speakerStop = detail.reason; }
   });
-  await assert.rejects(env.core.router.attach(session, "audio.out.speaker", {
-    process: () => ({ accepted: 999 })
-  }), error => error.code === "EACCES",
-  "an app that has audio permission still cannot attach or impersonate the Kernel speaker provider");
+
   const processed = await env.core.router.process(session, "audio.fx.process", frame);
   assert.deepEqual(Array.from(processed), [-0.5, 0.25]);
   assert.deepEqual(await env.core.router.process(session, "audio.out.speaker", frame), {
     accepted: 2, output: "kernel-test-speaker"
-  });
+  }, "a connected Data+ExecutionSignal route reaches the Kernel-owned speaker");
+
+  await assert.rejects(env.core.router.attach(session, "audio.out.speaker", {
+    process: () => ({ accepted: 999 })
+  }), error => error.code === "EACCES",
+  "an app that has audio permission still cannot attach or impersonate the Kernel speaker provider");
 
   const current = await env.core.router.visualGraphRead(env.systemSession);
-  const broken = structuredClone(current.graph);
-  broken.edges = broken.edges.filter(edge =>
-    !((edge.from === "service-api-audio.fx.process" && edge.to === "service-result-audio.fx.process") ||
-      (edge.from === "service-api-audio.out.speaker" && edge.to === "service-result-audio.out.speaker"))
-  );
-  await env.core.router.visualGraphCommit(env.systemSession, broken, current.generation);
+  const brokenData = structuredClone(current.graph);
+  brokenData.edges = brokenData.edges.filter(edge => !(
+    edge.from === "audio-speaker-buffer" &&
+    edge.to === "service-result-audio.out.speaker" &&
+    edge.channel !== "execution"
+  ));
+  await env.core.router.visualGraphCommit(env.systemSession, brokenData, current.generation);
   assert.equal(speakerStop, "visual_graph_disconnected",
-    "disconnecting the live speaker path synchronously stops already scheduled output");
-  await assert.rejects(env.core.router.process(session, "audio.fx.process", frame), error => error.code === "ENOTCONN",
-    "a disconnected DSP route must not be bypassed");
-  await assert.rejects(env.core.router.process(session, "audio.out.speaker", frame), error => error.code === "ENOTCONN",
-    "a disconnected speaker route must not be bypassed");
+    "disconnecting the applied speaker graph synchronously stops already scheduled output");
+  const silent = await env.core.router.process(session, "audio.out.speaker", frame);
+  assert.deepEqual(silent, { accepted: 0, output: "kernel-test-speaker" },
+    "a disconnected Data input supplies an empty PCM frame rather than failing validation");
+
+  const afterDataDisconnect = await env.core.router.visualGraphRead(env.systemSession);
+  const brokenExecution = structuredClone(afterDataDisconnect.graph);
+  brokenExecution.edges = brokenExecution.edges.filter(edge => !(
+    edge.from === "audio-speaker-buffer" &&
+    edge.to === "service-result-audio.out.speaker" &&
+    edge.channel === "execution"
+  ));
+  await env.core.router.visualGraphCommit(env.systemSession, brokenExecution, afterDataDisconnect.generation);
+  await assert.rejects(env.core.router.process(session, "audio.out.speaker", frame),
+    error => error.code === "ENOTCONN",
+    "the speaker must also fail when its ExecutionSignal route is broken");
 });
 
 test("AudioProcessor provides bounded gain, clipping, bitcrush, tremolo and phase inversion", () => {
@@ -166,19 +293,25 @@ test("AudioProcessor provides bounded gain, clipping, bitcrush, tremolo and phas
   const tremolo = processor.process({ action: "tremolo", depth: 1, rateHz: 5, phase: 0, samples: new Float32Array([1, 1, 1, 1]) });
   assert.equal(tremolo[0], 0.5);
   assert.throws(() => processor.process({ action: "unknown", samples: new Float32Array([1]) }), error => error.code === "EINVAL");
+  assert.deepEqual(processor.process({ action: "gain", samples: new Float32Array(0) }), new Float32Array(0));
   assert.throws(() => processor.process({ action: "gain", samples: new Float32Array(4097) }), error => error.code === "EINVAL");
 });
 
 
-test("ordinary repository catalogue publishes Audio Nodes 1.0.4 as a hidden-shortcut non-system BAP", async () => {
+test("ordinary repository catalogue publishes Audio Nodes 1.0.6 as a hidden-shortcut non-system BAP", async () => {
   const { readFile } = await import("node:fs/promises");
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.audio-nodes");
   assert.ok(item);
-  assert.equal(item.version, "1.0.4");
+  assert.equal(item.version, "1.0.6");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.audio-nodes-1.0.4.bap");
-  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.audio-nodes-1.0.4.bap", import.meta.url))]));
+  assert.equal(item.url, "/releases/com.baklava.audio-nodes-1.0.6.bap");
+  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.audio-nodes-1.0.6.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   assert.equal(manifest.desktop, false);
+  assert.equal(manifest.version, "1.0.6");
+  assert.deepEqual(manifest.requested, ["system-api.dynarouter.node.register"]);
+  const source = new TextDecoder().decode(archive.entries.get("code/main.js"));
+  assert.match(source, /audio\.output/);
+  assert.match(source, /audio\.out\.speaker/);
 });

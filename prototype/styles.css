@@ -3399,6 +3399,11 @@ svg {
 /* System Design API: anchor-bound confirmation surface with shared-element motion. */
 .package-manager {
   position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   isolation: isolate;
 }
 .md3-anchored-dialog-backdrop {
@@ -4265,6 +4270,41 @@ svg {
 /* Package Manager: compact inventory, not a settings wizard. */
 .package-manager .design-column {
   gap: 10px;
+}
+.package-manager .design-column {
+  padding-bottom: 104px;
+}
+.package-manager .design-column > .md3-card:last-child {
+  position: absolute;
+  z-index: 25;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  width: min(420px, calc(100% - 24px));
+  margin: 0;
+  padding: 8px;
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 82%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 91%, transparent);
+  box-shadow: 0 12px 34px rgb(0 0 0 / 32%);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+.package-manager .design-column > .md3-card:last-child > h3:empty,
+.package-manager .design-column > .md3-card:last-child > small:empty,
+.package-manager .design-column > .md3-card:last-child > p:empty {
+  display: none;
+}
+.package-manager .design-column > .md3-card:last-child .design-row {
+  display: flex;
+  width: 100%;
+  flex-wrap: nowrap;
+  gap: 7px;
+}
+.package-manager .design-column > .md3-card:last-child .md3-button {
+  width: 100%;
+  min-height: 42px;
+  flex: 1 1 0;
+  border-radius: 999px;
 }
 .package-manager .md3-top-app-bar {
   min-height: 46px;

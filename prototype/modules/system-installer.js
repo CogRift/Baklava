@@ -1,6 +1,6 @@
 import { KernelError } from "./contracts.js";
 import { readBapArchive, createStoredZip } from "./bap-archive.js";
-import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.1";
+import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.2";
 import { normalizeInstallProfileOptions } from "./package-identity.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -123,12 +123,16 @@ export async function createDemoBap(systemServices, {
   defaultRoles = undefined,
   dataMigration = undefined,
   activities = undefined,
-  desktop = undefined
+  desktop = undefined,
+  category = "other",
+  system = undefined
 } = {}) {
   const entries = new Map([
     ["manifest.json", JSON.stringify({
       id, name, version, requested, provides: [],
       description: "A small signed demo application package",
+      category,
+      ...(system === undefined ? {} : { system }),
       ...(defaultRoles === undefined ? {} : { defaultRoles }),
       locales: { default: "ru", available: ["ru", "en"], path: "locales/{locale}.json" },
       ...(dataMigration === undefined ? {} : { dataMigration }),

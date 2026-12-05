@@ -376,7 +376,7 @@ export function createVisualGraph(routerPaths = [], routerStatus = null) {
     const sourceId = "service-api-" + token;
     const resultId = "service-result-" + token;
     add(node(sourceId, route.id + " API", "source", 60, yService, [],
-      [port("request", "Any")], {
+      [port("request", route.id === "audio.out.speaker" ? "AudioBuffer" : "Any")], {
         routePath: route.id,
         routerRoute: route.id,
         routerEndpoint: true,
@@ -386,14 +386,39 @@ export function createVisualGraph(routerPaths = [], routerStatus = null) {
           frame: route.frame || route.input || inputType
         }
       }));
-    add(node(resultId, "API response", "sink", 1160, yService,
-      [port("response", "Any")], [], {
+    if (route.id === "audio.out.speaker") {
+      const bufferId = "audio-speaker-buffer";
+      add(node(bufferId, "PCM buffer", "passthrough", 620, yService, [
+        port("samples", "AudioBuffer")
+      ], [port("samples", "AudioBuffer")], {
         routePath: route.id,
         routerRoute: route.id,
-        routerResult: true
+        systemManaged: true,
+        audioStage: "buffer"
       }));
-    edges.push({ from: sourceId, to: resultId, output: 0, input: 0, channel: "data" });
-    appendExecutionEdges(nodes, edges, [[sourceId, resultId]]);
+      add(node(resultId, "Speaker output", "sink", 1160, yService,
+        [port("response", "AudioBuffer")], [port("result", "AudioOutput")], {
+          routePath: route.id,
+          routerRoute: route.id,
+          routerResult: true
+        }));
+      edges.push(
+        { from: sourceId, to: bufferId, output: 0, input: 0, channel: "data" },
+        { from: bufferId, to: resultId, output: 0, input: 0, channel: "data" }
+      );
+      appendExecutionEdges(nodes, edges, [
+        [sourceId, bufferId], [bufferId, resultId]
+      ]);
+    } else {
+      add(node(resultId, "API response", "sink", 1160, yService,
+        [port("response", "Any")], [port("result", "Any")], {
+          routePath: route.id,
+          routerRoute: route.id,
+          routerResult: true
+        }));
+      edges.push({ from: sourceId, to: resultId, output: 0, input: 0, channel: "data" });
+      appendExecutionEdges(nodes, edges, [[sourceId, resultId]]);
+    }
   }
 
   applyRuntimeRoutes(nodes, routerStatus);

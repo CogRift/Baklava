@@ -26,5 +26,6 @@
       "en"
     ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "category": "system"
 }

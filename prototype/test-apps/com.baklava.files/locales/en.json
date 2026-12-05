@@ -19,9 +19,8 @@
     "placeholder": "Application ID",
     "open": "Open",
     "chooseApp": "Choose an application",
-    "syntheticToggle": "Add synthetic entries",
-    "syntheticTag": "MOCK",
-    "syntheticOnly": "This synthetic entry exists only in the test list and has no filesystem storage",
+    "syntheticTag": "DEMO",
+    "syntheticOnly": "Demo entries are read-only and have no filesystem storage",
     "reload": "Reload list",
     "loaded": "Applications loaded"
   },
@@ -64,10 +63,12 @@
     "title": "Preview and edit",
     "save": "Save",
     "close": "Close",
-    "binary": "This is not ordinary UTF-8 text. The first bytes are shown as HEX.",
-    "large": "This file is too large for the built-in editor. You can download it.",
-    "overLimit": "This file exceeds the 16 MiB VFS limit. Open it in another application or remove unneeded data.",
-    "discard": "Discard changes"
+    "binary": "Binary file opened in the HEX editor. All bytes can be viewed and modified.",
+    "large": "File exceeds the 16 MiB VFS limit.",
+    "overLimit": "File exceeds the 16 MiB VFS limit.",
+    "discard": "Discard changes",
+    "invalidHex": "Invalid HEX data: use pairs of hexadecimal digits separated by whitespace.",
+    "editHex": "Edit bytes (HEX)"
   },
   "dialog": {
     "createFolder": "New folder",

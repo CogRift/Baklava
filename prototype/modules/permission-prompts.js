@@ -118,7 +118,12 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
         variant: "text", action: "permission-memory-deny", disabled: busy
       })
     ] : [
-      Button({ label: locale === "en" ? "Allow" : "Разрешить", variant: "filled", action: "permission-allow", disabled: busy }),
+      Button({
+        label: current.capability === "system.app-inventory.read"
+          ? (locale === "en" ? "Real application list" : "Реальный список приложений")
+          : (locale === "en" ? "Allow" : "Разрешить"),
+        variant: "filled", action: "permission-allow", disabled: busy
+      }),
       Button({ label: locale === "en" ? "Deny" : "Запретить", variant: "text", action: "permission-deny", disabled: busy })
     ];
     if (mockOptions.length) {

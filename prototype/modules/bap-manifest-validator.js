@@ -8,7 +8,7 @@ const LOCALE = /^[a-z]{2}(?:-[A-Z]{2})?$/;
 const PROVIDER_ID = /^[a-z][a-z0-9._-]{0,63}$/i;
 const ALLOWED_FIELDS = new Set([
   "id", "name", "version", "requested", "provides", "entry",
-  "description", "icon", "locales", "execution_model", "dataMigration", "desktop", "system", "activities", "defaultRoles"
+  "description", "icon", "locales", "execution_model", "dataMigration", "desktop", "system", "activities", "defaultRoles", "category"
 ]);
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_PROVIDES_DEPTH = 8;
@@ -481,6 +481,10 @@ export function validateBapManifest(manifest, entries, { expectedId = null, veri
       (typeof manifest.description !== "string" || manifest.description.length > 2048)) {
     fail("EINVAL", "Manifest description must be a string no longer than 2048 characters");
   }
+  const category = manifest.category === undefined ? "other" : manifest.category;
+  if (typeof category !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(category)) {
+    fail("EINVAL", "Manifest category must be a lowercase category key");
+  }
   if (manifest.icon !== undefined &&
       (typeof manifest.icon !== "string" || manifest.icon.length > 512 ||
        !manifest.icon.startsWith("assets/") || normalizeBapPath(manifest.icon) !== manifest.icon ||
@@ -550,6 +554,7 @@ export function validateBapManifest(manifest, entries, { expectedId = null, veri
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
+    category,
     requested: Object.freeze([...manifest.requested]),
     provides: structuredClone(provides),
     locales,

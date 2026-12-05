@@ -1,7 +1,7 @@
 {
   "id": "com.system.installer",
   "name": "Application Installer",
-  "version": "0.2.8",
+  "version": "0.2.10",
   "execution_model": "main",
   "trusted_role": "system-installer",
   "requested": [
@@ -25,5 +25,43 @@
       "en"
     ],
     "path": "locales/{locale}.json"
-  }
+  },
+  "category": "system",
+  "activities": [
+    {
+      "id": "main",
+      "entry": "entry.js",
+      "exported": true,
+      "screen": true,
+      "launchMode": "singleTask"
+    },
+    {
+      "id": "store",
+      "entry": "entry.js",
+      "exported": false,
+      "screen": true,
+      "launchMode": "singleTask"
+    },
+    {
+      "id": "details",
+      "entry": "entry.js",
+      "exported": false,
+      "screen": true,
+      "launchMode": "standard",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "packageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "packageId"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
 }

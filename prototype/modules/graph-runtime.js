@@ -1,5 +1,6 @@
 import { KernelError } from "./contracts.js";
 import { isCompiledExecutionGraph } from "./graph-compiler.js";
+import { parseDataType } from "./graph-types.js";
 import { GraphThreadPool } from "./graph-thread-pool.js";
 import { GraphHandlerWorkerRuntime } from "./graph-handler-worker-runtime.js?v=0.1.1";
 
@@ -26,6 +27,54 @@ function outputValuesFor(node, dataValues = []) {
     values[index] = dataValues[cursor++];
   }
   return values;
+}
+
+function emptyInputValue(port) {
+  if (port?.cardinality === "many") return [];
+
+  let type;
+  try {
+    type = parseDataType(port?.type || "Any");
+  } catch {
+    return {};
+  }
+
+  // Value<T> and Key<T> are wrappers around the actual payload type.
+  while (["Value", "Key"].includes(type.name) && type.args?.length === 1) {
+    type = type.args[0];
+  }
+
+  const name = String(type.name || "Any");
+  const normalized = name.toLowerCase();
+
+  if (normalized === "audiobuffer") {
+    return { samples: new Float32Array(0), sampleRate: 48000 };
+  }
+  if (["array", "list", "sequence", "tuple"].includes(normalized)) return [];
+  if (normalized === "set") return new Set();
+  if (normalized === "map") return new Map();
+
+  if (normalized === "float32array") return new Float32Array(0);
+  if (normalized === "float64array") return new Float64Array(0);
+  if (normalized === "int8array") return new Int8Array(0);
+  if (normalized === "uint8array" || normalized === "bytes") return new Uint8Array(0);
+  if (normalized === "uint8clampedarray") return new Uint8ClampedArray(0);
+  if (normalized === "int16array") return new Int16Array(0);
+  if (normalized === "uint16array") return new Uint16Array(0);
+  if (normalized === "int32array") return new Int32Array(0);
+  if (normalized === "uint32array") return new Uint32Array(0);
+  if (normalized === "arraybuffer") return new ArrayBuffer(0);
+
+  if (/^(number|numeric|integer|int|uint|float|double|decimal|bigint)(8|16|32|64)?$/.test(normalized)) {
+    return 0;
+  }
+  if (["boolean", "bool"].includes(normalized)) return false;
+  if (["string", "text", "char", "character", "url", "uri", "path"].includes(normalized)) return "";
+  if (["null"].includes(normalized)) return null;
+
+  // Any, KeyValueObject and domain objects start as an empty record.
+  // Unknown custom object types follow the same deterministic rule.
+  return {};
 }
 
 /**
@@ -138,10 +187,16 @@ export class GraphExecutionEngine {
       if (!port || isExecution(port)) return undefined;
       const edges = incoming(node.id, inputIndex);
       if (!edges.length) {
-        const supplied = inputValues?.[node.id]?.[port.name] ??
-          inputValues?.[port.name] ??
-          (node.kind === "source" || node.kind === "constant" ? inputValues?.[node.id] : undefined);
-        return cloneSafe(supplied, context.preserveNativeBlobs === true);
+        const nodeInputs = inputValues?.[node.id];
+        const supplied = nodeInputs && Object.hasOwn(nodeInputs, port.name)
+          ? nodeInputs[port.name]
+          : inputValues && Object.hasOwn(inputValues, port.name)
+            ? inputValues[port.name]
+            : node.kind === "source" || node.kind === "constant"
+              ? inputValues?.[node.id]
+              : undefined;
+        const value = supplied === undefined ? emptyInputValue(port) : supplied;
+        return cloneSafe(value, context.preserveNativeBlobs === true);
       }
       const values = [];
       for (const edge of edges) {
@@ -187,18 +242,11 @@ export class GraphExecutionEngine {
             const sourceValue = inputValues?.[node.id] ??
               inputValues?.[outputPort?.name] ??
               inputValues?.[graph.inputs?.[0]?.name];
-            if (node.routerEndpoint === true) {
-              const routePath = node.routerRoute;
-              if (typeof routePath !== "string" ||
-                  typeof context.routerDispatch !== "function") {
-                throw new KernelError("ENOSYS", "Router API endpoint has no trusted supervisor dispatch");
-              }
-              const frame = sourceValue && typeof sourceValue === "object" &&
-                Object.hasOwn(sourceValue, "frame") ? sourceValue.frame : sourceValue;
-              dataOutputs = [await context.routerDispatch(routePath, frame)];
-            } else {
-              dataOutputs = [sourceValue];
-            }
+            // Router endpoints are data sources only. They must not dispatch the
+            // service before downstream graph nodes have had a chance to process it.
+            const frame = sourceValue && typeof sourceValue === "object" &&
+              Object.hasOwn(sourceValue, "frame") ? sourceValue.frame : sourceValue;
+            dataOutputs = [frame];
             break;
           }
 
@@ -206,6 +254,11 @@ export class GraphExecutionEngine {
             dataOutputs = [cloneSafe(
               Object.hasOwn(node, "constantValue") ? node.constantValue : node.value
             )];
+            break;
+
+          case "passthrough":
+          case "audio-buffer":
+            dataOutputs = [values[0]];
             break;
 
           case "global-variable":
@@ -365,6 +418,17 @@ export class GraphExecutionEngine {
           }
 
           case "sink":
+            if (node.routerResult === true) {
+              if (typeof node.routerRoute !== "string" ||
+                  typeof context.routerDispatch !== "function") {
+                throw new KernelError("ENOSYS", "Router result has no trusted supervisor dispatch");
+              }
+              dataOutputs = [await context.routerDispatch(node.routerRoute, values[0])];
+            } else {
+              dataOutputs = [values[0]];
+            }
+            break;
+
           case "container-output":
           case "value-output":
           case "object-output":

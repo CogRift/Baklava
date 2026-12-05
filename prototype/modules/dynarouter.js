@@ -1,9 +1,9 @@
 import { KernelError } from "./contracts.js";
 import { UserFilesystemApi, createKernelFilesystemRouterHandler } from "./user-filesystem.js";
-import { graphSchema, mergeMissingRoutes } from "./graph-model.js";
+import { graphSchema, mergeMissingRoutes } from "./graph-model.js?v=0.1.1";
 import { compileVisualGraph } from "./visual-graph-runtime.js";
 import { compileVisualGraphBundle } from "./graph-compiler-client.js?v=0.1.0";
-import { GraphExecutionEngine } from "./graph-runtime.js?v=0.1.2";
+import { GraphExecutionEngine } from "./graph-runtime.js?v=0.1.4";
 import {
   compileExecutionGraph, compileExecutionGraphUnchecked, compileVisualRouterExecutionGraph
 } from "./graph-compiler.js";
@@ -226,12 +226,18 @@ function graphHasPath(graph, startId, endId, channel) {
   return false;
 }
 
-function assertRouterRouteExecutable(routePlan, pathId) {
+function hasRouterRoutePath(routePlan, channel) {
   const graph = routePlan?.graph;
-  if (!graph || !graph.sourceNodeId || !graph.outputNodeId ||
-      !graphHasPath(graph, graph.sourceNodeId, graph.outputNodeId, "data") ||
-      !graphHasPath(graph, graph.sourceNodeId, graph.outputNodeId, "execution")) {
-    throw new KernelError("ENOTCONN", "Applied Router path has no connected Data/ExecutionSignal route: " + pathId);
+  return Boolean(graph?.sourceNodeId && graph?.outputNodeId &&
+    graphHasPath(graph, graph.sourceNodeId, graph.outputNodeId, channel));
+}
+
+function assertRouterRouteExecutable(routePlan, pathId) {
+  // Data inputs may be unconnected: GraphExecutionEngine supplies their typed
+  // empty value. ExecutionSignal is different; without it the terminal node
+  // must not run.
+  if (!hasRouterRoutePath(routePlan, "execution")) {
+    throw new KernelError("ENOTCONN", "Applied Router path has no connected ExecutionSignal route: " + pathId);
   }
 }
 
@@ -768,11 +774,9 @@ export class KernelRouter {
         const nextSpeaker = candidate.routes.get("audio.out.speaker");
         let nextSpeakerEnabled = false;
         try {
-          assertRouterRouteExecutable(
-            candidate.executionGraphPlan?.routerRoutes?.["audio.out.speaker"],
-            "audio.out.speaker"
-          );
-          nextSpeakerEnabled = true;
+          const speakerPlan = candidate.executionGraphPlan?.routerRoutes?.["audio.out.speaker"];
+          nextSpeakerEnabled = hasRouterRoutePath(speakerPlan, "data") &&
+            hasRouterRoutePath(speakerPlan, "execution");
         } catch {}
         if (previousSpeaker && (!nextSpeakerEnabled || nextSpeaker?.handler !== previousSpeaker.handler)) {
           try { previousSpeaker.handler.onRouteDisabled?.({
@@ -869,8 +873,8 @@ export class KernelRouter {
       throw new KernelError("ENOENT", "Handler is outside this session namespace");
     }
     if (["audio.out.speaker", "audio.fx.process"].includes(pathId) &&
-        (!(frame?.samples instanceof Float32Array) || frame.samples.length < 1 || frame.samples.length > 4096)) {
-      throw new KernelError("EINVAL", "Audio frames must contain 1..4096 Float32 samples");
+        (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096)) {
+      throw new KernelError("EINVAL", "Audio frames must contain 0..4096 Float32 samples");
     }
     // Browser File/Blob package bodies stay in the trusted Kernel supervisor.
     // They can be arbitrarily larger than the bounded 32 KiB RTOS envelope and
@@ -973,6 +977,16 @@ export class KernelRouter {
         routeAction,
         preserveNativeBlobs,
         processAccounting: this.#processAccounting(session),
+        apiDispatch: async (api, input) => {
+          if (!api || api.service !== "kernel.router" || api.method !== "process" ||
+              typeof api.path !== "string" || !PATHS.has(api.path)) {
+            throw new KernelError("EACCES", "Graph node requested an unregistered Kernel API");
+          }
+          if (api.action !== undefined && typeof api.action !== "string") {
+            throw new KernelError("EINVAL", "Kernel API action is malformed");
+          }
+          return this.process(session, api.path, { ...(input || {}), action: api.action });
+        },
         routerDispatch: async (endpointPath, endpointFrame) => {
           if (endpointPath !== pathId) {
             throw new KernelError("EACCES", "Router endpoint attempted to dispatch a different route");

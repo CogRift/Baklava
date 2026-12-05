@@ -7,9 +7,9 @@
 export const STARTER_USER_APPS = Object.freeze([
   Object.freeze({
     id: "com.baklava.files",
-    version: "1.0.7",
-    filename: "com.baklava.files-1.0.7.bap",
-    url: "/releases/com.baklava.files-1.0.7.bap"
+    version: "1.0.11",
+    filename: "com.baklava.files-1.0.11.bap",
+    url: "/releases/com.baklava.files-1.0.11.bap"
   }),
   Object.freeze({
     id: "com.baklava.tone-player",

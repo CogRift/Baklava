@@ -34,12 +34,18 @@ function repositoryFetcher(counter = { calls: 0 }) {
   };
 }
 
+test("production Kernel starts without phantom preinstalled system-package records", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  assert.deepEqual(env.core.installer.listPackages().filter(item => item.baseImage), [],
+    "trusted package manifests define authorization policy, not preinstalled package records");
+});
+
 test("first boot downloads signed system BAPs, installs them into the shared system distribution, then boots only from durable packages", async () => {
   const durableStore = new MemoryDurableStateStore();
   const env = createPrototypeEnvironment({
     documentRef: null,
-    durableStateStore: durableStore,
-    privilegedAppManifests: []
+    durableStateStore: durableStore
   });
   await env.ready;
   assert.equal(env.core.installer.listPackages().filter(item => item.baseImage).length, 0,
@@ -127,13 +133,13 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   "desktop providers must never become ordinary app shortcuts");
 
   const graphEditorPackage = packages.find(item => item.id === "com.system.dynarouter.ui");
-  assert.equal(graphEditorPackage?.version, "0.3.14");
+  assert.equal(graphEditorPackage?.version, "0.3.16");
   const processMonitorPackage = packages.find(item => item.id === "com.system.process-monitor");
-  assert.equal(processMonitorPackage?.version, "0.2.3");
+  assert.equal(processMonitorPackage?.version, "0.2.4");
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
-  assert.equal(rootConsolePackage?.version, "0.2.2");
+  assert.equal(rootConsolePackage?.version, "0.2.3");
   const volumePackage = packages.find(item => item.id === "com.system.volume");
-  assert.equal(volumePackage?.version, "0.1.5");
+  assert.equal(volumePackage?.version, "0.1.6");
   assert.equal(volumePackage?.system?.uiExport, "mountVolumePanel");
   assert.ok(volumePackage?.activities?.some(activity => activity.id === "main"));
   assert.equal(volumePackage?.desktop, true,
@@ -144,7 +150,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(volumePackage?.system?.role, "ui");
   assert.equal(volumePackage?.activities?.[0]?.id, "main");
   const settingsPackage = packages.find(item => item.id === "com.system.settings");
-  assert.equal(settingsPackage?.version, "0.1.5");
+  assert.equal(settingsPackage?.version, "0.1.6");
   assert.equal(settingsPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Settings must expose its UI entry as a desktop-launchable screen");
   for (const capability of ["system.window-manager", "system.ui-design", "ui.design", "system.localization", "system.default-apps"]) {
@@ -152,7 +158,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
       "signed Settings BAP must bootstrap " + capability);
   }
   const windowsPackage = packages.find(item => item.id === "com.system.windows");
-  assert.equal(windowsPackage?.version, "0.1.3");
+  assert.equal(windowsPackage?.version, "0.1.4");
   assert.equal(windowsPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Window Manager UI must expose its UI entry as a desktop-launchable screen");
   for (const capability of ["system.window-manager", "ui.design", "system.localization"]) {
@@ -161,7 +167,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   }
 
   const appManagerRecord = packages.find(item => item.id === "com.system.app-manager");
-  assert.equal(appManagerRecord?.version, "0.2.4",
+  assert.equal(appManagerRecord?.version, "0.2.6",
     "App Manager must be rebuilt whenever its trusted service API changes");
   const appManagerService = await env.systemServices.readInstalledModule(
     "com.system.app-manager", "code/priv-app/com.system.app-manager/service.js"
@@ -170,7 +176,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the installed App Manager service must expose the explicit security-profile action");
 
   const installerRecord = packages.find(item => item.id === "com.system.installer");
-  assert.equal(installerRecord?.version, "0.2.9");
+  assert.equal(installerRecord?.version, "0.2.10");
   assert.equal(installerRecord?.desktop, true,
     "System Installer must remain discoverable as a desktop-launched application");
   assert.equal(installerRecord?.activities?.find(activity => activity.id === "main")?.screen, true,
@@ -184,7 +190,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(env.kernel.hasGrant(installerSession, "system.app-manager"), true);
 
   const permissionPackage = packages.find(item => item.id === "com.system.permissions");
-  assert.equal(permissionPackage?.version, "0.2.6",
+  assert.equal(permissionPackage?.version, "0.2.7",
     "the permissions BAP revision must advance when its packaged source or locale inventory changes");
   assert.equal(permissionPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Permissions UI must expose its main screen independently from its background service");
@@ -205,8 +211,8 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "com.system.installer", "code/main.js"
   ), /mountInstaller/);
 
-  const marker = await durableStore.get("system/packages/bootstrap-v8");
-  assert.equal(marker.schema, "baklava-system-package-bootstrap-v8");
+  const marker = await durableStore.get("system/packages/bootstrap-v9");
+  assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
   assert.equal(marker.packages.length, 17);
 
   const restored = createPrototypeEnvironment({
@@ -322,7 +328,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.9");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.10");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));
@@ -388,13 +394,13 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     baseUrl: "http://localhost/"
   });
   assert.equal(result.packages.length, 17);
-  assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.5"));
+  assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.6"));
   assert.deepEqual(requests, [
     "/repository/index.json",
     "/system-packages/com.system.volume.bap"
   ], "existing signed packages are reused; only the new system package is downloaded");
-  const marker = await durableStore.get("system/packages/bootstrap-v8");
-  assert.equal(marker.schema, "baklava-system-package-bootstrap-v8");
+  const marker = await durableStore.get("system/packages/bootstrap-v9");
+  assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
   assert.equal(marker.packages.length, 17);
 });
 
@@ -452,8 +458,8 @@ test("completed system images boot offline and never download packages implicitl
   };
   const durableStore = new MemoryDurableStateStore();
   await durableStore.commit([{
-    type: "put", key: "system/packages/bootstrap-v8", value: {
-      schema: "baklava-system-package-bootstrap-v8",
+    type: "put", key: "system/packages/bootstrap-v9", value: {
+      schema: "baklava-system-package-bootstrap-v9",
       packages: records.map(({ id, version }) => ({ id, version })),
       completedAt: Date.now()
     }
@@ -466,22 +472,22 @@ test("completed system images boot offline and never download packages implicitl
     bytes: packageBytes.get("com.system.installer")
   });
   await durableStore.commit([{
-    type: "put", key: "system/packages/bootstrap-v8", value: {
-      schema: "baklava-system-package-bootstrap-v8",
+    type: "put", key: "system/packages/bootstrap-v9", value: {
+      schema: "baklava-system-package-bootstrap-v9",
       packages: records.map(({ id, version }) => ({ id, version })),
       completedAt: Date.now()
     }
   }]);
 
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
-  installerDescriptor.version = "0.2.5";
-  installerDescriptor.filename = "com.system.installer-0.2.5.bap";
-  installerDescriptor.url = "/system-packages/com.system.installer-0.2.5.bap";
+  installerDescriptor.version = "0.2.6";
+  installerDescriptor.filename = "com.system.installer-0.2.6.bap";
+  installerDescriptor.url = "/system-packages/com.system.installer-0.2.6.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
   const updatedManifest = JSON.parse(new TextDecoder().decode(updatedEntries.get("manifest.json")));
-  updatedManifest.version = "0.2.5";
+  updatedManifest.version = "0.2.6";
   updatedEntries.set("manifest.json", JSON.stringify(updatedManifest, null, 2) + "\n");
   updatedEntries.set("signature.sig", JSON.stringify({
     algorithm: "Ed25519", publisher: "com.baklava.dev", key_id: "baklava-dev-local", signature: "fixture"

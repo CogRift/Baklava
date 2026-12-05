@@ -408,6 +408,26 @@ export class ActivityManager {
       }
     }
     const data = validateActivityData(activity, intent.data);
+    // Embedded screens use the same lazy package source loader as ordinary
+    // windows. `runtime.modules` is intentionally null for installed BAPs;
+    // their module graph is fetched on demand and deduplicated per entry.
+    let bundle = runtime.modules ? { modules: runtime.modules, styles: runtime.styles } : null;
+    if (!bundle) {
+      let pending = runtime.moduleLoads.get(activity.entry);
+      if (!pending) {
+        pending = Promise.resolve(runtime.loadModules(activity.entry)).finally(() =>
+          runtime.moduleLoads.delete(activity.entry)
+        );
+        runtime.moduleLoads.set(activity.entry, pending);
+      }
+      bundle = await pending;
+      if (this.#packages.get(runtime.key) !== runtime) {
+        throw appError("ESTALE", "Application package changed during embedded Activity loading");
+      }
+    }
+    if (!bundle?.modules || typeof bundle.modules !== "object") {
+      throw appError("ENOENT", "Embedded Activity package modules are unavailable: " + activity.entry);
+    }
     const parentProcessId = callerSession.processId;
     const host = this.#getActivityHost(parentProcessId);
     if (!host?.activityLayer) throw appError("ESTALE", "Destination activity surface is no longer available");
@@ -493,9 +513,9 @@ export class ActivityManager {
         root: contentElement,
         api: runtime.api,
         session: childSession,
-        modules: runtime.modules,
+        modules: bundle.modules,
         entry: activity.entry,
-        styles: runtime.styles,
+        styles: bundle.styles ?? runtime.styles,
         apiShape: runtime.apiShape,
         localization,
         windowId: surfaceId,

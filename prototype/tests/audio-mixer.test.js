@@ -34,6 +34,26 @@ test("all application audio categories share one speaker and media has per-app g
   }), error => error.code === "EINVAL");
 });
 
+test("an empty PCM frame is authorized but does not count as playback activity", async () => {
+  let received = null;
+  const mixer = new AudioMixer({
+    speaker: { process: async (frame, options) => {
+      assert.equal(options.authorize(), true);
+      received = frame;
+      return { accepted: frame.samples.length, output: "speaker" };
+    } }
+  });
+  const result = await mixer.process({
+    samples: new Float32Array(0), sampleRate: 48000, category: "media"
+  }, {
+    session: { appId: "com.example.player", processRole: "app-container" },
+    authorize: () => true
+  });
+  assert.equal(received.samples.length, 0);
+  assert.equal(result.accepted, 0);
+  assert.equal(mixer.snapshot().applications.length, 0);
+});
+
 test("audio mixer binds the stream to authenticated app identity and expires activity after 60 seconds", async () => {
   let now = 1000;
   const mixer = new AudioMixer({

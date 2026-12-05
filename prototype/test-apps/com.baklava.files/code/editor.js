@@ -1,5 +1,5 @@
 const FILE_MANAGER_APP_ID = "com.baklava.files";
-const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+const MAX_EDIT_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 12 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -7,7 +7,8 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const bytesOf = value => value instanceof Uint8Array ? value :
   value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value || 0);
 
-function permissionFor(path, mode, readOnly = false) {
+function permissionFor(path, mode, readOnly = false, rootAccess = false) {
+  if (rootAccess) return null;
   if (path.startsWith("/")) {
     if (readOnly && mode !== "read") {
       throw Object.assign(new Error("System files are read-only without the Root profile"), { code: "EROFS" });
@@ -67,7 +68,7 @@ async function readFileBytes(core, path, assertUsable) {
 async function writeFileBytes(core, path, value, assertUsable) {
   const data = bytesOf(value);
   if (data.byteLength > MAX_EDIT_BYTES) {
-    throw Object.assign(new Error("Text file exceeds the 2 MiB editor limit"), { code: "EFBIG" });
+    throw Object.assign(new Error("File exceeds the 16 MiB VFS editor limit"), { code: "EFBIG" });
   }
   assertUsable();
   const transfer = await core.fs.beginWrite(path, data.byteLength);
@@ -101,9 +102,12 @@ export async function mount(root, { core }) {
   let busy = false;
   let dirty = false;
   let sessionInvalidated = false;
-  let original = "";
-  let localeUnsubscribe = () => {};
   const args = core.process?.args?.intent?.data;
+  let original = "";
+  let originalHex = "";
+  let binaryMode = args?.binary === true;
+  let rootFilesystemAccess = false;
+  let localeUnsubscribe = () => {};
   const path = typeof args?.path === "string" ? args.path : "";
   const name = typeof args?.name === "string" ? args.name : "";
   const readOnly = args?.readOnly === true;
@@ -127,7 +131,7 @@ export async function mount(root, { core }) {
       </header>
       <div class="files-editor-activity-note" data-ui="note" hidden></div>
       <textarea class="files-editor files-editor-activity-text" data-ui="editor" spellcheck="false" hidden></textarea>
-      <pre class="files-hex files-editor-activity-hex" data-ui="hex" hidden></pre>
+      <textarea class="files-editor files-editor-activity-text files-hex files-editor-activity-hex" data-ui="hex" spellcheck="false" autocapitalize="off" autocomplete="off" hidden></textarea>
       <footer class="files-editor-activity-status" data-ui="status" role="status" aria-live="polite"></footer>
     </section>`;
 
@@ -147,9 +151,56 @@ export async function mount(root, { core }) {
   }
 
   function updateButtons() {
-    saveButton.disabled = readOnly || busy || sessionInvalidated || !dirty || editor.hidden;
+    const activeEditor = binaryMode ? hex : editor;
+    saveButton.disabled = readOnly || busy || sessionInvalidated || !dirty || activeEditor.hidden;
     saveButton.hidden = readOnly;
     editor.readOnly = readOnly;
+    hex.readOnly = readOnly;
+  }
+
+  function toHex(bytes) {
+    let output = "";
+    for (let index = 0; index < bytes.length; index++) {
+      if (index) output += index % 16 === 0 ? "\n" : " ";
+      output += bytes[index].toString(16).padStart(2, "0");
+    }
+    return output;
+  }
+
+  function fromHex(value) {
+    const compact = String(value).replace(/[\s,:_-]+/g, "");
+    if (compact.length % 2 !== 0 || !/^[a-f0-9]*$/i.test(compact)) {
+      throw Object.assign(new Error(t("editor.invalidHex")), { code: "EINVAL" });
+    }
+    const output = new Uint8Array(compact.length / 2);
+    for (let index = 0; index < output.length; index++) {
+      output[index] = Number.parseInt(compact.slice(index * 2, index * 2 + 2), 16);
+    }
+    return output;
+  }
+
+  function showBinary(bytes) {
+    binaryMode = true;
+    originalHex = toHex(bytes);
+    hex.value = originalHex;
+    hex.hidden = false;
+    editor.hidden = true;
+    note.hidden = false;
+    note.textContent = t("editor.binary");
+    status.textContent = t("activity.ready");
+    updateButtons();
+  }
+
+  async function refreshRootAccess() {
+    try {
+      const writeGranted = await core.policy?.check?.("files.system.write", {});
+      // This Kernel grant is Root-only by construction; avoid a second UI-side
+      // capability check that can incorrectly fall back to home/app prompts.
+      rootFilesystemAccess = writeGranted === true;
+    } catch {
+      rootFilesystemAccess = false;
+    }
+    return rootFilesystemAccess;
   }
 
   function showMessage(message, fatal = false) {
@@ -167,7 +218,8 @@ export async function mount(root, { core }) {
 
   async function authorize(mode) {
     assertUsable();
-    const request = permissionFor(path, mode, readOnly);
+    if (await refreshRootAccess()) return;
+    const request = permissionFor(path, mode, readOnly, rootFilesystemAccess);
     if (!request) return;
     const result = await core.policy.ensure(request.capability, request.scope, {
       timeoutMs: 300000, pollMs: 250
@@ -202,20 +254,21 @@ export async function mount(root, { core }) {
         return;
       }
       const bytes = await readFileBytes(core, path, assertUsable);
-      try {
-        if (bytes.includes(0)) throw new TypeError("binary content");
-        original = decoder.decode(bytes);
-        editor.value = original;
-        editor.hidden = false;
-        note.hidden = false;
-        note.textContent = readOnly ? t("activity.readOnly") : "";
-        note.hidden = !readOnly;
-        status.textContent = t("activity.ready");
-        updateButtons();
-      } catch {
-        hex.textContent = [...bytes.slice(0, 16384)].map(byte => byte.toString(16).padStart(2, "0")).join(" ");
-        hex.hidden = false;
-        showMessage(t("editor.binary"));
+      if (binaryMode) {
+        showBinary(bytes);
+      } else {
+        try {
+          if (bytes.includes(0)) throw new TypeError("binary content");
+          original = decoder.decode(bytes);
+          editor.value = original;
+          editor.hidden = false;
+          note.hidden = !readOnly;
+          note.textContent = readOnly ? t("activity.readOnly") : "";
+          status.textContent = t("activity.ready");
+          updateButtons();
+        } catch {
+          showBinary(bytes);
+        }
       }
     } catch (error) {
       if (disposed || error?.code === "ABORT_ERR") return;
@@ -228,13 +281,16 @@ export async function mount(root, { core }) {
   }
 
   async function save() {
-    if (readOnly || busy || !dirty || editor.hidden || disposed || sessionInvalidated) return;
+    const activeEditor = binaryMode ? hex : editor;
+    if (readOnly || busy || !dirty || activeEditor.hidden || disposed || sessionInvalidated) return;
     busy = true;
     updateButtons();
     try {
       await authorize("write");
-      await writeFileBytes(core, path, encoder.encode(editor.value), assertUsable);
-      original = editor.value;
+      const content = binaryMode ? fromHex(hex.value) : encoder.encode(editor.value);
+      await writeFileBytes(core, path, content, assertUsable);
+      if (binaryMode) originalHex = toHex(content);
+      else original = editor.value;
       dirty = false;
       status.textContent = t("toast.saved");
     } catch (error) {
@@ -249,11 +305,13 @@ export async function mount(root, { core }) {
 
 
 
-  editor.addEventListener("input", () => {
-    dirty = editor.value !== original;
+  const handleEditorInput = () => {
+    dirty = binaryMode ? hex.value !== originalHex : editor.value !== original;
     status.textContent = dirty ? t("activity.unsaved") : t("activity.ready");
     updateButtons();
-  });
+  };
+  editor.addEventListener("input", handleEditorInput);
+  hex.addEventListener("input", handleEditorInput);
   saveButton.addEventListener("click", () => void save());
   root.addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {

@@ -34,8 +34,7 @@ export class AudioMixer {
     const session = context.session;
     const appId = String(session?.appId || "");
     if (!appId) throw Object.assign(new Error("Audio stream has no authenticated application identity"), { code: "EACCES" });
-    if (!(frame?.samples instanceof Float32Array) || frame.samples.length < 1 ||
-        frame.samples.length > 4096 ||
+    if (!(frame?.samples instanceof Float32Array) || frame.samples.length > 4096 ||
         (frame.sampleRate !== undefined && frame.sampleRate !== 48000) ||
         frame.samples.some(value => !Number.isFinite(value))) {
       throw Object.assign(new Error("Audio mixer expects a bounded finite 48 kHz Float32 frame"), { code: "EINVAL" });
@@ -59,6 +58,7 @@ export class AudioMixer {
     const result = await this.#speaker.process({ samples, sampleRate: frame.sampleRate }, {
       authorize: () => typeof context.authorize === "function" ? context.authorize(category) : true
     });
+    if (samples.length === 0) return { ...result, appId, category, gain };
     if (category === "media") this.#active.set(appId, {
       appId, category, lastPlayedAt: this.#now(),
       expiresAt: this.#now() + this.#retentionMs,
