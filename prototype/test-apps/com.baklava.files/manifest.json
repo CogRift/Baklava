@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.files",
   "name": "Baklava Files",
-  "version": "1.0.13",
+  "version": "1.0.15",
   "execution_model": "main",
   "description": "Secure user file manager for Baklava OS.",
   "requested": [
@@ -45,10 +45,11 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "path": {
+          "documentId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 512
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^doc-[a-f0-9]{32}$"
           },
           "name": {
             "type": "string",
@@ -68,7 +69,7 @@
           }
         },
         "required": [
-          "path",
+          "documentId",
           "name",
           "size"
         ],

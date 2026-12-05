@@ -2,10 +2,12 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   Object.freeze({
     id: "input.events",
     category: "interface",
+    dangerous: true,
+    requiresExplicitConsent: true,
     label: { ru: "Системный ввод и касания", en: "System input and touch events" },
     description: {
-      ru: "Единый поток указателя: мышь, несколько касаний, свайпы, жесты масштабирования и поворота, колесо мыши.",
-      en: "Unified pointer stream: mouse, multi-touch, swipes, zoom and rotation gestures, and mouse wheel."
+      ru: "Доступ к глобальному потоку указателя: мышь, касания, свайпы, жесты и колесо. Требует отдельного подтверждения пользователя; не выдаётся профилем установки или системным bootstrap.",
+      en: "Access to the global pointer stream: mouse, touch, swipes, gestures and wheel. Requires explicit user approval; installation profiles and system bootstrap cannot grant it."
     },
     managed: true,
     scoped: false
@@ -243,6 +245,17 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     },
     managed: true,
     scoped: true
+  }),
+  Object.freeze({
+    id: "network.configure",
+    category: "network",
+    label: { ru: "Настройка сетевой обработки приложения", en: "Configure application network middleware" },
+    description: {
+      ru: "Разрешает приложению добавлять и удалять собственные проверяемые обработчики общего системного HTTPS-конвейера. Не предоставляет прямого доступа к сетевому транспорту.",
+      en: "Allows an application to add and remove its own validated handlers in the shared system HTTPS pipeline. It does not grant direct transport access."
+    },
+    managed: true,
+    scoped: false
   }),
   Object.freeze({
     id: "system.app-manager",

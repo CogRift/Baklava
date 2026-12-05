@@ -5,19 +5,17 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
 import { ensureSystemPermissions } from "../modules/system-permissions.js";
+import { installSignedSystemPackage, installSignedSystemPackages, startSignedSystemProcess } from "./helpers/system-packages.js";
 
 test("trusted base-image system services and UI receive only their explicit safe bootstrap capabilities", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+  await installSignedSystemPackages(env, SYSTEM_PACKAGE_MANIFESTS.map(item => item.id));
 
   for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
-    const session = env.kernel.createSession({
-      appId: manifest.id, uid: "system", sandboxMode: "strict"
-    });
+    const session = await startSignedSystemProcess(env, manifest.id, { processName: manifest.name });
     assert.equal(session.isPrivApp, true, manifest.id);
     for (const capability of manifest.bootstrapCapabilities) {
-      assert.equal(env.systemServices.grantCritical(session, capability), true,
-        manifest.id + " " + capability);
       assert.equal(env.kernel.hasGrant(session, capability), true,
         manifest.id + " " + capability);
     }
@@ -50,9 +48,10 @@ test("trusted base-image system services and UI receive only their explicit safe
 test("bootstrap grants reject non-system identities, undeclared capabilities and arbitrary User packages", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+  await installSignedSystemPackage(env, "com.system.dynarouter.ui");
 
   const impostor = env.kernel.createSession({
-    appId: "com.system.dynarouter.ui", uid: "local", sandboxMode: "strict"
+    appId: "com.system.dynarouter.ui", uid: "local", packageDistribution: "system", sandboxMode: "strict"
   });
   assert.equal(impostor.isPrivApp, true);
   assert.throws(
@@ -61,7 +60,7 @@ test("bootstrap grants reject non-system identities, undeclared capabilities and
   );
 
   const invalid = env.kernel.createSession({
-    appId: "com.system.dynarouter.ui", uid: "system", sandboxMode: "strict"
+    appId: "com.system.dynarouter.ui", uid: "system", packageDistribution: "system", sandboxMode: "strict"
   });
   assert.equal(env.kernel.hasGrant(invalid, "system-api.dynarouter.read"), false);
   assert.equal(env.kernel.hasGrant(invalid, "system-api.dynarouter.edit"), false);
@@ -89,7 +88,8 @@ test("bootstrap grants reject non-system identities, undeclared capabilities and
     requested: []
   });
   const installed = await env.core.installer.install(packageFile, true, {
-    mode: "isolation", distribution: "user", ownerUid: "alice", privilegeLevel: "privileged"
+    mode: "isolation", distribution: "user", ownerUid: "alice", privilegeLevel: "privileged",
+    privilegeConfirmed: true
   });
   const userSession = env.kernel.createSession({
     appId: installed.id, uid: "alice", packageDistribution: "user", sandboxMode: "standard"
@@ -102,9 +102,10 @@ test("bootstrap grants reject non-system identities, undeclared capabilities and
   );
 });
 
-test("desktop icon eligibility is derived from activity main; package records have no desktop flag", async () => {
+test("desktop icon eligibility combines the signed desktop flag with the Main screen Activity", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+  await installSignedSystemPackages(env, SYSTEM_PACKAGE_MANIFESTS.map(item => item.id));
 
   const initialBaps = env.core.installer.list();
   assert.equal(initialBaps.length, 0, "base-image services are not .bap provisioning entries");
@@ -113,9 +114,12 @@ test("desktop icon eligibility is derived from activity main; package records ha
   const builtins = initialPackages.filter(record => record.baseImage === true);
   assert.equal(builtins.length, SYSTEM_PACKAGE_MANIFESTS.length);
   assert.ok(builtins.every(record => record.distribution === "system" && record.ownerUid === "system"));
-  assert.ok(builtins.every(record => Object.hasOwn(record, "desktop") === false));
-  assert.ok(builtins.some(record => record.distribution === "system" &&
-    record.activities?.some(activity => activity.id === "main")));
+  assert.ok(builtins.every(record => typeof record.desktop === "boolean"),
+    "the signed desktop preference remains independent package metadata");
+  assert.ok(builtins.some(record => record.desktop === true &&
+    record.activities?.some(activity => activity.id === "main" && activity.screen === true)));
+  assert.ok(builtins.some(record => record.desktop === false),
+    "system services can explicitly hide their launcher entry");
 
   const noMainFile = await createDemoBap(env.systemServices, {
     id: "package.no-main",
@@ -129,7 +133,7 @@ test("desktop icon eligibility is derived from activity main; package records ha
     id: "package.with-main",
     name: "Package with Main",
     requested: [],
-    activities: [{ id: "main", entry: "code/main.js", exported: true }]
+    activities: [{ id: "main", entry: "code/main.js", exported: true, screen: true }]
   });
   const withMain = await env.core.installer.install(mainFile, true);
 
@@ -142,8 +146,8 @@ test("desktop icon eligibility is derived from activity main; package records ha
   assert.equal(visible.distribution, "user");
   assert.equal(visible.ownerUid, "local");
   assert.equal(visible.activities.some(activity => activity.id === "main"), true);
-  assert.equal(Object.hasOwn(hidden, "desktop"), false);
-  assert.equal(Object.hasOwn(visible, "desktop"), false);
+  assert.equal(hidden.desktop, true, "the package's explicit desktop preference is independent of its activity list");
+  assert.equal(visible.desktop, true);
   assert.ok(packages.some(record => record.baseImage === true && record.distribution === "system"));
   await assert.rejects(env.systemServices.writeDesktopState("local", {
     iconPositions: [{ appId: noMain.id, position: 0 }]
@@ -168,10 +172,9 @@ test("desktop icon eligibility is derived from activity main; package records ha
   assert.equal(restoredPackages.filter(record => record.baseImage === true).length, SYSTEM_PACKAGE_MANIFESTS.length);
 
   // The trusted route returns the UI inventory projection, not Kernel-private installation snapshots.
-  const appManagerSession = restored.kernel.createSession({
-    appId: "com.system.app-manager", uid: "system", sandboxMode: "strict"
+  const appManagerSession = await startSignedSystemProcess(restored, "com.system.app-manager", {
+    processName: "App Manager"
   });
-  restored.systemServices.grantCritical(appManagerSession, "system.app-manager");
   const dispose = await startAppManagerService({
     core: restored.core,
     session: appManagerSession,
@@ -201,7 +204,8 @@ test("desktop icon eligibility is derived from activity main; package records ha
         assert.deepEqual(summary[key], fullRecord[key], "inventory field " + key);
       }
       assert.equal(summary.baseImage, fullRecord.baseImage === true);
-      assert.equal(Object.hasOwn(summary, "desktop"), false);
+      assert.equal(Object.hasOwn(summary, "desktop"), false,
+        "bounded App Manager summaries omit launcher implementation metadata");
       assert.equal(Object.hasOwn(summary, "namespace"), false);
       assert.equal(Object.hasOwn(summary, "installTarget"), false);
       assert.equal(summary.installMode, fullRecord.installMode || "isolation");
@@ -221,21 +225,12 @@ test("desktop icon eligibility is derived from activity main; package records ha
 test("System Installer receives app-manager before its first render and can list packages immediately", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
-  const managerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
-  const installerSession = env.kernel.createSession({
-    appId: installerManifest.id, uid: "system", sandboxMode: "strict"
+  const installerSession = await startSignedSystemProcess(env, "com.system.installer", {
+    processName: "System Installer"
   });
-  const managerSession = env.kernel.createSession({
-    appId: managerManifest.id, uid: "system", sandboxMode: "strict"
+  const managerSession = await startSignedSystemProcess(env, "com.system.app-manager", {
+    processName: "App Manager"
   });
-
-  for (const capability of installerManifest.bootstrapCapabilities) {
-    env.systemServices.grantCritical(installerSession, capability);
-  }
-  for (const capability of managerManifest.bootstrapCapabilities) {
-    env.systemServices.grantCritical(managerSession, capability);
-  }
   assert.equal(env.kernel.hasGrant(installerSession, "system.app-manager"), true);
 
   const dispose = await startAppManagerService({

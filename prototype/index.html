@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Baklava</title>
-  <link rel="stylesheet" href="./styles.css?v=0.8.14">
+  <link rel="stylesheet" href="./styles.css?v=0.8.15">
   <link rel="stylesheet" href="./modules/editor-field.css?v=0.1.2">
 </head>
 <body>
@@ -571,7 +571,7 @@
         showRuntimeError(event.reason);
       });
 
-      import("./desktop.js?v=0.9.84").catch(error => {
+      import("./desktop.js?v=0.9.89").catch(error => {
         window.BaklavaBoot?.degrade?.(
           normalizeError(error, "Ошибка импорта ./desktop.js"),
           "desktop-shell",

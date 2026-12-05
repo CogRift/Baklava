@@ -6,7 +6,7 @@ import { KernelError, toBytes } from "./contracts.js";
 // are available only through the corresponding Router service/capability.
 const APPLICATION_METHODS = Object.freeze([
   "process", "layout", "animation", "vdom", "cache", "router", "apps",
-  "policy", "network", "scopedStore", "fs", "activities", "design", "ux", "defaults"
+  "policy", "network", "scopedStore", "fs", "activities", "ux", "defaults", "documents"
 ]);
 
 // A non-enumerable supervisor-only hook. The opaque app iframe never receives
@@ -209,11 +209,30 @@ export function createApplicationApi(core, {
         return core.kernel.router.process(session, "system.ux", { action: "resolve-layout", layout });
       }
     });
+    const uxRequest = async (session, request) => {
+      if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+      return core.kernel.router.process(session, "system.ux", request);
+    };
+    api.documents = Object.freeze({
+      open: (session, path, target) => uxRequest(session, { action: "document-open", path, target }),
+      readChunk: (session, documentId, offset, length = 12 * 1024) =>
+        uxRequest(session, { action: "document-read", documentId, offset, length }),
+      status: (session, documentId) => uxRequest(session, { action: "document-status", documentId }),
+      beginWrite: (session, documentId, size) =>
+        uxRequest(session, { action: "document-begin-write", documentId, size }),
+      writeChunk: (session, documentId, offset, data) =>
+        uxRequest(session, { action: "document-write", documentId, offset, data }),
+      abortWrite: (session, documentId) => uxRequest(session, { action: "document-abort-write", documentId }),
+      reset: (session, documentId) => uxRequest(session, { action: "document-reset", documentId }),
+      commit: (session, documentId) => uxRequest(session, { action: "document-commit", documentId }),
+      close: (session, documentId) => uxRequest(session, { action: "document-close", documentId })
+    });
   }
   if (activities) {
     api.activities = Object.freeze({
       startActivity: (session, intent) => activities.startActivity(session, intent),
       finishActivity: (session, result = null) => activities.finishActivity(session, result),
+      back: session => activities.backActivity(session),
       embedActivity: (session, intent, slotId, bounds) =>
         activities.embedActivity(session, intent, slotId, bounds),
       updateEmbeddedSurface: (session, surfaceId, bounds) =>
@@ -227,19 +246,35 @@ export function createApplicationApi(core, {
       value: ({ root, session: boundSession } = {}) => {
         if (!root || !boundSession || typeof core.design?.openPopup !== "function" ||
             typeof core.design?.openDialog !== "function") {
-          throw new KernelError("ENOSYS", "The system Design surface is unavailable");
+          throw new KernelError("ENOSYS", "The system UX surface is unavailable");
         }
         const popups = new Map();
+        const forgetPopup = popupId => {
+          const closeDescendants = parentId => {
+            for (const [childId, child] of [...popups]) {
+              if (child.parentId !== parentId) continue;
+              closeDescendants(childId);
+              popups.delete(childId);
+            }
+          };
+          closeDescendants(popupId);
+          popups.delete(popupId);
+        };
+        const onPopupDismiss = event => {
+          const popupId = String(event?.detail?.popupId || "");
+          if (popupId) forgetPopup(popupId);
+        };
+        root.addEventListener?.("baklava:design-dismiss", onPopupDismiss);
         const assertSession = caller => {
           if (caller !== boundSession) {
-            throw new KernelError("EACCES", "Design popup belongs to another application session");
+            throw new KernelError("EACCES", "UX popup belongs to another application session");
           }
         };
         const getTarget = (options = {}) => {
           const parentId = options?.parentId;
           if (parentId === undefined || parentId === null || parentId === "") return root;
           const parent = popups.get(parentId);
-          if (!parent) throw new KernelError("ESTALE", "Parent Design popup is no longer active");
+          if (!parent) throw new KernelError("ESTALE", "Parent UX popup is no longer active");
           return parent.handle;
         };
         const cleanOptions = options => {
@@ -249,7 +284,7 @@ export function createApplicationApi(core, {
         const remember = (handle, options = {}) => {
           if (popups.size >= 32) {
             handle.close();
-            throw new KernelError("EBUSY", "Application Design popup limit reached");
+            throw new KernelError("EBUSY", "Application UX popup limit reached");
           }
           popups.set(handle.id, {
             handle,
@@ -275,7 +310,7 @@ export function createApplicationApi(core, {
           async updatePopup(caller, popupId, tree) {
             assertSession(caller);
             const record = popups.get(popupId);
-            if (!record) throw new KernelError("ESTALE", "Design popup is no longer active");
+            if (!record) throw new KernelError("ESTALE", "UX popup is no longer active");
             await record.handle.update(tree);
             return true;
           },
@@ -283,15 +318,7 @@ export function createApplicationApi(core, {
             assertSession(caller);
             const record = popups.get(popupId);
             if (!record) return false;
-            const closeDescendants = parentId => {
-              for (const [childId, child] of [...popups]) {
-                if (child.parentId !== parentId) continue;
-                closeDescendants(childId);
-                popups.delete(childId);
-              }
-            };
-            closeDescendants(popupId);
-            popups.delete(popupId);
+            forgetPopup(popupId);
             return record.handle.close();
           }
         });

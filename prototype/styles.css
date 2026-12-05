@@ -3523,6 +3523,50 @@ svg {
 .md3-dialog-body { margin: 0; color: var(--md-sys-color-on-surface-variant); font-size: 13px; line-height: 1.55; white-space: pre-line; }
 .md3-dialog-surface .design-row { justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .md3-popup-host .md3-nswitch { width: 100%; }
+
+.md3-menu {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: min(72dvh, 560px);
+  gap: 2px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--md-sys-color-outline-variant, #454753);
+  border-radius: 14px;
+  background: var(--md-sys-color-surface-container, #242630);
+  color: var(--md-sys-color-on-surface, #f0f0f6);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 34%);
+  pointer-events: auto;
+  overscroll-behavior: contain;
+}
+.md3-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 42px;
+  gap: 20px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.md3-menu-item:hover:not(:disabled), .md3-menu-item:focus-visible {
+  outline: none;
+  background: var(--md-sys-color-surface-container-highest, #383b47);
+}
+.md3-menu-item:disabled { opacity: .48; cursor: default; }
+.md3-menu-item.is-destructive { color: var(--md-sys-color-error, #ffb4ab); }
+.md3-menu-shortcut { color: var(--md-sys-color-on-surface-variant, #bdc0cc); font: inherit; font-size: 11px; }
+.md3-menu-divider { height: 1px; margin: 4px 8px; background: var(--md-sys-color-outline-variant, #454753); }
 @keyframes md3-popup-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes md3-dialog-surface-in { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @media (max-width: 520px) {
@@ -4781,3 +4825,15 @@ svg {
 /* The native range remains the accessible input target; the visible geometry is
    drawn by the System Design track/fill/thumb and is independent of UA styling. */
 .md3-vertical-slider { pointer-events: auto; }
+
+
+/* Platform-wide reduced-motion policy. Includes third-party app content. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}

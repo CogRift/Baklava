@@ -88,7 +88,7 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
   const ui = new TextDecoder().decode(archive.entries.get(uiPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.process-monitor");
-  assert.equal(manifest.version, "0.2.4");
+  assert.equal(manifest.version, "0.2.5");
   assert.equal(manifest.system.workerEntry, workerEntryPath);
   assert.ok(workerEntry.includes("runResourceMonitorWorker as run"));
   assert.ok(worker.includes("createResourceMonitorWorkerModel"));
@@ -113,7 +113,7 @@ test("signed Graph Editor BAP consumes the System Design EditorField API without
   const css = new TextDecoder().decode(archive.entries.get(cssPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.dynarouter.ui");
-  assert.equal(manifest.version, "0.3.18");
+  assert.equal(manifest.version, "0.3.20");
   assert.ok(archive.entries.has(cssPath), "Graph Editor skin remains in the signed package");
   assert.ok(entry.includes("core.design.createEditorField(options, session)"));
   assert.ok(entry.includes("core.design.attachEditorField(created?.element || created, options, session)"));
@@ -142,7 +142,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.3");
+  assert.equal(manifest.version, "0.2.4");
   assert.ok(service.includes("kind: rendered.kind"), "service must return the typed DisplayFrame contract");
   assert.ok(service.includes("compositorBase(stage, graph)"), "Compositor must consume the graph-connected base constant");
   assert.ok(effects.includes("kind: \"DisplayFrame\""));
@@ -160,7 +160,7 @@ test("signed Volume system activity uses the horizontal channel layout and Desig
     "code/priv-app/com.system.volume/entry.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.volume");
-  assert.equal(manifest.version, "0.1.6");
+  assert.equal(manifest.version, "0.1.7");
   assert.equal(manifest.desktop, true,
     "the explicit desktop flag controls shortcut visibility independently from its icon asset");
   assert.ok(manifest.activities?.some(activity => activity.id === "main"));
@@ -321,7 +321,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.10");
+  assert.equal(manifest.version, "0.2.11");
   assert.equal(manifest.desktop, true);
   assert.equal(manifest.category, "system");
   assert.deepEqual(manifest.activities.map(item => item.id), ["main", "store", "details"]);
@@ -331,4 +331,20 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
   assert.ok(semantics.includes("export function AnchoredDialog"));
   assert.ok(semantics.includes("anchorId"));
+});
+
+
+test("signed UX Service BAP ships the adaptive split layout and pointer-resize fix", async () => {
+  const archive = await readBapArchive(new Blob([await readFile(
+    new URL("../system-packages/com.system.ux.bap", import.meta.url)
+  )]));
+  const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
+  const layouts = new TextDecoder().decode(archive.entries.get("code/modules/ux-layouts.js") || new Uint8Array());
+  assert.equal(manifest.id, "com.system.ux");
+  assert.equal(manifest.version, "0.1.6");
+  assert.ok(layouts.includes('element.style.height = "100%"'));
+  assert.ok(layouts.includes('applyRatio(vertical ?'));
+  assert.ok(layouts.includes('column-gap:var(--ux-gap)'));
+  const catalogue = JSON.parse(await readFile(new URL("../system-packages/index.json", import.meta.url), "utf8"));
+  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.6");
 });

@@ -83,6 +83,22 @@ test("signed system package workerEntry is restricted to package-owned code modu
   }
 });
 
+test("signed system packages cannot bootstrap sensitive input capture", () => {
+  const entries = validEntries({
+    requested: ["input.events"],
+    system: {
+      role: "service-ui",
+      bootstrapCapabilities: ["input.events"],
+      bootOrder: 100,
+      serviceExport: "startService",
+      uiExport: "mountUI"
+    }
+  });
+  const manifest = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+  assert.throws(() => validateBapManifest(manifest, entries),
+    error => error.code === "EINVAL");
+});
+
 test("BAP manifest persists a stable application category key", () => {
   for (const category of ["productivity", "development", "multimedia", "security", "system", "other"]) {
     const entries = validEntries({ category });

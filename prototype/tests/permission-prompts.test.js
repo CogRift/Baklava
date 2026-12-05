@@ -4,6 +4,7 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { permissionScopeDescription, mountPermissionPrompts } from "../modules/permission-prompts.js";
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 
 test("system permission prompt shows exact origin and methods for scoped grants", () => {
@@ -39,12 +40,9 @@ async function setup(requested = ["device.location"]) {
   const appSession = env.kernel.createSession({
     appId: app.id, uid: "local", sandboxMode: "standard"
   });
-  const managerSession = env.kernel.createSession({
-    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  const managerSession = await startSignedSystemProcess(env, "com.system.permissions", {
+    processName: "Permissions Manager"
   });
-  env.systemServices.grantBuiltin(managerSession, "system.permissions");
-  env.systemServices.grantBuiltin(managerSession, "device.location");
-  env.systemServices.grantBuiltin(managerSession, "device.camera");
   const dispose = await startPermissionsService({
     core: env.core, session: managerSession, systemServices: env.systemServices
   });
@@ -64,7 +62,7 @@ test("normal User installs silently suppress privileged-only declarations; Privi
   });
   assert.equal(ordinary.distribution, "user");
   assert.equal(ordinary.privilegeLevel, "normal");
-  assert.deepEqual(ordinary.requested, [], "the effective request set omits privileged-only declarations");
+  assert.deepEqual(ordinary.requested, ["input.events"], "the effective request set omits privileged-only declarations");
   const ordinarySession = env.kernel.createSession({ appId: ordinary.id, uid: "local", packageDistribution: "user" });
   assert.throws(() => env.core.policy.request(ordinarySession, "system-api.dynarouter.edit"),
     error => error.code === "EACCES");
@@ -80,10 +78,9 @@ test("normal User installs silently suppress privileged-only declarations; Privi
   assert.equal(appSession.packageDistribution, "user");
   assert.equal(appSession.packagePrivilegeLevel, "privileged");
 
-  const managerSession = env.kernel.createSession({
-    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
+  const managerSession = await startSignedSystemProcess(env, "com.system.permissions", {
+    processName: "Permissions Manager"
   });
-  env.systemServices.grantBuiltin(managerSession, "system.permissions");
   const dispose = await startPermissionsService({ core: env.core, session: managerSession, systemServices: env.systemServices });
   try {
     const request = env.core.policy.request(appSession, "system-api.dynarouter.edit");
@@ -138,8 +135,12 @@ test("permission prompt queue is visible only to the trusted Permissions app", a
     assert.equal(queue.length, 1);
     assert.equal(queue[0].requestId, request.requestId);
     assert.equal(queue[0].appId, "mock.permission.demo");
+    const attackerFile = await createDemoBap(env.systemServices, {
+      id: "permission.attacker", name: "Permission Attacker", requested: []
+    });
+    await env.core.installer.install(attackerFile, true, { mode: "isolation", distribution: "user" });
     const attacker = env.kernel.createSession({
-      appId: "permission.attacker", uid: "local", sandboxMode: "standard"
+      appId: "permission.attacker", uid: "local", packageDistribution: "user", sandboxMode: "standard"
     });
     await assert.rejects(
       env.core.kernel.router.process(attacker, "system.permissions", { action: "pending" }),

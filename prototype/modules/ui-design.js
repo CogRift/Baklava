@@ -1,5 +1,5 @@
 import { applyDisplayEffects } from "./display-effects.js";
-import { captureSharedElement, transitionSharedElement } from "./animation.js?v=0.2.0";
+import { captureSharedElement, transitionSharedElement } from "./animation.js?v=0.2.1";
 import { createEditorFieldElement, EditorFieldCamera, getEditorFieldParts } from "./editor-field.js?v=0.1.1";
 import { KernelError } from "./contracts.js";
 
@@ -41,6 +41,51 @@ function renderNode(node, documentRef, raw = false) {
     case "Divider":
       element = documentRef.createElement("hr");
       element.className = "md3-divider";
+      break;
+    case "Menu": {
+      element = documentRef.createElement("div");
+      element.className = "md3-menu";
+      element.dataset.designMenu = "true";
+      element.setAttribute("role", "menu");
+      element.setAttribute("aria-label", String(props.label || "Actions"));
+      element.tabIndex = -1;
+      element.style.minWidth = Math.max(160, Math.min(360, Number(props.minWidth) || 220)) + "px";
+      element.addEventListener("keydown", event => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const items = [...element.querySelectorAll("[role=menuitem]:not(:disabled)")];
+        if (!items.length) return;
+        const index = items.indexOf(documentRef.activeElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+          event.key === "ArrowDown" ? (index + 1 + items.length) % items.length :
+          (index - 1 + items.length) % items.length;
+        event.preventDefault();
+        items[next]?.focus();
+      });
+      childHost = element;
+      break;
+    }
+    case "MenuItem": {
+      element = documentRef.createElement("button");
+      element.type = "button";
+      element.className = "md3-menu-item" + (props.destructive === true ? " is-destructive" : "");
+      element.disabled = props.disabled === true;
+      element.setAttribute("role", "menuitem");
+      element.dataset.component = "Button";
+      element.dataset.action = String(props.action || "");
+      if (typeof props.appId === "string" && props.appId) element.dataset.appId = props.appId;
+      element.textContent = String(props.label || "");
+      if (props.shortcut) {
+        const shortcut = documentRef.createElement("kbd");
+        shortcut.className = "md3-menu-shortcut";
+        shortcut.textContent = String(props.shortcut);
+        element.append(shortcut);
+      }
+      break;
+    }
+    case "MenuDivider":
+      element = documentRef.createElement("div");
+      element.className = "md3-menu-divider";
+      element.setAttribute("role", "separator");
       break;
     case "TopAppBar":
       element = documentRef.createElement("header");
@@ -486,6 +531,11 @@ export class UiDesignPipeline {
       appId: button.dataset.appId || "",
       originalEvent: event
     });
+    const menu = button.closest?.("[data-design-menu='true']");
+    if (menu) {
+      const popup = this.#popupByHost.get(owner.surface);
+      if (popup) this.closePopup(popup.handle, owner.session);
+    }
   }
 
   #forwardDesignKeyDown(event) {
@@ -572,15 +622,25 @@ export class UiDesignPipeline {
     host.dataset.popupModal = String(modal !== false);
     portalParent.appendChild(host);
 
+    const anchorId = typeof options.anchorId === "string" && options.anchorId.length <= 160
+      ? options.anchorId : "";
+    if (options.anchorId !== undefined && (!anchorId || !/^[a-zA-Z0-9._:-]+$/.test(anchorId))) {
+      host.remove();
+      throw new KernelError("EINVAL", "Popup anchorId is invalid");
+    }
     const state = {
       id,
       host,
       session,
+      anchorId,
+      disposeAnchorPosition: null,
+      disposeOutsideDismiss: null,
       ownerTarget,
       parentId: parent?.id || null,
       dismissOnEscape: options.dismissOnEscape !== false,
       dismissOnOutside: options.dismissOnOutside === true,
       previousFocus: this.#document?.activeElement || null,
+      closeReason: "closed",
       closed: false,
       handle: null
     };
@@ -596,9 +656,8 @@ export class UiDesignPipeline {
 
     const dismiss = (reason, originalEvent) => {
       if (state.closed) return;
-      this.#dispatchDesignEvent(state.ownerTarget, "baklava:design-dismiss", {
-        popupId: id, reason, originalEvent
-      });
+      state.closeReason = reason;
+      state.closeEvent = originalEvent || null;
       this.closePopup(handle, session);
     };
     host.addEventListener?.("keydown", event => {
@@ -629,13 +688,73 @@ export class UiDesignPipeline {
         dismiss("outside", event);
       }
     });
+    if (state.dismissOnOutside) {
+      const outsidePointer = event => {
+        if (state.closed || host.contains?.(event.target)) return;
+        dismiss("outside", event);
+      };
+      this.#document?.addEventListener?.("pointerdown", outsidePointer, true);
+      state.disposeOutsideDismiss = () =>
+        this.#document?.removeEventListener?.("pointerdown", outsidePointer, true);
+    }
 
     try {
       await this.render(this.#popupTree(tree, options), host, session);
       if (state.closed) throw new KernelError("ESTALE", "Design popup was closed while rendering");
-      queueMicrotask(() => host.querySelector?.(
+      const menu = host.querySelector?.("[data-design-menu='true']");
+      if (menu && anchorId) {
+        const view = this.#document?.defaultView;
+        const reposition = () => {
+          if (state.closed) return;
+          const anchor = this.#findAnchor(ownerTarget, anchorId);
+          if (!anchor || ("isConnected" in anchor && !anchor.isConnected)) {
+            this.closePopup(handle, session);
+            return;
+          }
+          const anchorRect = anchor.getBoundingClientRect?.();
+          const menuRect = menu.getBoundingClientRect?.();
+          if (!anchorRect || !menuRect) return;
+          const viewportWidth = view?.innerWidth || this.#document.documentElement?.clientWidth || 1024;
+          const viewportHeight = view?.innerHeight || this.#document.documentElement?.clientHeight || 768;
+          const margin = 8;
+          let left = Math.max(margin, Math.min(anchorRect.left, viewportWidth - menuRect.width - margin));
+          let top = anchorRect.bottom + 6;
+          if (top + menuRect.height > viewportHeight - margin) {
+            top = Math.max(margin, anchorRect.top - menuRect.height - 6);
+          }
+          menu.style.position = "fixed";
+          menu.style.left = Math.round(left) + "px";
+          menu.style.top = Math.round(top) + "px";
+          menu.style.maxHeight = Math.max(120, viewportHeight - top - margin) + "px";
+        };
+        const anchor = this.#findAnchor(ownerTarget, anchorId);
+        if (!anchor) throw new KernelError("ENOENT", "Anchored Menu target is no longer available");
+        host.dataset.popupAnchored = "true";
+        host.style.background = "transparent";
+        host.style.display = "block";
+        host.style.padding = "0";
+        host.style.pointerEvents = "none";
+        reposition();
+        if (state.closed) throw new KernelError("ESTALE", "Menu anchor was removed while opening");
+        view?.addEventListener?.("resize", reposition);
+        view?.addEventListener?.("scroll", reposition, true);
+        const MutationObserverCtor = view?.MutationObserver;
+        const mutationObserver = MutationObserverCtor ? new MutationObserverCtor(reposition) : null;
+        mutationObserver?.observe(ownerTarget, { childList: true, subtree: true });
+        const ResizeObserverCtor = view?.ResizeObserver;
+        const resizeObserver = ResizeObserverCtor ? new ResizeObserverCtor(reposition) : null;
+        resizeObserver?.observe(anchor);
+        resizeObserver?.observe(menu);
+        state.disposeAnchorPosition = () => {
+          view?.removeEventListener?.("resize", reposition);
+          view?.removeEventListener?.("scroll", reposition, true);
+          mutationObserver?.disconnect();
+          resizeObserver?.disconnect();
+        };
+      }
+      queueMicrotask(() => (menu?.querySelector?.("[role=menuitem]:not(:disabled)") || host.querySelector?.(
         "button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])"
-      )?.focus?.());
+      ))?.focus?.());
       return handle;
     } catch (error) {
       this.closePopup(handle, session);
@@ -674,6 +793,11 @@ export class UiDesignPipeline {
       if (child.parentId === state.id) this.closePopup(child.handle, session);
     }
     state.closed = true;
+    this.#dispatchDesignEvent(state.ownerTarget, "baklava:design-dismiss", {
+      popupId: state.id, reason: state.closeReason || "closed", originalEvent: state.closeEvent || null
+    });
+    try { state.disposeAnchorPosition?.(); } catch {}
+    try { state.disposeOutsideDismiss?.(); } catch {}
     this.#disposeEditorFields(state.host, session);
     this.#popups.delete(state.id);
     this.#surfaces.delete(state.host);

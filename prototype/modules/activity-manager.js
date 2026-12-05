@@ -12,7 +12,7 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
-function validateActivityData(activity, data) {
+export function validateActivityData(activity, data) {
   const value = data === undefined || data === null ? {} : data;
   if (!isPlainObject(value)) throw appError("EINVAL", "Activity data must be a plain object");
   const schema = activity.inputSchema;
@@ -33,6 +33,9 @@ function validateActivityData(activity, data) {
     if (!valid) throw appError("EINVAL", "Invalid type for activity input: " + key);
     if (type === "string" && (item.length < descriptor.minLength || item.length > descriptor.maxLength)) {
       throw appError("EINVAL", "Activity input is outside string bounds: " + key);
+    }
+    if (type === "string" && descriptor.pattern && !new RegExp(descriptor.pattern).test(item)) {
+      throw appError("EINVAL", "Activity input does not match its declared pattern: " + key);
     }
     if ((type === "number" || type === "integer") &&
         (item < descriptor.minimum || item > descriptor.maximum)) {
@@ -410,6 +413,22 @@ export class ActivityManager {
     throw appError("ENOSYS", "Activity window lifecycle is unavailable");
   }
 
+  async backActivity(session) {
+    await this.#assertActive(session);
+    const surface = [...this.#surfaces.values()].find(item =>
+      item.processId === session?.processId
+    );
+    if (surface) return this.#closeSurface(surface.id, "back");
+    const screenMount = [...this.#screenMounts.values()].find(item =>
+      item.childSession.processId === session?.processId
+    );
+    if (screenMount) return this.#closeScreenMount(screenMount.id, "back");
+    if (typeof this.#windows.backProcess === "function") {
+      return this.#windows.backProcess(session?.processId);
+    }
+    return false;
+  }
+
   async embedActivity(callerSession, rawIntent, slotId, bounds) {
     await this.#assertActive(callerSession);
     const intent = normalizeIntent(rawIntent);
@@ -464,7 +483,7 @@ export class ActivityManager {
     const args = {
       activityId: activity.id,
       intent: { action: intent.action, mimeType: intent.mimeType, data },
-      origin: { appId: callerSession.appId, uid: callerSession.uid },
+      origin: { appId: callerSession.appId, uid: callerSession.uid, processId: callerSession.processId },
       embedded: true
     };
     // Same-package screens remain children of the hosting activity, preserving

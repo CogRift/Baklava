@@ -19,18 +19,18 @@ test("installed .bap apps publish desktop lifecycle events and expose only their
   assert.equal(events[0].app.id, app.id);
   assert.equal(app.entry, "code/main.js");
 
-  const source = env.modules.apps.readEntry(app.id, app.entry);
+  const source = await env.modules.apps.readEntry(app.id, app.entry);
   assert.match(source, /Hello from a \.bap application/);
-  assert.throws(() => env.modules.apps.readEntry(app.id, "manifest.json"),
+  await assert.rejects(env.modules.apps.readEntry(app.id, "manifest.json"),
     error => error.code === "EACCES");
   assert.deepEqual(env.systemServices.listInstalledModules(app.id), ["code/main.js"]);
-  assert.match(env.systemServices.readInstalledModule(app.id, "code/main.js"), /export/);
-  assert.throws(() => env.systemServices.readInstalledModule(app.id, "code/../manifest.json"),
+  assert.match(await env.systemServices.readInstalledModule(app.id, "code/main.js"), /export/);
+  await assert.rejects(env.systemServices.readInstalledModule(app.id, "code/../manifest.json"),
     error => error.code === "EINVAL");
-  assert.match(env.systemServices.readInstalledAsset(app.id, "assets/style.css"), /demo-app/);
-  assert.throws(() => env.systemServices.readInstalledAsset(app.id, "code/main.js"),
+  assert.match(await env.systemServices.readInstalledAsset(app.id, "assets/style.css"), /demo-app/);
+  await assert.rejects(env.systemServices.readInstalledAsset(app.id, "code/main.js"),
     error => error.code === "EINVAL");
-  assert.throws(() => env.systemServices.readInstalledAsset(app.id, "assets/../manifest.json"),
+  await assert.rejects(env.systemServices.readInstalledAsset(app.id, "assets/../manifest.json"),
     error => error.code === "EINVAL");
 
   await env.modules.apps.uninstall(app.id);

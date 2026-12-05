@@ -9,6 +9,7 @@ import { startPermissionsService } from "../priv-app/com.system.permissions/serv
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import { startLocalizationService } from "../priv-app/com.system.localization/service.js";
 import { ensureSystemPermissions } from "../modules/system-permissions.js";
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 class FakeElement {
   constructor(tagName, ownerDocument) {
@@ -100,15 +101,8 @@ test("Permission Center reads and revokes global system-package grants under the
   async function startSystemApp(appId, start) {
     const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
-    const session = env.kernel.createSession({
-      appId, uid: "system", sandboxMode: "strict"
-    });
-    for (const capability of manifest.bootstrapCapabilities) {
-      env.systemServices.grantCritical(session, capability);
-    }
-    const dispose = await start({
-      core: env.core, session, systemServices: env.systemServices
-    });
+    const session = await startSignedSystemProcess(env, appId, { processName: manifest.name });
+    const dispose = await start({ core: env.core, session, systemServices: env.systemServices });
     return { session, dispose };
   }
 
@@ -122,12 +116,7 @@ test("Permission Center reads and revokes global system-package grants under the
     disposers.push(permissions.dispose);
 
     const graphManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
-    const graphSession = env.kernel.createSession({
-      appId: graphManifest.id, uid: "system", sandboxMode: "strict"
-    });
-    for (const capability of graphManifest.bootstrapCapabilities) {
-      env.systemServices.grantCritical(graphSession, capability);
-    }
+    const graphSession = await startSignedSystemProcess(env, graphManifest.id, { processName: graphManifest.name });
     const ensureRequest = ensureSystemPermissions(
       env.core, graphSession, ["system-api.dynarouter.edit"],
       { timeoutMs: 1000, pollMs: 50 }
@@ -213,15 +202,8 @@ test("Permission Center boots and renders its application list without waiting f
   async function startSystemApp(appId, start) {
     const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
-    const session = env.kernel.createSession({
-      appId, uid: "system", sandboxMode: "strict"
-    });
-    for (const capability of manifest.bootstrapCapabilities) {
-      env.systemServices.grantCritical(session, capability);
-    }
-    const dispose = await start({
-      core: env.core, session, systemServices: env.systemServices
-    });
+    const session = await startSignedSystemProcess(env, appId, { processName: manifest.name });
+    const dispose = await start({ core: env.core, session, systemServices: env.systemServices });
     return { session, dispose };
   }
 
@@ -263,8 +245,7 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
   async function startSystemApp(appId, start) {
     const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
     assert.ok(manifest, appId);
-    const session = env.kernel.createSession({ appId, uid: "system", sandboxMode: "strict" });
-    for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
+    const session = await startSignedSystemProcess(env, appId, { processName: manifest.name });
     const dispose = await start({ core: env.core, session, systemServices: env.systemServices });
     disposers.push(dispose);
     return session;
@@ -277,7 +258,8 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
       id: "ui.security-switch.demo", name: "Security Switch Demo", requested: ["audio.out.speaker"]
     });
     const app = await env.core.installer.install(packageFile, true, {
-      mode: "quarantine", distribution: "user", ownerUid: "local", privilegeLevel: "privileged"
+      mode: "quarantine", distribution: "user", ownerUid: "local", privilegeLevel: "privileged",
+      privilegeConfirmed: true
     });
     const oldSession = env.kernel.createSession({ appId: app.id, uid: "local" });
 

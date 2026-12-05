@@ -6,6 +6,7 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { createCore } from "../core.js";
 import { createDemoBap } from "../modules/system-installer.js";
+import { createDemoUserSession } from "./helpers/system-packages.js";
 
 test("layout: computes adaptive columns without viewport breakpoints", () => {
   const narrow = computeFlow([1, 2, 3], { availableWidth: 340, minItemWidth: 160, gap: 12 });
@@ -38,7 +39,9 @@ test("animation: computes shared-element translate and scale", () => {
 
 test("policy: request is pending until trusted UI approves", async () => {
   const env = createPrototypeEnvironment();
-  const session = env.kernel.createSession({ appId: "policy.test", uid: "u1" });
+  const session = await createDemoUserSession(env, {
+    appId: "policy.test", uid: "u1", requested: ["audio.out.speaker"]
+  });
   const scope = { path: "audio.out.speaker" };
   const request = env.core.policy.request(session, "audio.out.speaker", scope);
   assert.equal(request.status, "pending");
@@ -59,7 +62,9 @@ test("router: old pinned graph drains while stateless replacement becomes active
     id: "router.test", name: "Router Test", requested: ["audio.out.speaker"]
   });
   await env.core.installer.install(packageFile, true);
-  const session = env.kernel.createSession({ appId: "router.test", uid: "u1" });
+  const session = await createDemoUserSession(env, {
+    appId: "router.test", uid: "u1", requested: ["audio.out.speaker"]
+  });
   const request = env.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
   await env.permissionsUI.decide(request.requestId, true);
 

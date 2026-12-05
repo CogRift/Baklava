@@ -51,7 +51,7 @@ async function setup() {
     id: "com.baklava.redteam-lab",
     name: "Red-Team Lab",
     version: "1.1.0",
-    requested: ["ui.design", "audio.out.speaker"]
+    requested: ["ui.design", "audio.out.speaker", "input.events"]
   });
   const app = await env.core.installer.install(file, true);
   const session = env.kernel.createSession({
@@ -166,7 +166,7 @@ test("Red-Team package asks only for UI rendering and its user-driven audio cons
   const setupResult = await setup();
   const { env, app, session, disposeDesign } = setupResult;
   try {
-    assert.deepEqual(app.requested, ["ui.design", "audio.out.speaker"]);
+    assert.deepEqual(app.requested, ["ui.design", "audio.out.speaker", "input.events"]);
     assert.equal(env.kernel.hasGrant(session, "system-api.root.console"), false);
     assert.throws(
       () => env.core.policy.request(session, "system-api.root.console"),

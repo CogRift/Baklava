@@ -142,10 +142,37 @@ try {
     let embeddedDisposals=0;
     const attachUx=(fixture,root)=>{
       const surfaces=new Map();
+      const documents=new Map();
+      fixture.documents=documents;
+      let documentSequence=0;
+      fixture.core.documents={
+        async open(path,target){
+          if(!target||target.appId!=='com.baklava.files'||target.activityId!=='editor'||target.distribution!=='user'||target.ownerUid!=='local')throw new Error('Document target identity was not exact');
+          const bytes=fixture.core.fs.files.get(path);
+          if(!bytes)throw makeError('ENOENT','Document source not found');
+          const documentId='doc-'+(++documentSequence).toString(16).padStart(32,'0');
+          documents.set(documentId,{path,original:bytes.slice(),working:null,writeBuffer:null,offset:0});
+          return {documentId,size:bytes.byteLength,chunkBytes:12*1024,readOnly:false};
+        },
+        async readChunk(documentId,offset,length){
+          const item=documents.get(documentId);if(!item)throw makeError('ESTALE');
+          const bytes=item.working||item.original;const end=Math.min(bytes.byteLength,offset+length);
+          return {documentId,size:bytes.byteLength,offset,nextOffset:end,eof:end===bytes.byteLength,data:bytes.slice(offset,end)};
+        },
+        async status(documentId){const item=documents.get(documentId);if(!item)throw makeError('ESTALE');return {documentId,size:(item.working||item.original).byteLength,dirty:Boolean(item.working)};},
+        async beginWrite(documentId,size){const item=documents.get(documentId);if(!item)throw makeError('ESTALE');item.writeBuffer=new Uint8Array(size);item.offset=0;return {size,chunkBytes:12*1024};},
+        async writeChunk(documentId,offset,data){const item=documents.get(documentId);if(!item||!item.writeBuffer||offset!==item.offset)throw makeError('EINVAL');item.writeBuffer.set(data,offset);item.offset+=data.byteLength;if(item.offset===item.writeBuffer.byteLength){item.working=item.writeBuffer;item.writeBuffer=null;}return {nextOffset:item.offset,complete:item.working!==null};},
+        async abortWrite(documentId){const item=documents.get(documentId);if(item){item.writeBuffer=null;item.offset=0;}return {aborted:true};},
+        async reset(documentId){const item=documents.get(documentId);if(!item)throw makeError('ESTALE');item.working=null;item.writeBuffer=null;item.offset=0;return {reset:true};},
+        async commit(documentId){const item=documents.get(documentId);if(!item)throw makeError('ESTALE');if(item.working)fixture.core.fs.files.set(item.path,item.working.slice());item.original=(item.working||item.original).slice();item.working=null;return {saved:true,size:item.original.byteLength};},
+        async close(documentId){documents.delete(documentId);return {closed:true};}
+      };
       const activityBridge={
         async embedActivity(_session,intent,slotId,bounds){
           if(intent.appId!=='com.baklava.files'||intent.activityId!=='editor')throw new Error('Unexpected embedded activity intent');
-          if(Object.keys(intent.data||{}).sort().join(',')!=='name,path,size')throw new Error('Editor intent data shape is not bounded');
+          const dataKeys=Object.keys(intent.data||{}).sort();
+          if(dataKeys.join(',')!=='documentId,name,readOnly,size' && dataKeys.join(',')!=='binary,documentId,name,readOnly,size')throw new Error('Editor intent must contain only an opaque document ID and bounded metadata');
+          if(typeof intent.data.documentId!=='string'||intent.data.path!==undefined)throw new Error('Editor received a source path instead of an opaque document ID');
           const slot=root.querySelector('[data-ux-slot="end"]');
           if(!slot)throw new Error('UX editor slot was not created');
           const childRoot=document.createElement('div');childRoot.className='files-editor-test-mount';
@@ -167,7 +194,7 @@ try {
         activities:activityBridge,
         session:{appId:'com.baklava.files',uid:'local',processId:'files-parent'}
       });
-      fixture.core.defaults={async get(role){return role==='text-editor'?{appId:'com.baklava.files',activityId:'editor'}:null;}};
+      fixture.core.defaults={async get(role){return role==='text-editor'?{appId:'com.baklava.files',activityId:'editor',distribution:'user',ownerUid:'local'}:null;}};
       fixture.core.ux=Object.freeze({...layout,
         async openDialog(...args){return fixture.core.design.openDialog(...args);},
         onEvent(listener){return fixture.core.design.onEvent(listener);}
@@ -204,6 +231,9 @@ try {
     await until(()=>decoder.decode(fs.files.get('home/notes.txt'))==='saved through embedded activity\\n','chunked editor save');
     if(embeddedMounts!==1)throw new Error('Expected exactly one embedded editor activity');
     await wait(50); // embedActivity resolves after the child mount handshake.
+    textarea.value='pending unsaved change\\n';
+    textarea.dispatchEvent(new Event('input',{bubbles:true}));
+    await until(()=>[...fixture.documents.values()].some(item=>item.working && decoder.decode(item.working)==='pending unsaved change\\n'),'live working-copy staging');
 
     root.querySelector('[data-location="own"]').click();
     await until(()=>fixture.popupOpenCalls===1,'navigation unsaved-editor confirmation');

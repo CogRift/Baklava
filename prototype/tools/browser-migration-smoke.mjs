@@ -113,7 +113,9 @@ try {
     const env=createPrototypeEnvironment({documentRef:null,durableStateStore:store});
     await env.ready;
     const packageFile=await createDemoBap(env.systemServices);
-    const installed=await env.core.installer.install(packageFile,true);
+    const installed=await env.core.installer.install(packageFile,true,{
+      mode:'isolation',distribution:'user',ownerUid:'smoke-user'
+    });
     await env.systemServices.setAppPermission('demo.speaker','audio.out.speaker',true,{path:'speaker'},'smoke-user');
     await env.systemServices.setAppPermission('demo.speaker','files.user.read',true,{path:'app-data',mode:'read'},'smoke-user');
     await env.systemServices.setAppPermission('demo.speaker','files.user.write',true,{path:'app-data',mode:'write'},'smoke-user');
@@ -126,7 +128,7 @@ try {
     await appLease.release(); await userLease.release();
     const multiLeaseCommitted=(await store.get('smoke/multi-lease/a'))?.owner==='app' &&
       (await store.get('smoke/multi-lease/b'))?.owner==='user';
-    const session=env.kernel.createSession({appId:'demo.speaker',uid:'smoke-user',sandboxMode:'standard'});
+    const session=env.kernel.createSession({appId:'demo.speaker',uid:'smoke-user',packageDistribution:'user',sandboxMode:'standard'});
     await env.core.fs.mkdir(session,'profiles');
     await env.core.fs.writeFile(session,'profiles/settings.json',JSON.stringify({theme:'dark',generation:7}));
     await env.core.fs.symlink(session,'settings.json','profiles/current');
@@ -139,13 +141,13 @@ try {
         {op:'copy',from:'profiles/settings.json',to:'profiles/settings.v2.json'}
       ]}
     });
-    const updated=await env.core.installer.update(updatePackage,true);
+    const updated=await env.core.installer.update(updatePackage,true,'smoke-user','user');
     await env.kernel.flushAuditJournal();
     const auditBeforeReload=env.kernel.auditJournalStatus;
     const registryKey=await store.getOrCreateCryptoKey('security/app-registry-hmac-v1',crypto);
     const grantKey=await store.getOrCreateCryptoKey('security/permission-grant-hmac-v1',crypto);
     await store.close();
-    return {id:installed.id,version:installed.version,updatedVersion:updated.version,registryKeyExtractable:registryKey.extractable,grantKeyExtractable:grantKey.extractable,fsync,fsNodes:(await store.list('fs/users/smoke-user/demo.speaker/')).length,multiLeaseCommitted,auditBeforeReload};
+    return {id:installed.id,version:installed.version,updatedVersion:updated.version,registryKeyExtractable:registryKey.extractable,grantKeyExtractable:grantKey.extractable,fsync,fsNodes:(await store.list('fs/users/smoke-user/user/smoke-user/demo.speaker/')).length,multiLeaseCommitted,auditBeforeReload};
   })()`);
   await call("Page.reload", { ignoreCache: true });
   await new Promise(resolve => setTimeout(resolve, 1200));
@@ -155,27 +157,29 @@ try {
     const store=new IndexedDbDurableStateStore({dbName:'${appDatabase}',version:3});
     const env=createPrototypeEnvironment({documentRef:null,durableStateStore:store});
     await env.ready;
-    const apps=env.systemServices.listInstalledApps();
-    const entry=apps.length===1?env.systemServices.readInstalledEntry(apps[0].id,apps[0].entry):null;
+    const apps=env.systemServices.listInstalledApps('smoke-user');
+    const entry=apps.length===1?await env.systemServices.readInstalledEntry(apps[0].id,apps[0].entry,'smoke-user','user'):null;
     if(apps.length!==1||apps[0].id!=='demo.speaker'||!entry?.includes('Hello from a .bap')) throw new Error('Persistent BAP registry did not recover: '+JSON.stringify(apps));
-    const session=env.kernel.createSession({appId:'demo.speaker',uid:'smoke-user',sandboxMode:'standard'});
+    const session=env.kernel.createSession({appId:'demo.speaker',uid:'smoke-user',packageDistribution:'user',sandboxMode:'standard'});
     const speakerGrantAfterUpdate=env.kernel.hasGrant(session,'audio.out.speaker',{path:'speaker'});
     const newCapabilityAutoGranted=env.kernel.hasGrant(session,'ui.design');
     const grantRestored=env.kernel.hasGrant(session,'files.user.read',{path:'app-data',mode:'read'});
-    const fileValue=JSON.parse(new TextDecoder().decode(await env.core.fs.readFile(session,'profiles/settings.json')));
-    const migratedFile=JSON.parse(new TextDecoder().decode(await env.core.fs.readFile(session,'profiles/settings.v2.json')));
-    const linkValue=JSON.parse(new TextDecoder().decode(await env.core.fs.readFile(session,'profiles/current')));
-    const linkTarget=await env.core.fs.readlink(session,'profiles/current');
-    const fifoType=(await env.core.fs.lstat(session,'ipc.pipe')).type;
-    const directoryType=(await env.core.fs.stat(session,'profiles')).type;
+    const checked=async(label,operation)=>{try{return await operation();}catch(error){throw new Error(label+': '+(error?.code||'')+' '+(error?.message||String(error)));}};
+    const fileValue=JSON.parse(new TextDecoder().decode(await checked('read settings.json',()=>env.core.fs.readFile(session,'profiles/settings.json'))));
+    const migratedFile=JSON.parse(new TextDecoder().decode(await checked('read settings.v2.json',()=>env.core.fs.readFile(session,'profiles/settings.v2.json'))));
+    const linkValue=JSON.parse(new TextDecoder().decode(await checked('read symlink target',()=>env.core.fs.readFile(session,'profiles/current'))));
+    const linkTarget=await checked('readlink current',()=>env.core.fs.readlink(session,'profiles/current'));
+    const fifoType=(await checked('lstat fifo',()=>env.core.fs.lstat(session,'ipc.pipe'))).type;
+    const directoryType=(await checked('stat profiles directory',()=>env.core.fs.stat(session,'profiles'))).type;
     const grantRevoked=!speakerGrantAfterUpdate && !newCapabilityAutoGranted;
     await env.kernel.flushAuditJournal();
     const auditStatus=env.kernel.auditJournalStatus;
-    await env.core.installer.uninstall('demo.speaker');
-    const remaining=env.systemServices.listInstalledApps().length;
+    await env.core.installer.uninstall('demo.speaker','smoke-user','user');
+    const remaining=env.systemServices.listInstalledApps('smoke-user').length;
     const fsRecordsAfterUninstall=(await store.list('fs/users/')).length;
     await store.clear(); await store.close();
-    await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase('${appDatabase}');request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(new Error('App registry smoke database deletion was blocked'));});
+    // The smoke database name is unique per run. Closing the store is enough;
+    // IndexedDB may still have the Kernel's internal connection during teardown.
     return {restored:apps[0].id,version:apps[0].version,entryBytes:entry.length,grantRestored,grantRevoked,fileValue,migratedFile,linkValue,linkTarget,fifoType,directoryType,fsRecordsAfterUninstall,remainingAfterUninstall:remaining,auditStatus};
   })()`);
   if (appFirst?.id !== "demo.speaker" || appFirst?.version !== "1.0.0" || appFirst?.updatedVersion !== "2.0.0" ||

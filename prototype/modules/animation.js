@@ -59,6 +59,10 @@ function cancelOpenTransition(dialog) {
 }
 
 export async function transitionPopup(source, dialog, { duration = 260 } = {}) {
+  if (dialog?.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    if (!dialog.open) dialog.showModal?.();
+    return;
+  }
   if (!source || !dialog || typeof source.getBoundingClientRect !== "function") {
     throw new TypeError("source and dialog elements are required");
   }
@@ -119,6 +123,10 @@ export async function transitionPopup(source, dialog, { duration = 260 } = {}) {
 
 export async function closePopup(dialog, { duration = 180 } = {}) {
   if (!dialog?.open) return;
+  if (dialog.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    dialog.close?.();
+    return;
+  }
   cancelOpenTransition(dialog);
   const spring = springKeyframes({ from: 1, to: 0, duration, stiffness: 210, damping: 24, mass: 1 });
   const animation = dialog.animate(spring.map(frame => ({
@@ -164,6 +172,7 @@ export async function transitionSharedElement(snapshot, target, {
   duration = 320
 } = {}) {
   const body = documentRef?.body || documentRef?.documentElement;
+  if (documentRef?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return false;
   if (!snapshot?.clone || !target || typeof target.getBoundingClientRect !== "function" ||
       typeof target.animate !== "function" || typeof snapshot.clone.animate !== "function" ||
       !body?.appendChild) return false;

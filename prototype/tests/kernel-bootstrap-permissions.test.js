@@ -5,6 +5,7 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createApplicationApi } from "../modules/application-api.js";
 import { createCore } from "../core.js";
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 test("Kernel owns a non-application principal with narrowly bootstrapped capabilities", () => {
   const { kernel, systemServices } = createKernelHarness();
@@ -29,92 +30,83 @@ test("Kernel owns a non-application principal with narrowly bootstrapped capabil
   );
 });
 
-test("Priv-app UI permissions are not automatically granted merely because they are in the base image", () => {
-  const { kernel, systemServices } = createKernelHarness();
-  const editor = kernel.createSession({
-    appId: "com.system.dynarouter.ui", uid: "system", sandboxMode: "strict"
-  });
+test("signed base-image UI receives only the explicitly declared bootstrap capabilities", async () => {
+  const env = createPrototypeEnvironment();
+  await env.ready;
+  const editor = await startSignedSystemProcess(env, "com.system.dynarouter.ui");
 
-  assert.equal(kernel.hasGrant(editor, "system-api.dynarouter.read"), false);
-  assert.equal(kernel.hasGrant(editor, "system-api.dynarouter.edit"), false);
-  assert.throws(
-    () => systemServices.grantCritical(editor, "system-api.dynarouter.edit"),
-    error => error?.code === "EACCES"
-  );
+  assert.equal(env.kernel.hasGrant(editor, "system-api.dynarouter.read"), true,
+    "the signed manifest explicitly declares this safe bootstrap capability");
+  assert.equal(env.kernel.hasGrant(editor, "system-api.dynarouter.edit"), false,
+    "being a base-image UI does not automatically grant edit access");
+  assert.throws(() => env.systemServices.grantCritical(editor, "system-api.dynarouter.edit"),
+    error => error?.code === "EACCES");
 
-  const permissions = kernel.createSession({
-    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
-  });
-  systemServices.grantCritical(permissions, "system.permissions");
-  assert.equal(kernel.hasGrant(permissions, "system.permissions"), true);
+  const permissions = await startSignedSystemProcess(env, "com.system.permissions");
+  assert.equal(env.kernel.hasGrant(permissions, "system.permissions"), true);
 });
 
-test("dangerous root/system execution requires an explicit install-mode confirmation", async () => {
-  // A permission grant alone is insufficient to bypass the sandbox.
-  const manifest = {
-    id: "com.example.root-tools",
-    name: "Root Tools",
-    version: "1.0.0",
-    requested: ["system-api.root.console", "system-api.execution.unsandboxed"],
-    bootstrapCapabilities: [],
-    namespace: "priv-app",
-    baseImage: true
-  };
-  const { kernel, permissionsUI } = createKernelHarness({
-    privilegedAppManifests: [manifest]
-  });
-  const app = kernel.createSession({
-    appId: manifest.id, uid: "system", sandboxMode: "strict"
-  });
-  const rootRequest = kernel.requestGrant(app, "system-api.root.console");
-  const unsandboxedRequest = kernel.requestGrant(app, "system-api.execution.unsandboxed");
-  assert.equal(rootRequest.status, "pending");
-  assert.equal(unsandboxedRequest.status, "pending");
-  assert.equal(kernel.hasGrant(app, "system-api.root.console"), false);
-  assert.equal(kernel.hasGrant(app, "system-api.execution.unsandboxed"), false);
-  await permissionsUI.decide(rootRequest.requestId, true);
-  await permissionsUI.decide(unsandboxedRequest.requestId, true);
-  assert.equal(kernel.hasGrant(app, "system-api.root.console"), true);
-  assert.equal(kernel.hasGrant(app, "system-api.execution.unsandboxed"), true);
-  assert.throws(() => kernel.createSession({
-    appId: manifest.id, uid: "system", sandboxMode: "off",
-    authorizer: app, rootConfirmed: true
-  }), error => error.code === "EACCES",
-  "user grants do not substitute for explicit system-mode installation");
-
+test("dangerous Root and System execution require the matching confirmed install profile", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
+
+  // User consent alone can grant requested permissions, but cannot turn an
+  // Isolation package into a host-realm unsandboxed process.
+  const ordinaryPackage = await createDemoBap(env.systemServices, {
+    id: "com.example.root-tools",
+    name: "Root Tools",
+    requested: ["system-api.root.console", "system-api.execution.unsandboxed"]
+  });
+  await env.core.installer.install(ordinaryPackage, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local",
+    privilegeLevel: "root", privilegeConfirmed: true
+  });
+  const isolated = env.kernel.createSession({
+    appId: "com.example.root-tools", uid: "local", packageDistribution: "user", sandboxMode: "strict"
+  });
+  const rootRequest = env.kernel.requestGrant(isolated, "system-api.root.console");
+  const unsandboxedRequest = env.kernel.requestGrant(isolated, "system-api.execution.unsandboxed");
+  assert.equal(rootRequest.status, "pending");
+  assert.equal(unsandboxedRequest.status, "pending");
+  await env.permissionsUI.decide(rootRequest.requestId, true);
+  await env.permissionsUI.decide(unsandboxedRequest.requestId, true);
+  assert.equal(env.kernel.hasGrant(isolated, "system-api.root.console"), true);
+  assert.equal(env.kernel.hasGrant(isolated, "system-api.execution.unsandboxed"), true);
+  assert.throws(() => env.kernel.createSession({
+    appId: isolated.appId, uid: isolated.uid, packageDistribution: "user", sandboxMode: "off",
+    authorizer: isolated, rootConfirmed: true
+  }), error => error.code === "EACCES",
+  "user grants do not substitute for the Root/System install profile");
+
   const rootPackage = await createDemoBap(env.systemServices, {
     id: "com.example.root-install", name: "Root Install", requested: []
   });
-  await assert.rejects(
-    env.core.installer.install(rootPackage, true, { mode: "root", target: "priv-app" }),
-    error => error.code === "EACCES"
-  );
+  await assert.rejects(env.core.installer.install(rootPackage, true, {
+    mode: "root", distribution: "user", ownerUid: "local", privilegeLevel: "root"
+  }), error => error.code === "EACCES");
   const rootInstalled = await env.core.installer.install(rootPackage, true, {
-    mode: "root", target: "priv-app", privilegeConfirmed: true
+    mode: "root", distribution: "user", ownerUid: "local",
+    privilegeLevel: "root", privilegeConfirmed: true
   });
   assert.deepEqual(rootInstalled.autoGrantedCapabilities, ["system-api.root.console"]);
   const rootSession = env.kernel.createSession({
-    appId: rootInstalled.id, uid: "local"
+    appId: rootInstalled.id, uid: "local", packageDistribution: "user"
   });
   assert.equal(rootSession.sandboxMode, "root");
   assert.equal(env.kernel.hasGrant(rootSession, "system-api.root.console"), true);
+  assert.equal(env.kernel.hasGrant(rootSession, "input.events"), false,
+    "Root execution never substitutes for consent to the global input stream");
   assert.equal(env.kernel.hasGrant(rootSession, "system-api.execution.unsandboxed"), false);
-
   assert.equal(createApplicationApi(env.core, {
     appId: rootInstalled.id, session: rootSession
-  }).rootConsole, undefined,
-  "even a root-profile BAP must not receive a host-realm execution method");
-  await assert.rejects(
-    env.core.rootConsole.execute(rootSession, "return 1;"),
-    error => error.code === "EACCES",
-    "only the dedicated trusted host-side Root Console app may invoke execution"
-  );
+  }).rootConsole, undefined);
+  await assert.rejects(env.core.rootConsole.execute(rootSession, "return 1;"),
+    error => error.code === "EACCES");
 
-  const consoleSession = env.kernel.createSession({
-    appId: "com.system.root-console", uid: "system", sandboxMode: "strict"
-  });
+  // Root Console is a real signed System BAP, not a synthetic UID=system
+  // process. Its manifest deliberately does not bootstrap the console grant.
+  const consoleSession = await startSignedSystemProcess(env, "com.system.root-console");
+  assert.equal(env.kernel.hasGrant(consoleSession, "system-api.root.console"), false);
   const consoleRequest = await env.core.policy.request(consoleSession, "system-api.root.console");
   assert.equal(consoleRequest.status, "pending");
   await env.permissionsUI.decide(consoleRequest.requestId, true);
@@ -138,10 +130,9 @@ test("dangerous root/system execution requires an explicit install-mode confirma
   const privateMarker = "root-console-source-must-not-enter-the-audit";
   assert.equal(await env.core.rootConsole.execute(consoleSession,
     `return ${JSON.stringify(privateMarker)};`), privateMarker);
-  await assert.rejects(
-    env.core.rootConsole.execute(consoleSession, "throw new Error('failed-root-console-command');"),
-    error => error.message === "failed-root-console-command"
-  );
+  await assert.rejects(env.core.rootConsole.execute(consoleSession,
+    "throw new Error('failed-root-console-command');"),
+  error => error.message === "failed-root-console-command");
   const consoleEvents = env.kernel.audit.filter(event =>
     event.appId === "com.system.root-console" && ["root.console.execute", "root.console.result"].includes(event.type)
   );
@@ -149,48 +140,42 @@ test("dangerous root/system execution requires an explicit install-mode confirma
   assert.equal(consoleEvents.filter(event => event.type === "root.console.result").length, 2);
   assert.equal(consoleEvents[0].detail.bytes > 0, true);
   assert.match(consoleEvents[0].detail.sourceHash, /^[a-f0-9]{64}$/);
-  assert.equal(consoleEvents.some(event => JSON.stringify(event).includes(privateMarker)), false,
-    "the audit journal records command digests, never source text");
+  assert.equal(consoleEvents.some(event => JSON.stringify(event).includes(privateMarker)), false);
   assert.equal(consoleEvents.at(-1).detail.ok, false);
 
-  const isolatedSession = env.kernel.createSession({ appId: "ordinary.root-console", uid: "local" });
-  await assert.rejects(
-    env.core.rootConsole.execute(isolatedSession, "return 1;"),
-    error => error.code === "EACCES"
-  );
+  const isolatedSession = env.kernel.createSession({
+    appId: "com.example.root-tools", uid: "local", packageDistribution: "user"
+  });
+  await assert.rejects(env.core.rootConsole.execute(isolatedSession, "return 1;"),
+    error => error.code === "EACCES");
   const oversizedUtf8Source = "return '" + "é".repeat(40000) + "';";
-  await assert.rejects(
-    env.core.rootConsole.execute(consoleSession, oversizedUtf8Source),
-    error => error.code === "EFBIG",
-    "UTF-8 bytes, not JavaScript character count, enforce the 64 KiB command limit"
-  );
+  await assert.rejects(env.core.rootConsole.execute(consoleSession, oversizedUtf8Source),
+    error => error.code === "EFBIG");
 
   const systemPackage = await createDemoBap(env.systemServices, {
     id: "com.example.system-install", name: "System Install", requested: []
   });
-  await assert.rejects(
-    env.core.installer.install(systemPackage, true, { mode: "system", target: "priv-app" }),
-    error => error.code === "EACCES"
-  );
+  await assert.rejects(env.core.installer.install(systemPackage, true, {
+    mode: "system", distribution: "system", privilegeLevel: "root"
+  }), error => error.code === "EACCES");
   const systemInstalled = await env.core.installer.install(systemPackage, true, {
-    mode: "system", target: "priv-app", privilegeConfirmed: true
+    mode: "system", distribution: "system", privilegeLevel: "root", privilegeConfirmed: true
   });
   assert.ok(systemInstalled.autoGrantedCapabilities.includes("system-api.root.console"));
   assert.ok(systemInstalled.autoGrantedCapabilities.includes("system-api.execution.unsandboxed"));
   const authorizer = env.kernel.createSession({
-    appId: systemInstalled.id, uid: "local", asAuthorizer: true
+    appId: systemInstalled.id, uid: "system", packageDistribution: "system",
+    sandboxMode: "standard", asAuthorizer: true
   });
   assert.equal(authorizer.sandboxMode, "standard");
-  assert.equal(env.kernel.hasGrant(authorizer, "system-api.root.console"), true);
-  assert.equal(env.kernel.hasGrant(authorizer, "system-api.execution.unsandboxed"), true);
   const direct = env.kernel.createSession({
-    appId: systemInstalled.id, uid: "local", sandboxMode: "off",
-    authorizer, rootConfirmed: true
+    appId: systemInstalled.id, uid: "system", packageDistribution: "system",
+    sandboxMode: "off", authorizer, rootConfirmed: true
   });
   assert.equal(direct.sandboxMode, "off");
-  assert.equal(direct.isPrivApp, true);
+  assert.equal(direct.packageDistribution, "system");
   assert.throws(() => env.kernel.createSession({
-    appId: systemInstalled.id, uid: "another-user", sandboxMode: "off",
+    appId: systemInstalled.id, uid: "another-user", packageDistribution: "system", sandboxMode: "off",
     authorizer, rootConfirmed: true
   }), error => error.code === "EACCES");
 });

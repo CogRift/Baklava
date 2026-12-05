@@ -58,10 +58,18 @@ test("isolation does not auto-grant defaults and persists in the ordinary User d
   assert.equal(app.distribution, "user");
   assert.equal(app.ownerUid, "local");
   assert.deepEqual(app.autoGrantedCapabilities, []);
+  assert.ok(app.requested.includes("input.events"), "input access remains requestable");
   assert.ok(await storage.get("packages-v2/users/local/apps/" + app.id + "/meta"));
 
   const session = env.kernel.createSession({ appId: app.id, uid: "local" });
   assert.equal(session.sandboxMode, "standard");
+  assert.equal(env.kernel.hasGrant(session, "input.events"), false,
+    "Isolation never grants global input access at installation");
+  const inputRequest = env.kernel.requestGrant(session, "input.events");
+  assert.equal(inputRequest.status, "pending");
+  await env.permissionsUI.decide(inputRequest.requestId, true);
+  assert.equal(env.kernel.hasGrant(session, "input.events"), true,
+    "only the explicit user decision grants input access");
   for (const capability of DEFAULT_INSTALL_PERMISSION_IDS) {
     assert.equal(env.kernel.hasGrant(session, capability), false, capability + " must not be auto-granted in isolation");
   }
@@ -75,6 +83,54 @@ test("isolation does not auto-grant defaults and persists in the ordinary User d
   await rebooted.ready;
   assert.equal(rebooted.core.apps.get(app.id)?.distribution, "user",
     "ordinary User packages must survive Kernel reconstruction");
+  const rebootedSession = rebooted.kernel.createSession({ appId: app.id, uid: "local" });
+  assert.equal(rebooted.kernel.hasGrant(rebootedSession, "input.events"), true,
+    "an explicitly approved input grant persists across Kernel reconstruction");
+});
+
+test("recovery revokes a legacy install-profile input grant but preserves no implicit access", async () => {
+  const storage = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await env.ready;
+  const file = await packageFor(env, "profiles.legacy-input-grant", ["input.events"]);
+  const app = await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+  });
+  const storageKey = `security/package-grants-v3/user/local/local/${app.id}/input.events`;
+  const legacyGrant = {
+    schema: "permission-grant-v3",
+    uid: "local",
+    appId: app.id,
+    distribution: "user",
+    ownerUid: "local",
+    capability: "input.events",
+    scope: {},
+    source: "install-profile",
+    grantedAt: Date.now()
+  };
+  const payload = new TextEncoder().encode(JSON.stringify({
+    schema: legacyGrant.schema,
+    uid: legacyGrant.uid,
+    appId: legacyGrant.appId,
+    distribution: legacyGrant.distribution,
+    ownerUid: legacyGrant.ownerUid,
+    capability: legacyGrant.capability,
+    scope: legacyGrant.scope,
+    source: legacyGrant.source,
+    grantedAt: legacyGrant.grantedAt
+  }));
+  const key = await storage.getOrCreateCryptoKey("security/permission-grant-hmac-v2", globalThis.crypto);
+  const signature = new Uint8Array(await globalThis.crypto.subtle.sign("HMAC", key, payload));
+  legacyGrant.seal = Array.from(signature, byte => byte.toString(16).padStart(2, "0")).join("");
+  await storage.commit([{ type: "put", key: storageKey, value: legacyGrant }]);
+
+  const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
+  await recovered.ready;
+  const session = recovered.kernel.createSession({ appId: app.id, uid: "local" });
+  assert.equal(await storage.get(storageKey), null,
+    "legacy install-profile input grants are deleted from durable storage");
+  assert.equal(recovered.kernel.hasGrant(session, "input.events"), false,
+    "a formerly automatic grant must not survive Kernel recovery");
 });
 
 test("elevated profile requires a warning acknowledgement and grants only manifest-requested capabilities", async () => {
@@ -98,12 +154,14 @@ test("elevated profile requires a warning acknowledgement and grants only manife
     privilegeConfirmed: true
   });
   assert.equal(installed.installMode, "elevated");
-  assert.deepEqual(installed.autoGrantedCapabilities, requested);
+  assert.deepEqual(installed.autoGrantedCapabilities, [...requested],
+    "elevated privilege does not auto-grant the sensitive input stream");
 
   const session = env.kernel.createSession({ appId: installed.id, uid: "local" });
   assert.equal(session.sandboxMode, "standard");
   assert.equal(env.kernel.hasGrant(session, "device.camera"), true);
   assert.equal(env.kernel.hasGrant(session, "audio.out.speaker"), true);
+  assert.equal(env.kernel.hasGrant(session, "input.events"), false);
   assert.equal(env.kernel.hasGrant(session, "files.user.read", {
     path: "app-data",
     mode: "read"

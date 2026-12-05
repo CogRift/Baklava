@@ -65,13 +65,16 @@ test("input API rejects access without the input.events grant", async () => {
   assert.equal(win.listeners.get("pointerdown"), undefined);
 });
 
-test("input.events is a managed application capability and is requested automatically", () => {
+test("input.events is requestable but sensitive and can never be auto-granted", () => {
   const permission = APP_PERMISSION_CATALOG.find(item => item.id === "input.events");
   assert.ok(permission);
   assert.equal(permission.managed, true);
   assert.equal(permission.scoped, false);
+  assert.equal(permission.dangerous, true);
+  assert.equal(permission.requiresExplicitConsent, true);
   assert.match(kernel, /declaredRequested\.add\("input\.events"\)/);
-  assert.match(kernel, /installMode !== "quarantine"\) autoGrantedCapabilities\.push\("input\.events"\)/);
-  assert.match(kernel, /nextMode !== "quarantine"\) autoGrantedCapabilities\.push\("input\.events"\)/);
+  assert.doesNotMatch(kernel, /autoGrantedCapabilities\.push\("input\.events"\)/);
+  assert.match(kernel, /capability === "input\.events"[\s\S]{0,260}explicit user permission grant/);
+  assert.match(kernel, /findAppPermission\(record\.capability\)\?\.requiresExplicitConsent === true && record\.source === "install-profile"/);
   assert.match(sandbox, /createInputApi\(window,\(\)=>api\.policy\?\.check\?\.\("input\.events"\)/);
 });

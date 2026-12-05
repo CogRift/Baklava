@@ -5,9 +5,9 @@ import { createPrototypeEnvironment } from "../bootstrap.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import {
   createDesignShowcase, Dialog, AnchoredDialog, Text, Select, Divider, Button, Column, Row,
-  SegmentedControl, CodeBlock, EditorField, NSwitch, Popup, VerticalSlider
+  SegmentedControl, CodeBlock, EditorField, NSwitch, Popup, VerticalSlider, Menu, MenuItem, MenuDivider
 } from "../modules/semantic-components.js";
-import { springKeyframes } from "../modules/animation.js";
+import { springKeyframes, transitionPopup, closePopup, transitionSharedElement } from "../modules/animation.js";
 import { UiDesignPipeline } from "../modules/ui-design.js";
 import { encodeRtosEnvelope } from "../modules/rtos-wire-format.js";
 import { graphSchema, createVisualGraph } from "../modules/graph-model.js";
@@ -240,6 +240,9 @@ class FakeElement {
     return selectors.some(item => {
       if (item === "*") return true;
       if (item === "[data-design-anchor]") return Boolean(this.dataset.designAnchor);
+      if (item === "[data-design-menu='true']") return this.dataset.designMenu === "true";
+      if (item === "[role=menuitem]:not(:disabled)") return this.attributes.role === "menuitem" && !this.disabled;
+      if (item === "[role=menuitem]") return this.attributes.role === "menuitem";
       if (item === "[data-system-ui-component='EditorField']") return this.dataset.systemUiComponent === "EditorField";
       if (item === "[data-editor-field-viewport]") return this.dataset.editorFieldViewport === "true";
       if (item === "[data-editor-field-extent]") return this.dataset.editorFieldExtent === "true";
@@ -294,6 +297,7 @@ class FakeElement {
     return !event.defaultPrevented;
   }
   getClientRects() { return [{}]; }
+  getBoundingClientRect() { return { left: 20, top: 20, right: 140, bottom: 56, width: 120, height: 36 }; }
   focus() { this.ownerDocument.activeElement = this; }
 }
 
@@ -907,6 +911,64 @@ test("System Design NSwitch validates and renders an accessible five-position co
   }
 });
 
+test("UX Menu renders semantic menu items, supports keyboard navigation and auto-dismisses after selection", async () => {
+  const tree = Menu({ label: "File actions", minWidth: 240 }, [
+    MenuItem({ label: "Rename", action: "file.rename", shortcut: "F2" }),
+    MenuItem({ label: "Delete", action: "file.delete", destructive: true }),
+    MenuDivider(),
+    MenuItem({ label: "Unavailable", action: "file.disabled", disabled: true })
+  ]);
+  assert.equal(tree.component, "Menu");
+  assert.equal(tree.props.label, "File actions");
+  assert.equal(tree.children.length, 4);
+  assert.throws(() => MenuItem({ label: "Invalid" }), /action identifier/);
+
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const owner = new FakeElement("main", documentRef);
+  documentRef.body.appendChild(owner);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  const actions = [];
+  const dismissed = [];
+  owner.addEventListener("baklava:design-action", event => actions.push(event.detail));
+  owner.addEventListener("baklava:design-dismiss", event => dismissed.push(event.detail));
+  try {
+    await design.render(Column([Button({ label: "Actions", action: "noop", anchorId: "file-actions" })]), owner, env.systemSession);
+    const popup = await design.openPopup(tree, owner, env.systemSession, {
+      modal: false, anchorId: "file-actions", dismissOnEscape: true, dismissOnOutside: true
+    });
+    const menu = documentRef.body.querySelector("[data-design-menu='true']");
+    assert.ok(menu);
+    assert.equal(menu.getAttribute("role"), "menu");
+    assert.equal(menu.getAttribute("aria-label"), "File actions");
+    const menuItems = menu.querySelectorAll("[role=menuitem]");
+    assert.equal(menuItems.length, 3);
+    assert.equal(menuItems[0].dataset.action, "file.rename");
+    assert.equal(menuItems[1].className.includes("is-destructive"), true);
+    assert.equal(menuItems[2].disabled, true);
+
+    const keyboard = { type: "keydown", target: menuItems[0], key: "ArrowDown", preventDefault() { this.prevented = true; } };
+    menu.dispatchEvent(keyboard);
+    assert.equal(keyboard.prevented, true);
+    assert.equal(documentRef.activeElement, menuItems[1]);
+
+    const selected = { type: "click", target: menuItems[0], isTrusted: true };
+    documentRef.dispatchEvent(selected);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].action, "file.rename");
+    assert.equal(actions[0].originalEvent, selected);
+    assert.equal(documentRef.body.querySelectorAll(".md3-popup-host").length, 0,
+      "selecting a menu item closes its popup without a separate app close call");
+    assert.equal(design.closePopup(popup, env.systemSession), false);
+    assert.equal(dismissed.length, 1);
+    assert.equal(dismissed[0].reason, "closed");
+    assert.equal(dismissed[0].popupId, popup.id);
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
+
 test("System Design popup API forwards trusted actions to its owner and supports nested popup embedding", async () => {
   const { env, dispose } = await createDesignEnvironment();
   const documentRef = new FakeDocument();
@@ -958,4 +1020,30 @@ test("System Design popup API forwards trusted actions to its owner and supports
     design.dispose();
     dispose?.();
   }
+});
+
+
+test("system transitions honor prefers-reduced-motion without starting Web Animations", async () => {
+  const view = { matchMedia: query => ({ matches: query === "(prefers-reduced-motion: reduce)" }) };
+  const documentRef = { defaultView: view, body: { appendChild() { throw new Error("must not create a transition clone"); } } };
+  let opened = 0;
+  let closed = 0;
+  const dialog = {
+    open: false,
+    ownerDocument: documentRef,
+    showModal() { this.open = true; opened++; },
+    close() { this.open = false; closed++; }
+  };
+  await transitionPopup(null, dialog);
+  assert.equal(opened, 1);
+  assert.equal(dialog.open, true);
+  await closePopup(dialog);
+  assert.equal(closed, 1);
+  assert.equal(dialog.open, false);
+  const animatedTarget = {
+    getBoundingClientRect() { return { left: 10, top: 10, width: 40, height: 40 }; },
+    animate() { throw new Error("must not animate reduced-motion target"); }
+  };
+  assert.equal(await transitionSharedElement({ clone: {}, rect: { left: 0, top: 0, width: 20, height: 20 } },
+    animatedTarget, { documentRef }), false);
 });

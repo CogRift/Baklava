@@ -63,13 +63,19 @@ const activityIntent = obj({
   mimeType: optional(str(128, 3)),
   data: optional(cloneable)
 }, [], false);
+const documentId = str(36, 36, "^doc-[a-f0-9]{32}$");
+const documentTarget = obj({
+  appId: str(64, 1, idPattern), activityId: str(64, 1, idPattern),
+  distribution: str(8, 4, "^(system|user)$"), ownerUid: str(64, 1, idPattern)
+}, ["appId", "activityId", "distribution", "ownerUid"], false);
 const designPopupId = str(64, 14, "^design-popup-[a-z0-9]+$");
 const designOptions = obj({
   modal: optional(bool),
   placement: optional(str(16, 1, "^(center|top|bottom)$")),
   dismissOnEscape: optional(bool),
   dismissOnOutside: optional(bool),
-  parentId: optional(designPopupId)
+  parentId: optional(designPopupId),
+  anchorId: optional(str(160, 1, "^[a-zA-Z0-9._:-]+$"))
 }, [], false);
 const activityBounds = obj({
   x: { type: "number", min: -16384, max: 16384 },
@@ -180,14 +186,15 @@ const schemas = {
 
   "activities.startActivity": [activityIntent],
   "activities.finishActivity": [optional(cloneable)],
+  "activities.back": [],
   "activities.embedActivity": [activityIntent, str(80, 1, "^[a-zA-Z0-9._-]+$"), activityBounds],
   "activities.updateEmbeddedSurface": [str(64, 1, "^surface-[0-9]+$"), activityBounds],
   "activities.unembedActivity": [str(64, 1, "^surface-[0-9]+$")],
 
-  "design.openPopup": [cloneable, optional(designOptions)],
-  "design.openDialog": [cloneable, optional(designOptions)],
-  "design.updatePopup": [designPopupId, cloneable],
-  "design.closePopup": [designPopupId],
+  "ux.openPopup": [cloneable, optional(designOptions)],
+  "ux.openDialog": [cloneable, optional(designOptions)],
+  "ux.updatePopup": [designPopupId, cloneable],
+  "ux.closePopup": [designPopupId],
 
   "policy.request": [str(128), optional(scope)],
   "policy.ensure": [str(128), optional(scope), optional(obj({
@@ -201,6 +208,16 @@ const schemas = {
   "network.status": [],
   "network.detachHandler": [str(64, 2, idPattern)],
 
+  "documents.open": [fsPath, documentTarget],
+  "documents.readChunk": [documentId, int(0, 16 * 1024 * 1024), optional(int(1, 12 * 1024))],
+  "documents.status": [documentId],
+  "documents.beginWrite": [documentId, int(0, 16 * 1024 * 1024)],
+  "documents.writeChunk": [documentId, int(0, 16 * 1024 * 1024), fsChunkBytes],
+  "documents.abortWrite": [documentId],
+  "documents.reset": [documentId],
+  "documents.commit": [documentId],
+  "documents.close": [documentId],
+
   "scopedStore.writeTemp": [str(81), union(str(1024 * 1024, 0), bytes)],
   "scopedStore.readTemp": [str(81)],
   "scopedStore.writeCache": [str(81), union(str(1024 * 1024, 0), bytes)],
@@ -211,7 +228,9 @@ const schemas = {
   "fs.beginRead": [fsPath],
   "fs.readChunk": [str(64, 1), int(0, 16 * 1024 * 1024), int(1, 12 * 1024)],
   "fs.closeRead": [str(64, 1)],
-  "fs.beginWrite": [fsPath, int(0, 16 * 1024 * 1024)],
+  "fs.beginWrite": [fsPath, int(0, 16 * 1024 * 1024),
+    optional(str(64, 64, "^[a-fA-F0-9]{64}$")),
+    optional(str(67, 67, "^v1:[a-fA-F0-9]{64}$"))],
   "fs.writeChunk": [str(64, 1), int(0, 16 * 1024 * 1024), fsChunkBytes],
   "fs.commitWrite": [str(64, 1)],
   "fs.abortWrite": [str(64, 1)],
@@ -268,11 +287,13 @@ export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
   "router.visualGraphRead", "router.visualGraphCommit", "router.toolboxNodes",
   "router.registerToolboxNodes", "router.registerNode", "router.unregisterNode", "router.unregisterToolboxNode", "router.unregisterGraphHandler",
   "router.detachPipelineNode", "router.executeGraph",
-  "activities.startActivity", "activities.finishActivity", "activities.embedActivity",
+  "activities.startActivity", "activities.finishActivity", "activities.back", "activities.embedActivity",
   "activities.updateEmbeddedSurface", "activities.unembedActivity",
-  "design.openPopup", "design.openDialog", "design.updatePopup", "design.closePopup",
+  "ux.openPopup", "ux.openDialog", "ux.updatePopup", "ux.closePopup",
   "policy.request", "policy.ensure", "policy.check", "policy.revoke",
   "network.request", "network.detachHandler",
+  "documents.open", "documents.readChunk", "documents.status", "documents.beginWrite", "documents.writeChunk",
+  "documents.abortWrite", "documents.reset", "documents.commit", "documents.close",
   "scopedStore.writeTemp", "scopedStore.readTemp",
   "scopedStore.writeCache", "scopedStore.readCache",
   "fs.readFile", "fs.writeFile", "fs.beginRead", "fs.readChunk", "fs.closeRead",

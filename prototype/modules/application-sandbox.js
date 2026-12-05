@@ -11,14 +11,14 @@ const MAX_RPC_CALLS_PER_SECOND = 120;
 
 const ALLOWED_APPLICATION_MODULES = new Set([
   "process", "layout", "animation", "vdom", "cache", "router", "apps", "policy",
-  "network", "scopedStore", "fs", "activities", "design", "ux", "defaults"
+  "network", "scopedStore", "fs", "activities", "ux", "defaults", "documents"
 ]);
 const APPLICATION_API_SURFACE_BINDER = Symbol.for("baklava.application.surface-binder");
 import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.10.0";
+} from "./application-rpc-schema.js?v=0.10.2";
 
 function errorRecord(error) {
   return {
@@ -214,6 +214,7 @@ ${cspMeta}
 <style>${safeStyles}</style>
 <style>
 html,body{width:100%;height:100%;margin:0;overflow:auto;background:var(--md-sys-color-surface,#121318);color:var(--md-sys-color-on-surface,#e8eaf0);color-scheme:dark}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0ms!important}}
 body{box-sizing:border-box}
 #baklava-app-root{min-height:100%;width:100%;box-sizing:border-box}
 </style>
@@ -278,6 +279,7 @@ function createActivityDomFacade(remote){
   return Object.freeze({
     startActivity:intent=>remote.startActivity(intent),
     finishActivity:result=>remote.finishActivity(result),
+    back:()=>remote.back(),
     async embedActivity(intent,container){
       if(!container||container.ownerDocument!==document||
           typeof container.getBoundingClientRect!=="function"){
@@ -471,15 +473,16 @@ function createApplicationEditorField(props = {}, children = []) {
 }
 
 /**
- * App-side Design facade. EditorField is represented as a semantic tree and
- * rendered by the host Design service; no DOM node or camera object crosses RPC.
+ * App-side UX facade. Popup lifecycle is owned by UX; Design remains the host
+ * semantic renderer. EditorField remains a serializable semantic tree.
  */
-function createApplicationDesignFacade(remoteDesign) {
-  if (!remoteDesign || typeof remoteDesign.openPopup !== "function" ||
-      typeof remoteDesign.openDialog !== "function" ||
-      typeof remoteDesign.updatePopup !== "function" ||
-      typeof remoteDesign.closePopup !== "function") {
-    throw new TypeError("Remote Design API is incomplete");
+function createApplicationUxFacade(remoteUx) {
+  if (!remoteUx || typeof remoteUx !== "object") {
+    throw new TypeError("Remote UX API is incomplete");
+  }
+  const popupMethods = ["openPopup", "openDialog", "updatePopup", "closePopup"];
+  if (!popupMethods.every(name => typeof remoteUx[name] === "function")) {
+    return Object.freeze({ api: remoteUx, dispatchDesignEvent() {} });
   }
   const listeners = new Set();
   const handles = new Map();
@@ -493,17 +496,17 @@ function createApplicationDesignFacade(remoteDesign) {
     }
     handles.delete(id);
     handleParents.delete(id);
-    return remoteDesign.closePopup(id);
+    return remoteUx.closePopup(id);
   };
   const open = async (method, tree, options = {}) => {
-    const result = await remoteDesign[method](tree, options);
+    const result = await remoteUx[method](tree, options);
     const id = String(result?.id || "");
-    if (!id) throw Object.assign(new Error("System Design returned an invalid popup handle"), { code: "EIO" });
+    if (!id) throw Object.assign(new Error("System UX returned an invalid popup handle"), { code: "EIO" });
     const handle = Object.freeze({
       id,
       async update(nextTree) {
-        if (!handles.has(id)) throw Object.assign(new Error("Design popup is closed"), { code: "ESTALE" });
-        return remoteDesign.updatePopup(id, nextTree);
+        if (!handles.has(id)) throw Object.assign(new Error("UX popup is closed"), { code: "ESTALE" });
+        return remoteUx.updatePopup(id, nextTree);
       },
       close() { return closeHandle(id); }
     });
@@ -511,21 +514,52 @@ function createApplicationDesignFacade(remoteDesign) {
     if (options?.parentId) handleParents.set(id, String(options.parentId));
     return handle;
   };
+  const forgetHandle = id => {
+    for (const [childId, parentId] of [...handleParents]) {
+      if (parentId === id) forgetHandle(childId);
+    }
+    handles.delete(id);
+    handleParents.delete(id);
+  };
   const dispatchDesignEvent = event => {
+    if (event?.type === "baklava:design-dismiss" && typeof event.popupId === "string") {
+      forgetHandle(event.popupId);
+    }
     for (const handler of [...listeners]) {
       try { handler(event); }
-      catch (error) { console.error("Application Design event handler failed", error); }
+      catch (error) { console.error("Application UX event handler failed", error); }
     }
   };
   const api = Object.freeze({
+    ...remoteUx,
     openPopup: (tree, options) => open("openPopup", tree, options),
     openDialog: (tree, options) => open("openDialog", tree, options),
+    openMenu: (tree, options = {}) => {
+      if (tree?.kind !== "component" || tree.component !== "Menu") {
+        return Promise.reject(new TypeError("openMenu requires a semantic Menu tree"));
+      }
+      const anchorId = options?.anchorId;
+      if (typeof anchorId !== "string" || !/^[a-zA-Z0-9._:-]{1,160}$/.test(anchorId)) {
+        return Promise.reject(new TypeError("openMenu requires an exact semantic button anchorId"));
+      }
+      return open("openPopup", tree, {
+        ...options,
+        modal: false, placement: "bottom", dismissOnEscape: true,
+        dismissOnOutside: true, anchorId
+      });
+    },
     updatePopup: (handle, tree) => {
       const id = resolveId(handle);
-      if (!handles.has(id)) return Promise.reject(Object.assign(new Error("Design popup is closed"), { code: "ESTALE" }));
-      return remoteDesign.updatePopup(id, tree);
+      if (!handles.has(id)) return Promise.reject(Object.assign(new Error("UX popup is closed"), { code: "ESTALE" }));
+      return remoteUx.updatePopup(id, tree);
     },
     closePopup: handle => closeHandle(resolveId(handle)),
+    async handleBack() {
+      const ids = [...handles.keys()];
+      const id = ids.at(-1);
+      if (!id) return false;
+      return closeHandle(id);
+    },
     editorField: createApplicationEditorField,
     openEditorField: (props = {}, children = [], options = {}) => {
       if (!options || typeof options !== "object" || Array.isArray(options)) {
@@ -537,7 +571,7 @@ function createApplicationDesignFacade(remoteDesign) {
       });
     },
     onEvent(handler) {
-      if (typeof handler !== "function") throw new TypeError("Design event subscriber must be a function");
+      if (typeof handler !== "function") throw new TypeError("UX event subscriber must be a function");
       listeners.add(handler);
       return () => listeners.delete(handler);
     }
@@ -590,28 +624,35 @@ function makeApi(shape,session,version,localeConfiguration){
   api.input=createInputApi(window,()=>api.policy?.check?.("input.events").then(Boolean));
   const remoteActivities=api.activities;
   if(api.activities)api.activities=createActivityDomFacade(api.activities);
-  if(api.design){
-    const facade=createApplicationDesignFacade(api.design);
-    api.design=facade.api;
+  if(api.ux){
+    const remoteUx=api.ux;
+    const facade=createApplicationUxFacade(remoteUx);
     dispatchDesignEvent=facade.dispatchDesignEvent;
+    if(remoteActivities){
+      const layoutApi=createUxLayoutSurface({
+        root:document.getElementById("baklava-app-root"),
+        remoteUx, activities:remoteActivities, session
+      });
+      api.ux=Object.freeze({ ...facade.api, ...layoutApi });
+    } else {
+      api.ux=facade.api;
+    }
+    // Compatibility alias only. New applications must use core.ux for popup lifecycle.
+    if(typeof api.ux.openPopup === "function") api.design=api.ux;
   }
-  if(api.ux && remoteActivities){
-    const layoutApi=createUxLayoutSurface({
-      root:document.getElementById("baklava-app-root"),
-      remoteUx:api.ux, activities:remoteActivities, session
-    });
-    api.ux=Object.freeze({
-      ...layoutApi,
-      ...(api.design?{
-        openPopup:(...args)=>api.design.openPopup(...args),
-        openDialog:(...args)=>api.design.openDialog(...args),
-        updatePopup:(...args)=>api.design.updatePopup(...args),
-        closePopup:(...args)=>api.design.closePopup(...args),
-        onEvent:(...args)=>api.design.onEvent(...args),
-        editorField:(...args)=>api.design.editorField(...args)
-      }: {})
-    });
-  }
+  const handleBackKeyDown = event => {
+    if (!event || event.defaultPrevented || event.isComposing || event.repeat) return;
+    const backKey = event.key === "Escape" || event.key === "BrowserBack" ||
+      (event.altKey && event.key === "ArrowLeft");
+    if (!backKey) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    Promise.resolve(api.ux?.handleBack?.()).then(handled => {
+      if (handled !== true) return api.activities?.back?.();
+      return true;
+    }).catch(error => console.warn("Application Back navigation failed", error));
+  };
+  document.addEventListener("keydown", handleBackKeyDown, true);
   updateAppLocale=localizer.update;
   return Object.freeze({api:Object.freeze(api),dispatchDesignEvent});
 }
@@ -984,8 +1025,8 @@ export async function mountSandboxedApplication({
   const activeDesignEvents = typeof api[APPLICATION_API_SURFACE_BINDER] === "function";
   if (activeDesignEvents) {
     for (const type of designEventTypes) root.addEventListener(type, forwardDesignEvent);
-    const design = api[APPLICATION_API_SURFACE_BINDER]({ root, session });
-    boundApi = Object.freeze({ ...api, design });
+    const uxSurface = api[APPLICATION_API_SURFACE_BINDER]({ root, session });
+    boundApi = Object.freeze({ ...api, ux: Object.freeze({ ...api.ux, ...uxSurface }) });
     boundApiShape = createApplicationApiShape(boundApi);
   }
   const closeBroker = createApplicationRpcBroker({

@@ -25,8 +25,22 @@ function attachWorkerListeners(worker, onMessage, onError, onExit) {
   worker.onerror = event => onError(event.error || new Error(event.message || "Worker error"));
 }
 
-function makeKernelError(code, message) {
-  return new KernelError(code, message);
+async function settleMapWithLimit(items, limit, mapper) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      try {
+        results[index] = { status: "fulfilled", value: await mapper(items[index], index) };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  });
+  await Promise.all(runners);
+  return results;
 }
 
 /**
@@ -49,6 +63,7 @@ export class RtosRouterRuntime {
   #nextCall = 1;
   #watchdogMs;
   #callTimeoutMs;
+  #maxConcurrentBoots;
   #maxPayloadBytes;
   #deferredResponseBytes = 0;
   #maxDeferredResponseBytes = 64 * 1024 * 1024;
@@ -64,8 +79,9 @@ export class RtosRouterRuntime {
     dispatcher,
     WorkerCtor = globalThis.Worker,
     workerFactory = null,
-    watchdogMs = 15000,
+    watchdogMs = 3000,
     callTimeoutMs = 5000,
+    maxConcurrentBoots = 2,
     maxPayloadBytes = 32 * 1024,
     setTimeoutFn = globalThis.setTimeout,
     clearTimeoutFn = globalThis.clearTimeout,
@@ -86,6 +102,9 @@ export class RtosRouterRuntime {
     if (!Number.isInteger(callTimeoutMs) || callTimeoutMs < 10 || callTimeoutMs > 120000) {
       throw new RangeError("Invalid Router thread call watchdog");
     }
+    if (!Number.isInteger(maxConcurrentBoots) || maxConcurrentBoots < 1 || maxConcurrentBoots > 16) {
+      throw new RangeError("Router Worker boot concurrency must be within 1..16");
+    }
     if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 || maxPayloadBytes > 32 * 1024) {
       throw new RangeError("Router thread payload budget must be within 1..32768 bytes");
     }
@@ -95,6 +114,7 @@ export class RtosRouterRuntime {
     this.#WorkerCtor = WorkerCtor;
     this.#watchdogMs = watchdogMs;
     this.#callTimeoutMs = callTimeoutMs;
+    this.#maxConcurrentBoots = maxConcurrentBoots;
     this.#maxPayloadBytes = maxPayloadBytes;
     this.#setTimeout = setTimeoutFn === globalThis.setTimeout
       ? setTimeoutFn.bind(globalThis)
@@ -265,6 +285,12 @@ export class RtosRouterRuntime {
   #activateThread(thread) {
     if (thread.state !== "ready") throw new KernelError("EWORKER", "Cannot activate a non-ready Router thread");
     const previous = this.#threads.get(thread.routePath);
+    // Worker boots are asynchronous. An older generation may finish after a
+    // newer one and must never overwrite it merely because READY arrived later.
+    if (previous && previous.generation > thread.generation) {
+      this.#terminateThread(thread, new KernelError("ESTALE", "A newer Router generation is already active"));
+      throw new KernelError("ESTALE", "A newer Router generation is already active");
+    }
     this.#staged.delete(thread);
     this.#threads.set(thread.routePath, thread);
     if (previous && previous !== thread) {
@@ -292,9 +318,14 @@ export class RtosRouterRuntime {
     const allowedPaths = activePaths === null ? null : new Set(activePaths);
     const retained = allowedPaths === null ? active : active.filter(thread => allowedPaths.has(thread.routePath));
     const removed = allowedPaths === null ? [] : active.filter(thread => !allowedPaths.has(thread.routePath));
-    const stagedResults = await Promise.allSettled(retained.map(thread =>
+    // A generation briefly overlaps the old Workers with its staged replacements.
+    // Starting every replacement at once doubles the active Worker count and can
+    // starve module loading/WASM compilation on mobile browsers. Keep a small,
+    // bounded boot window; each route still gets an independent Worker and the
+    // generation remains invisible until the complete staging transaction commits.
+    const stagedResults = await settleMapWithLimit(retained, this.#maxConcurrentBoots, thread =>
       this.#scheduleStart(thread.session, { ...thread.descriptor, generation }, false)
-    ));
+    );
     const staged = stagedResults.filter(result => result.status === "fulfilled").map(result => result.value);
     const failed = stagedResults.flatMap((result, index) => result.status === "rejected"
       ? [{ routePath: retained[index].routePath, error: toError(result.reason) }]
@@ -323,6 +354,17 @@ export class RtosRouterRuntime {
           throw new KernelError("EWORKER", "A staged Router Worker stopped before generation commit");
         }
         const activeStaged = staged.filter(thread => thread.state === "ready");
+        // Validate every route before mutating the active map. A newer direct
+        // startPath may have won while this generation was staging; discovering
+        // that conflict halfway through the loop would otherwise leave a
+        // partially activated generation when the transaction rolls back.
+        const staleConflict = activeStaged.find(thread => {
+          const active = this.#threads.get(thread.routePath);
+          return active && active.generation > thread.generation;
+        });
+        if (staleConflict) {
+          throw new KernelError("ESTALE", "A newer Router generation is already active for " + staleConflict.routePath);
+        }
         const lateFailedPaths = new Set(lateFailures.map(thread => thread.routePath));
         const routesToRetire = [
           ...removedAtCommit,

@@ -46,6 +46,37 @@ export function Divider() {
   return node("Divider");
 }
 
+/** Accessible popup menu. Use core.ux.openMenu() and provide an anchorId from a Button. */
+export function Menu(props = {}, children = []) {
+  if (!Array.isArray(children) || children.length < 1 || children.length > 64) {
+    throw new TypeError("Menu requires 1–64 semantic menu items");
+  }
+  return node("Menu", {
+    label: String(props.label ?? "Actions"),
+    minWidth: Math.max(160, Math.min(360, Number(props.minWidth) || 220))
+  }, children);
+}
+
+/** A keyboard-navigable action inside a system-owned Menu. */
+export function MenuItem(props = {}) {
+  const action = String(props.action ?? "");
+  if (!/^[a-zA-Z][a-zA-Z0-9._:-]{0,95}$/.test(action)) {
+    throw new TypeError("MenuItem requires a valid action identifier");
+  }
+  return node("MenuItem", {
+    label: String(props.label ?? ""),
+    action,
+    appId: props.appId,
+    shortcut: props.shortcut ? String(props.shortcut).slice(0, 32) : "",
+    disabled: props.disabled === true,
+    destructive: props.destructive === true
+  });
+}
+
+export function MenuDivider() {
+  return node("MenuDivider");
+}
+
 /** Native select rendered with MD3 surface and outline tokens. */
 export function Select(props = {}) {
   const options = Array.isArray(props.options) ? props.options.map(item =>
@@ -179,7 +210,7 @@ export function AnchoredDialog(props = {}, children = []) {
 
 /**
  * System modal dialog. It is a semantic surface, not an app-created DOM overlay;
- * open it with `core.design.openDialog()` or embed it in `core.design.openPopup()`.
+ * open it with `core.ux.openDialog()` or embed it in `core.ux.openPopup()`.
  */
 export function Dialog(props = {}, children = []) {
   if (!Array.isArray(children)) throw new TypeError("Dialog children must be an array");
@@ -196,7 +227,7 @@ export function Dialog(props = {}, children = []) {
 
 /**
  * Popup container supplied by the system Design API. Popup instances may be
- * nested by passing a parent popup handle to `core.design.openPopup()`.
+ * nested by passing a parent popup handle to `core.ux.openPopup()`.
  */
 export function Popup(props = {}, children = []) {
   if (!Array.isArray(children)) throw new TypeError("Popup children must be an array");

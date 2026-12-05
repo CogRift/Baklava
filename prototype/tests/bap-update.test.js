@@ -210,6 +210,47 @@ test("failed final multi-lease update commit leaves old package and all user dat
   assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(next, "settings/v1.json")), "stable");
 });
 
+
+test("BAP data migration copy preserves its source and creates an independently sealed destination", async () => {
+  const store = new BlobReadTrackingStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });
+  await env.ready;
+  await installV1(env, "update.copy-preserves", "alice");
+  await grantFiles(env, "update.copy-preserves", "alice");
+  const session = env.kernel.createSession({
+    appId: "update.copy-preserves", uid: "alice", packageDistribution: "user"
+  });
+  await env.core.fs.mkdir(session, "profiles");
+  await env.core.fs.writeFile(session, "profiles/source.json", '{"kept":true}');
+  const sourceBefore = (await store.list("fs/users/alice/user/alice/update.copy-preserves/"))
+    .find(row => row.value?.path?.endsWith("/profiles/source.json"))?.value;
+  assert.ok(sourceBefore?.blobKey);
+
+  const candidate = await createDemoBap(env.systemServices, {
+    id: "update.copy-preserves", name: "Copy Preserves Source", version: "2.0.0",
+    dataMigration: {
+      fromVersion: "1.0.0", toVersion: "2.0.0",
+      operations: [{ op: "copy", from: "profiles/source.json", to: "profiles/destination.json" }]
+    }
+  });
+  await env.core.installer.update(candidate, true, "alice", "user");
+
+  const next = env.kernel.createSession({
+    appId: "update.copy-preserves", uid: "alice", packageDistribution: "user"
+  });
+  const source = new TextDecoder().decode(await env.core.fs.readFile(next, "profiles/source.json"));
+  const destination = new TextDecoder().decode(await env.core.fs.readFile(next, "profiles/destination.json"));
+  assert.equal(source, '{"kept":true}');
+  assert.equal(destination, source);
+  const descriptors = await store.list("fs/users/alice/user/alice/update.copy-preserves/");
+  const sourceAfter = descriptors.find(row => row.value?.path?.endsWith("/profiles/source.json"))?.value;
+  const destinationAfter = descriptors.find(row => row.value?.path?.endsWith("/profiles/destination.json"))?.value;
+  assert.ok(sourceAfter?.blobKey);
+  assert.ok(destinationAfter?.blobKey);
+  assert.notEqual(sourceAfter.blobKey, destinationAfter.blobKey,
+    "copy owns a separate content-addressed blob, not a shared mutable source");
+});
+
 test("update migration rejects missing sources or existing destinations before publishing the new package", async () => {
   const store = new MemoryDurableStateStore();
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });

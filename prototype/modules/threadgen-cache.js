@@ -18,6 +18,7 @@ export class ThreadgenCache {
   #services;
   #crypto;
   #version;
+  #keyLocks = new Map();
 
   constructor(systemServices, { cryptoProvider = globalThis.crypto, version = "prototype-1" } = {}) {
     this.#services = systemServices;
@@ -25,7 +26,27 @@ export class ThreadgenCache {
     this.#version = version;
   }
 
-  async loadOrRebuild({ appId, slot = "A", manifest, sources, compile }) {
+  async loadOrRebuild(options) {
+    const { appId, slot = "A" } = options;
+    const key = slot + ":" + appId;
+    // The durable compiled-artifact slot is a read/verify/delete/build/sign/write
+    // transaction. Serialize the whole transaction per key: otherwise concurrent
+    // generations can delete or replace each other's artifact between verification
+    // and publication, leaving a caller with a cache record for the wrong manifest.
+    const previous = this.#keyLocks.get(key) || Promise.resolve();
+    let release;
+    const lock = new Promise(resolve => { release = resolve; });
+    this.#keyLocks.set(key, lock);
+    await previous.catch(() => {});
+    try {
+      return await this.#loadOrRebuildLocked({ ...options, slot, appId });
+    } finally {
+      release();
+      if (this.#keyLocks.get(key) === lock) this.#keyLocks.delete(key);
+    }
+  }
+
+  async #loadOrRebuildLocked({ appId, slot = "A", manifest, sources, compile }) {
     const inputDigest = await sha256Hex(canonical({ manifest, sources, version: this.#version }), this.#crypto);
     const key = slot + ":" + appId;
     const cached = await this.#services.compiledGet(key);

@@ -345,6 +345,19 @@ export class WindowManager {
       content: record.content, activityLayer, activityId: entry?.activityId || null });
   }
 
+  async backProcess(processId) {
+    if (typeof processId !== "string" || !processId) return false;
+    const record = [...this.#windows.values()].find(item =>
+      !item.closing && !item.failed &&
+      item.activityStack?.at(-1)?.processSession?.processId === processId
+    );
+    if (!record) return false;
+    if (record.activityStack.length > 1) return this.popActivity(record.id);
+    if (typeof record.options?.onBack !== "function") return false;
+    await record.options.onBack();
+    return true;
+  }
+
   async pushActivity(windowId, appId, options = {}) {
     const record = this.#windows.get(windowId);
     const app = this.#apps.get(appId);

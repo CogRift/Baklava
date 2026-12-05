@@ -475,11 +475,17 @@ export class KernelRouter {
     const path = PATHS.get(pathId);
     if (!path) throw new KernelError("ENOENT", "Unknown route path");
     if (path.kind !== "line") throw new KernelError("EINVAL", "Map paths require attachMapBranch()");
-    if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
+    const registeredSystemProvider = path.systemProviders?.includes(session.appId) === true;
+    if (path.delegatedAuthorization && !registeredSystemProvider) {
+      await this.#services.auditDenied(session, "router.attach", pathId, "unregistered_delegated_provider");
+      throw new KernelError("EACCES", "Only the registered system provider app can attach this delegated route");
+    }
+    if (!path.delegatedAuthorization &&
+        !this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.attach", pathId, "capability_missing");
       throw new KernelError("EACCES", "Path capability is not granted");
     }
-    if (path.systemProviders && !path.systemProviders.includes(session.appId)) {
+    if (path.systemProviders && !registeredSystemProvider) {
       throw new KernelError("EACCES", "Only the registered system provider app can attach this route");
     }
     if (!handler || typeof handler.process !== "function") throw new KernelError("EINVAL", "Handler must implement process(frame)");

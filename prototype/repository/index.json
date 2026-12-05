@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T22:18:51.331Z",
+  "generatedAt": "2026-12-05T23:04:22.556Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -17,9 +17,9 @@
       "name": "Baklava Files",
       "description": "Secure user file manager for Baklava OS.",
       "category": "productivity",
-      "version": "1.0.13",
-      "filename": "com.baklava.files-1.0.13.bap",
-      "url": "/releases/com.baklava.files-1.0.13.bap",
+      "version": "1.0.15",
+      "filename": "com.baklava.files-1.0.15.bap",
+      "url": "/releases/com.baklava.files-1.0.15.bap",
       "systemPackage": false
     },
     {
@@ -87,7 +87,7 @@
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "filename": "com.system.app-manager.bap",
       "url": "/system-packages/com.system.app-manager.bap",
       "systemPackage": true
@@ -97,7 +97,7 @@
       "name": "Cache Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "filename": "com.system.cache.bap",
       "url": "/system-packages/com.system.cache.bap",
       "systemPackage": true
@@ -107,7 +107,7 @@
       "name": "Default Applications Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "filename": "com.system.defaults.bap",
       "url": "/system-packages/com.system.defaults.bap",
       "systemPackage": true
@@ -117,7 +117,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "filename": "com.system.design.bap",
       "url": "/system-packages/com.system.design.bap",
       "systemPackage": true
@@ -127,7 +127,7 @@
       "name": "Компактный рабочий стол",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "filename": "com.system.desktop.compact.bap",
       "url": "/system-packages/com.system.desktop.compact.bap",
       "systemPackage": true
@@ -137,7 +137,7 @@
       "name": "Рабочий стол Baklava",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "filename": "com.system.desktop.grid.bap",
       "url": "/system-packages/com.system.desktop.grid.bap",
       "systemPackage": true
@@ -147,7 +147,7 @@
       "name": "Graph Editor",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.3.18",
+      "version": "0.3.20",
       "filename": "com.system.dynarouter.ui.bap",
       "url": "/system-packages/com.system.dynarouter.ui.bap",
       "systemPackage": true
@@ -157,7 +157,7 @@
       "name": "Application Installer",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.10",
+      "version": "0.2.11",
       "filename": "com.system.installer.bap",
       "url": "/system-packages/com.system.installer.bap",
       "systemPackage": true
@@ -167,7 +167,7 @@
       "name": "Localization Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "filename": "com.system.localization.bap",
       "url": "/system-packages/com.system.localization.bap",
       "systemPackage": true
@@ -177,7 +177,7 @@
       "name": "Network Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "filename": "com.system.network.bap",
       "url": "/system-packages/com.system.network.bap",
       "systemPackage": true
@@ -187,7 +187,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.7",
+      "version": "0.2.8",
       "filename": "com.system.permissions.bap",
       "url": "/system-packages/com.system.permissions.bap",
       "systemPackage": true
@@ -197,7 +197,7 @@
       "name": "Resource Monitor",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.4",
+      "version": "0.2.5",
       "filename": "com.system.process-monitor.bap",
       "url": "/system-packages/com.system.process-monitor.bap",
       "systemPackage": true
@@ -207,7 +207,7 @@
       "name": "Root JavaScript Console",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "filename": "com.system.root-console.bap",
       "url": "/system-packages/com.system.root-console.bap",
       "systemPackage": true
@@ -217,7 +217,7 @@
       "name": "System Settings",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "filename": "com.system.settings.bap",
       "url": "/system-packages/com.system.settings.bap",
       "systemPackage": true
@@ -227,7 +227,7 @@
       "name": "UX Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.1",
+      "version": "0.1.6",
       "filename": "com.system.ux.bap",
       "url": "/system-packages/com.system.ux.bap",
       "systemPackage": true
@@ -237,7 +237,7 @@
       "name": "Громкость",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "filename": "com.system.volume.bap",
       "url": "/system-packages/com.system.volume.bap",
       "systemPackage": true
@@ -247,7 +247,7 @@
       "name": "Window Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "filename": "com.system.window-manager.bap",
       "url": "/system-packages/com.system.window-manager.bap",
       "systemPackage": true
@@ -257,7 +257,7 @@
       "name": "Window Manager UI",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "filename": "com.system.windows.bap",
       "url": "/system-packages/com.system.windows.bap",
       "systemPackage": true

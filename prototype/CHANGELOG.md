@@ -1,3 +1,80 @@
+## Unreleased — Input permission requires explicit consent
+
+- Removed `input.events` automatic grants from install, Elevated/Root/System profiles and package distribution moves. Input access now requires a separate user grant; signed system bootstrap cannot bypass this requirement.
+- Durable grants from the legacy `install-profile` path are revoked on recovery, while explicitly user-approved grants are retained. Rebuilt and re-signed all 18 base-image system packages with the corrected bootstrap policy.
+
+## Final verification — package identity, filesystem recovery and browser integration (2026-12-06)
+
+### Fixed and completed
+- Decoupled Kernel mutation serialization from the append-only HMAC audit writer. Permission decisions and filesystem mutations no longer block behind an unrelated audit-journal lease; audit events remain queued and `flushAuditJournal()` is available for durable checkpoints.
+- Enforced independent distribution, owner and privilege identities. Elevated requires `privilegeLevel=privileged`; Root requires `root`; System execution requires the global System package identity. Moving a package revokes old grants and recalculates the new identity's safe grants; Elevated/Root/System are reduced to Isolation and System bootstrap provenance is never inherited from a User relocation.
+- Revalidated permission decisions against package updates from another Kernel runtime, including a precise denial when an update removes the requested capability.
+- Fixed user-file recovery so `fsync` and reads resolve durable owner-qualified records after cold recovery. Invalid/missing/hash-mismatched blobs are quarantined under a fenced transaction and cannot be silently restored.
+- Fixed declarative data migration `copy`: destination receives an independent blob/descriptor while the source remains intact. Added a regression covering content and separate blob identity.
+- Migrated tests away from phantom app processes and unsigned/synthetic system fixtures. They now install actual signed User BAPs or publisher-signed System BAPs and grant only manifest-declared bootstrap capabilities.
+- Added `network.configure` as a distinct explicit permission for owned middleware in the shared system egress pipeline; it is separate from the per-origin/per-method `network.egress` grant.
+- Rebuilt Baklava Files 1.0.15 and signed UX Service 0.1.5 artifacts and refreshed package catalogues.
+
+### Verification
+- Prototype syntax check passed; full Node suite: **662/662 passed**.
+- Browser IndexedDB/VFS migration smoke passed, including reload, permission reconciliation, source-preserving copy, filesystem recovery and uninstall cleanup.
+- Activity browser smoke passed: cross-app embed, locale propagation and recursive disposal; zero runtime exceptions.
+- File Manager browser smoke passed: embedded editor, popup lifecycle, Root system-file save, stale-session handling and transfer cleanup.
+- Root project `npm run check` and `git diff --check` passed.
+
+## Unreleased — Delegated Kernel Router provider registration fix
+
+### Fixed
+- Fixed trusted system services failing with `EACCES: Path capability is not granted` while registering a delegated Router endpoint. A delegated path may now be attached without a synthetic user grant only by its exact `systemProviders` owner; unregistered apps remain denied.
+- Kept ordinary route registration capability-gated and preserved provider-side authorization for delegated calls.
+- Bumped the desktop → bootstrap → Kernel → Dynarouter module cache chain so a page reload cannot reuse the pre-fix provider-registration code.
+
+### Verification
+- Added a regression proving `com.system.ux` can attach `system.ux` without a user-facing permission and an unrelated app cannot attach the same route.
+- `npm run check --prefix prototype` and the focused Router/UX test set passed.
+
+## Unreleased — UX Document Broker, live editor staging and UX popup API
+
+### Implemented
+- Added bounded core.documents RPC methods backed by the signed UX Service: opaque document handles, canonical source resolution, target Activity/process binding, chunked reads/writes, 30-minute expiry and bounded in-memory working copies.
+- Reworked Files/editor integration: source paths stay in the Files/Kernel side; the embedded editor receives only documentId and bounded metadata. Editor changes stage into the isolated working copy after 220 ms; Files observes staged/saved state every 450 ms.
+- Added atomic source commit with owner-session Kernel authorization and both expected SHA-256 content hash and opaque file-object version checks inside the existing VFS fencing transaction. Conflicts include same-byte object replacement, return ESTALE, leave the external file untouched and preserve the staged copy. Canonical path pinning prevents a symlink retarget from redirecting commit.
+- Document Broker derives read-only mode from the source mount and exact current grants. The embedded Activity cannot bypass it with a forged intent flag; Kernel independently rechecks write permission at commit.
+- Reserved global snapshot memory and per-owner handle slots before asynchronous reads; concurrent opens cannot race past the 64 MiB/8-document quotas.
+- Files asks for discard confirmation only when the Broker reports staged unsaved changes; confirmed discard resets the isolated working copy before closing it.
+- Bound each document to exact owner/origin, target package identity, Activity ID, embedded intent and target process. Added manifest string-pattern validation so the doc handle format is checked at Activity launch/embedding.
+- Moved the public popup/dialog method surface to core.ux and ux.* RPC methods. UX owns opaque popup handles and nested cleanup; Design continues to render the semantic portal and controls.
+- Added Menu/MenuItem/MenuDivider semantics, viewport-aware anchor placement, outside/Escape dismissal, keyboard navigation and automatic handle cleanup on selection/dismissal.
+- Added platform-wide prefers-reduced-motion CSS for host and app sandboxes; native popup/shared-element transitions now short-circuit when reduced motion is requested.
+- Added Escape/Alt-Left/BrowserBack routing: the most recent UX overlay closes first, then the active Activity stack receives Back. ActivityManager and WindowManager now route Back by exact current process identity.
+- Updated Files to 1.0.15 and signed UX Service to 0.1.5; rebuilt signed artifacts and both package catalogues.
+
+### Verification
+- Document Broker, Files, Activity Manager, Application API, VFS, starter provisioning and signed-package regression set: 71/71 passed.
+- Browser smoke verified adaptive split resizing, editor embedding/save/disposal, Root system-file save, system dialogs and stale-session handling.
+- `npm run check --prefix prototype` passed; `git diff --check` passed.
+
+### Remaining
+- Cross-app/system-owned Back handling beyond the current Activity process route, task-affinity/result delivery and migration of all applications to the new UX surface remain outstanding.
+
+## Unreleased — Files workspace and adaptive UX editor layout
+
+### Added and changed
+- Rebuilt Baklava Files as an adaptive two-Activity workspace: the main Activity owns filesystem navigation and file selection; the selected `text-editor` default Activity is embedded in the adjacent UX slot.
+- Added a persistent editor-slot empty state, kept media preview in the navigation Activity, and retained list/grid views, current-folder search, breadcrumbs, sorting, upload/download, clipboard operations and file management actions.
+- Cross-app default editors are resolved through Default Applications and require a separate exact `application.screen.embed` grant plus publisher opt-in. The selected default role never grants filesystem access.
+- Updated the Files package to `1.0.13` and the signed UX Service to `0.1.2` so existing installations receive the adaptive split fixes.
+
+### Fixed
+- UX split dragging now updates the validated ratio instead of calling an undefined handler.
+- UX layouts now fill their owning application surface rather than using viewport-height units that could overflow window chrome; divider gaps and adaptive orientation use the declared layout constraints.
+- The Files editor slot now shows its own empty state and clears/restores it with the embedded Activity lifecycle.
+
+### Verification
+- File Manager, UX, Activity Manager, Application API, VFS, starter provisioning and signed system-package regression set: 68/68 passed.
+- Browser smoke verified pointer resizing, narrow/wide adaptive layout switching, embedded editor save/disposal, Root system-file editing, system dialogs and stale-session handling.
+- `npm run check --prefix prototype` passed.
+
 ## Unreleased
 - Increase the default Router WASM Worker boot watchdog from 3s to 15s for cold/mobile Worker startup; keep the per-call execution watchdog independent.
 
@@ -1071,11 +1148,21 @@
 
 - Specified a dedicated UX Service separate from the existing UI/Design renderer, including migration of popup/dialog orchestration, declarative nested adaptive layouts and mandatory horizontal/vertical split templates.
 - Specified default `text-editor` resolution and Activity-based editor embedding into a UX layout, including exact-scope embedding consent and a Kernel-brokered isolated live working-document option with atomic authorized commit.
-- These are normative implementation requirements; the spec and compliance matrix explicitly mark the new UX runtime and Document Broker as pending.
+- Layout runtime, default editor workflow and isolated Document Broker are implemented. Remaining UX work is listed in the newer Document Broker entry above.
 
 ## Unreleased — UX Service implementation slice
 
 - Added the signed `com.system.ux` system service and `system.ux` route for a validated, bounded, nestable layout-template catalogue.
-- Added app-facing `core.ux` layout composition with named slots, split dividers, keyboard adjustment, resize observation and adaptive horizontal/vertical modes. UX popup/dialog calls are now available through `core.ux` while rendering continues through Design Service.
+- Added app-facing UX layout composition with named slots, split dividers, keyboard adjustment, resize observation and adaptive horizontal/vertical modes. The public popup/dialog methods use the core.ux facade and ux.* RPC namespace; Design remains the semantic visual renderer.
 - Added `core.defaults.get(role)` and a `text-editor` default role on Baklava Files' editor Activity. Files now mounts its navigation Activity in one pane and embeds the selected default editor Activity in the adjacent pane.
 - Cross-app default editors still require exact-scope embedding consent and target manifest opt-in; same-app editor embedding remains within the app's Activity policy.
+
+
+## Unreleased — Router generation publication races
+
+- Serialized signed Threadgen artifact read/verify/rebuild/sign/write transactions per cache slot so overlapping generations cannot delete or publish each other’s WASM artifact.
+- Prevented a late READY from an older Router Worker generation from replacing a newer active generation; stale workers are terminated and the stale publication is rejected.
+- Limited staged generation startup to two concurrent replacement Workers, avoiding bursts while old-generation Workers are still active.
+- Kept the original 3-second boot watchdog; correctness no longer depends on extending startup timeouts.
+- Serialized VisualGraph durable-lease acquisition through the Kernel retry helper, so concurrent commits wait for the lease handoff and then receive `ESTALE` after re-reading the committed generation instead of leaking a transient `EBUSY`.
+- Verified ten-route staging and repeated actual Graph Editor Apply in Chromium; ten consecutive updates succeeded in 104–206 ms each and the isolated test graph was restored afterwards.

@@ -1,13 +1,13 @@
 import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry-authority.js";
 import { createApplicationWorkerEntry } from "./application-worker-entry.js";
 import { hasDesktopIcon, hasMainActivity } from "./activity-eligibility.js?v=0.1.2";
-import { KernelRouter } from "./dynarouter.js?v=0.9.19";
-import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.1";
+import { KernelRouter } from "./dynarouter.js?v=0.9.20";
+import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.4";
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
   DEFAULT_INSTALL_PERMISSION_IDS, findAppPermission
 } from "./permissions-catalog.js";
-import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js";
+import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
 import { KernelProcessManager } from "./process-manager.js?v=0.1.8";
 import { normalizePackageIdentity, normalizeInstallProfileOptions, packageRegistryKey, packageFileRoot, packageDurablePrefix, packageDataRoot, parsePackageDataPath } from "./package-identity.js";
 export { KernelProcessManager };
@@ -374,6 +374,7 @@ export class MockKernel {
   #processMessageChannelCtor;
   #kernelProcessId = null;
   #files = new Map();
+  #fileObjectIds = new Map();
   #userFsFiles = new Map();
   #userFsMeta = new Map();
   #fifoStates = new Map();
@@ -445,10 +446,10 @@ export class MockKernel {
           !Array.isArray(manifest.bootstrapCapabilities || []) ||
           (manifest.bootstrapCapabilities || []).some(capability =>
             !manifest.requested.includes(capability) ||
+            capability === "input.events" || findAppPermission(capability)?.dangerous === true ||
             !(PRIVILEGED_PERMISSION_IDS.includes(capability) ||
-              DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) || capability === "input.events" || capability === "ui.design" ||
-              (manifest.id === "com.system.dynarouter.ui" && capability === "audio.fx.process")) ||
-            findAppPermission(capability)?.dangerous === true) ||
+              DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) || capability === "ui.design" ||
+              (manifest.id === "com.system.dynarouter.ui" && capability === "audio.fx.process"))) ||
           new Set(manifest.bootstrapCapabilities || []).size !== (manifest.bootstrapCapabilities || []).length ||
           this.#installedApps.has(manifest.id)) {
         throw new KernelError("E_INTEGRITY", "Trusted privileged-app manifest is invalid or duplicated");
@@ -1379,7 +1380,7 @@ export class MockKernel {
       byteLength: content.byteLength,
       sha256: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
       blobKey: blobKey || prefix + this.#randomId(),
-      modifiedAt: Date.now()
+      modifiedAt: Date.now(), objectId: this.#randomId()
     };
     if (!record.blobKey.startsWith(prefix) || !/^[a-z0-9._:/-]{1,256}$/i.test(record.blobKey)) {
       throw new KernelError("EINVAL", "User file blob key is outside its owner namespace");
@@ -1440,7 +1441,8 @@ export class MockKernel {
         typeof record.seal !== "string" || !/^(?:[a-f0-9]{2}){32}$/i.test(record.seal)) return false;
     if (record.kind === "file") {
       if (!(record.content instanceof Uint8Array) || record.content.byteLength !== record.byteLength ||
-          record.byteLength > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/i.test(record.sha256)) return false;
+          record.byteLength > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/i.test(record.sha256) ||
+          (record.objectId !== undefined && !/^[a-f0-9]{32}$/i.test(record.objectId))) return false;
       const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", record.content));
       const actual = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
       if (actual !== record.sha256) return false;
@@ -1458,7 +1460,8 @@ export class MockKernel {
       throw new KernelError("EINVAL", "Invalid system filesystem overlay entry");
     }
     const record = {
-      schema: "system-file-v1", path, kind, modifiedAt: Date.now()
+      schema: "system-file-v1", path, kind, modifiedAt: Date.now(),
+      ...(kind === "file" ? { objectId: this.#randomId() } : {})
     };
     if (kind === "file") {
       const value = bytes(content);
@@ -1472,7 +1475,7 @@ export class MockKernel {
     return record;
   }
 
-  async #persistSystemFsUpdates(session, updates) {
+  async #persistSystemFsUpdates(session, updates, leaseOverride = null) {
     if (!(updates instanceof Map) || updates.size < 1 || updates.size > 20000) {
       throw new KernelError("EINVAL", "System filesystem transaction must contain 1..20000 entries");
     }
@@ -1488,7 +1491,7 @@ export class MockKernel {
     }
 
     if (records.length) {
-      await this.#withDurableLease("systemfs/locks/tree", async lease => {
+      const commitRecords = async lease => {
         if (this.#durableStore?.list && this.#durableStore?.commit) {
           const existing = await this.#durableStore.list("systemfs/overrides/");
           const nextBytes = new Map(existing.map(row => [row.key, Number(row.value?.byteLength) || 0]));
@@ -1501,18 +1504,22 @@ export class MockKernel {
           await lease.renew();
           await lease.commit(records.map(item => ({ type: "put", key: item.key, value: item.record })));
         }
-      }, 30000);
+      };
+      if (leaseOverride) await commitRecords(leaseOverride);
+      else await this.#withDurableLease("systemfs/locks/tree", commitRecords, 30000);
     }
 
     for (const { path, record } of records) {
       if (record.kind === "file") {
         this.#userFsMeta.delete(path);
         this.#files.set(path, record.content.slice());
+        this.#fileObjectIds.set(path, record.objectId || this.#randomId());
       } else if (record.kind === "directory") {
         this.#files.delete(path);
         this.#userFsMeta.set(path, { kind: "directory", target: null, modifiedAt: record.modifiedAt });
       } else {
         this.#files.delete(path);
+        this.#fileObjectIds.delete(path);
         this.#userFsMeta.delete(path);
         this.#fifoStates.delete(path);
       }
@@ -1521,11 +1528,13 @@ export class MockKernel {
       if (update.kind === "file") {
         this.#userFsMeta.delete(path);
         this.#files.set(path, bytes(update.content));
+        this.#fileObjectIds.set(path, this.#randomId());
       } else if (update.kind === "directory") {
         this.#files.delete(path);
         this.#userFsMeta.set(path, { kind: "directory", target: null, modifiedAt: Date.now() });
       } else if (update.kind === "deleted") {
         this.#files.delete(path);
+        this.#fileObjectIds.delete(path);
         this.#userFsMeta.delete(path);
         this.#fifoStates.delete(path);
       } else {
@@ -1536,6 +1545,28 @@ export class MockKernel {
       committed: true, entries: records.length + volatileUpdates.length,
       durable: records.length > 0 && this.#durableStore?.persistent === true
     });
+  }
+
+  async #readSystemFsFileForCompare(path) {
+    if (this.#userFsMeta.has(path)) {
+      const kind = this.#userFsMeta.get(path)?.kind;
+      throw new KernelError(kind === "directory" ? "EISDIR" : "EINVAL", "Document source is not a regular file");
+    }
+    if (this.#isSystemFsPersistablePath(path) && typeof this.#durableStore?.get === "function") {
+      const record = await this.#durableStore.get(await this.#systemFsStorageKey(path));
+      if (record) {
+        if (await this.#verifySystemFsRecord(record) !== true) {
+          throw new KernelError("E_INTEGRITY", "System filesystem source failed integrity validation");
+        }
+        if (record.kind === "deleted") throw new KernelError("ENOENT", "Document source was deleted");
+        if (record.kind !== "file") throw new KernelError("EISDIR", "Document source is not a regular file");
+        return record.content.slice();
+      }
+    }
+    const value = this.#files.get(path);
+    if (value instanceof Uint8Array) return value.slice();
+    if (this.#systemPathIsDirectory(path)) throw new KernelError("EISDIR", "Document source is a directory");
+    throw new KernelError("ENOENT", "Document source no longer exists");
   }
 
   async _recoverSystemFiles() {
@@ -1590,6 +1621,8 @@ export class MockKernel {
       if (record.kind === "file") {
         this.#userFsMeta.delete(record.path);
         this.#files.set(record.path, record.content.slice());
+        this.#fileObjectIds.set(record.path, record.objectId ||
+          "legacy-" + record.modifiedAt + "-" + record.sha256);
       } else if (record.kind === "directory") {
         this.#files.delete(record.path);
         this.#userFsMeta.set(record.path, {
@@ -1597,6 +1630,7 @@ export class MockKernel {
         });
       } else {
         this.#files.delete(record.path);
+        this.#fileObjectIds.delete(record.path);
         this.#userFsMeta.delete(record.path);
         this.#fifoStates.delete(record.path);
       }
@@ -1618,7 +1652,7 @@ export class MockKernel {
     return Object.freeze({ restored: accepted.length, quarantined: rejected.length, deferred: false });
   }
 
-  async #readUserFsFile(session, path) {
+  async #readUserFsFile(session, path, lease = null) {
     const descriptor = this.#userFsFiles.get(path);
     if (!descriptor) {
       const volatile = this.#files.get(path);
@@ -1628,14 +1662,37 @@ export class MockKernel {
     if (!this.#durableStore || typeof descriptor.blobKey !== "string") {
       throw new KernelError("EIO", "User file storage descriptor is unavailable");
     }
+    const quarantine = async reason => {
+      if (!lease || typeof lease.commit !== "function") {
+        throw new KernelError("E_INTEGRITY", "Corrupt user file requires a fenced quarantine");
+      }
+      const uid = this.#userStorageUid(session);
+      const metadataKey = await this.#userFileKey(uid, session.appId, path);
+      const quarantineKey = "security/quarantine/files/" + Date.now() + "-" + this.#randomId();
+      await lease.renew();
+      await lease.commit([
+        { type: "delete", key: metadataKey },
+        { type: "delete", key: descriptor.blobKey },
+        { type: "put", key: quarantineKey, value: {
+          sourceKey: metadataKey, path, reason, quarantinedAt: Date.now()
+        }}
+      ]);
+      this.#userFsFiles.delete(path);
+      this.#files.delete(path);
+      this.#fileObjectIds.delete(path);
+      this.#recordAuditEvent("fs.recovery.reject", session, {
+        path, reason, recovery: "lazy-per-file", quarantined: true
+      });
+      throw new KernelError("E_INTEGRITY", "User file failed integrity validation and was quarantined");
+    };
     const blob = await this.#durableStore.get(descriptor.blobKey);
     if (!(blob instanceof Uint8Array) || blob.byteLength !== descriptor.byteLength ||
         blob.byteLength > 16 * 1024 * 1024) {
-      throw new KernelError("E_INTEGRITY", "User file blob is missing or has an invalid size");
+      return quarantine("blob_missing_or_invalid_size");
     }
     const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", blob));
     const actual = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-    if (actual !== descriptor.sha256) throw new KernelError("E_INTEGRITY", "User file blob hash does not match its sealed descriptor");
+    if (actual !== descriptor.sha256) return quarantine("blob_hash_mismatch");
     return blob.slice();
   }
 
@@ -2008,6 +2065,13 @@ export class MockKernel {
           await this.#verifyGrantSeal(record) !== true) {
         throw new KernelError("E_INTEGRITY", "Persisted app permission grant failed identity, package or HMAC validation");
       }
+      if (findAppPermission(record.capability)?.requiresExplicitConsent === true && record.source === "install-profile") {
+        await this.#durableStore.commit([{ type: "delete", key: row.key }]);
+        this.#recordAuditEvent("permission.recovery.revoke_legacy_auto_grant", null, {
+          appId, uid, distribution: app.distribution, capability: record.capability
+        });
+        continue;
+      }
       const scope = normalizeGrantScope(record.capability, record.scope);
       const key = principalKey({ uid, appId, packageDistribution: app.distribution, packageOwnerUid: app.ownerUid }) +
         ":" + record.capability + ":" + JSON.stringify(scope);
@@ -2024,7 +2088,7 @@ export class MockKernel {
   async _recoverAppGrants() {
     if (!this.#durableStore) return Object.freeze({ restored: 0, quarantined: 0 });
     const rows = await this.#durableStore.list("security/package-grants-v3/");
-    let restored = 0, quarantined = 0;
+    let restored = 0, quarantined = 0, revokedLegacyInputGrants = 0;
     for (const row of rows) {
       const record = row.value;
       try {
@@ -2041,6 +2105,15 @@ export class MockKernel {
             !Number.isFinite(record.grantedAt) || await this.#verifyGrantSeal(record) !== true ||
             (!["process.memory.grow", "process.detached.multiple"].includes(record.capability) && !app.requested.includes(record.capability))) {
           throw new KernelError("EACCES", "Persisted grant refers to an absent package or an undeclared capability");
+        }
+        if (findAppPermission(record.capability)?.requiresExplicitConsent === true && record.source === "install-profile") {
+          await this.#durableStore.commit([{ type: "delete", key: row.key }]);
+          revokedLegacyInputGrants++;
+          this.#recordAuditEvent("permission.recovery.revoke_legacy_auto_grant", null, {
+            appId: record.appId, uid: record.uid, distribution: app.distribution,
+            capability: record.capability
+          });
+          continue;
         }
         const scope = normalizeGrantScope(record.capability, record.scope);
         const key = principalKey({ uid: record.uid, appId: record.appId,
@@ -2065,7 +2138,27 @@ export class MockKernel {
         ]);
       }
     }
-    return Object.freeze({ restored, quarantined });
+    const metadataOperations = [];
+    for (const app of this.#installedApps.values()) {
+      if (!app.autoGrantedCapabilities?.some(capability => findAppPermission(capability)?.requiresExplicitConsent === true)) continue;
+      const identity = normalizePackageIdentity(app);
+      const metaKey = packageDurablePrefix(identity) + "meta";
+      const meta = await this.#durableStore.get(metaKey);
+      if (!meta || meta.appId !== app.id || meta.distribution !== app.distribution ||
+          meta.ownerUid !== app.ownerUid || await this.#verifyAppRegistrySeal(app.id, meta) !== true) {
+        throw new KernelError("E_INTEGRITY", "Installed package metadata failed validation during input permission migration");
+      }
+      const autoGrantedCapabilities = (meta.autoGrantedCapabilities || [])
+        .filter(capability => findAppPermission(capability)?.requiresExplicitConsent !== true);
+      const nextMeta = { ...meta, autoGrantedCapabilities };
+      nextMeta.seal = await this.#appRegistrySeal(app.id, nextMeta);
+      metadataOperations.push({ type: "put", key: metaKey, value: nextMeta });
+      this.#installedApps.set(app.id, Object.freeze({ ...app, autoGrantedCapabilities }));
+      this.#appRegistrySeals.set(packageRegistryKey(identity), nextMeta.seal);
+    }
+    if (metadataOperations.length) await this.#durableStore.commit(metadataOperations);
+    return Object.freeze({ restored, quarantined, revokedLegacyInputGrants,
+      migratedPackageMetadata: metadataOperations.length });
   }
 
   async #verifyBapSignature(entries, signatureEnvelope) {
@@ -2303,6 +2396,12 @@ export class MockKernel {
     const identityRecord = normalizePackageIdentity({
       appId, distribution, ownerUid, privilegeLevel: meta.privilegeLevel
     });
+    const safeBootstrapCapabilities = validation.system
+      ? validation.system.bootstrapCapabilities.filter(capability => capability !== "input.events")
+      : [];
+    const safeSystemMetadata = validation.system
+      ? { ...validation.system, bootstrapCapabilities: safeBootstrapCapabilities }
+      : null;
     const record = Object.freeze({
       id: validation.id,
       name: validation.name,
@@ -2324,8 +2423,8 @@ export class MockKernel {
       installMode: meta.installMode,
       ...(meta.systemPackage === true && validation.system ? { baseImage: true, systemPackage: true,
         trustedRole: validation.system.role,
-        bootstrapCapabilities: [...validation.system.bootstrapCapabilities],
-        system: structuredClone(validation.system) } : {}),
+        bootstrapCapabilities: [...safeBootstrapCapabilities],
+        system: structuredClone(safeSystemMetadata) } : {}),
       autoGrantedCapabilities: [...meta.autoGrantedCapabilities],
       quarantineProfile: meta.quarantineProfile ? structuredClone(meta.quarantineProfile) : null
     });
@@ -2462,7 +2561,11 @@ export class MockKernel {
           replacements.push([oldPath, nextPath, node]);
         }
       }
-      for (const [oldPath] of moving) records.delete(oldPath);
+      // `copy` creates an independent destination descriptor and leaves the
+      // source subtree intact. Only rename transfers the original path.
+      if (operation.op !== "copy") {
+        for (const [oldPath] of moving) records.delete(oldPath);
+      }
       for (const [, nextPath, nextRecord] of replacements) records.set(nextPath, nextRecord);
     }
     const nextBytes = [...records.values()].reduce((sum, record) =>
@@ -2750,6 +2853,12 @@ export class MockKernel {
       installMode,
       get packagePrivilegeLevel() {
         return kernel.#packageRecord(appId, packageOwnerUid, packageDistribution)?.privilegeLevel || privilegeLevel;
+      },
+      get systemPackage() {
+        return kernel.#packageRecord(appId, packageOwnerUid, packageDistribution)?.systemPackage === true;
+      },
+      get trustedRole() {
+        return kernel.#packageRecord(appId, packageOwnerUid, packageDistribution)?.trustedRole || null;
       },
       get isPrivApp() {
         return ["privileged", "root"].includes(kernel.#packageRecord(
@@ -3496,15 +3605,17 @@ export class MockKernel {
   }
 
   async #withGate(callback) {
+    // The mutation gate serializes Kernel state changes only. Audit persistence
+    // is an independent append-only queue; waiting for its durable-store lease
+    // here lets an unrelated audit writer stall permission decisions and all
+    // filesystem mutations. Callers that require a durable audit checkpoint
+    // must explicitly await flushAuditJournal().
     let release;
     const previous = this.#gate;
     this.#gate = new Promise(resolve => { release = resolve; });
     await previous;
     try {
-      await this.flushAuditJournal();
-      const result = await callback();
-      await this.flushAuditJournal();
-      return result;
+      return await callback();
     } finally {
       release();
     }
@@ -3674,7 +3785,7 @@ export class MockKernel {
       path,
       content: content.slice(),
       byteLength: content.byteLength,
-      modifiedAt: Date.now()
+      modifiedAt: Date.now(), objectId: this.#randomId()
     };
     const signature = new Uint8Array(await this.#crypto.subtle.sign(
       "HMAC",
@@ -3696,6 +3807,7 @@ export class MockKernel {
     if (record.schema !== "codespace-file-v1" || record.path !== path ||
         !(record.content instanceof Uint8Array) || record.content.byteLength !== record.byteLength ||
         record.byteLength > 2 * 1024 * 1024 || !Number.isFinite(record.modifiedAt) ||
+        (record.objectId !== undefined && !/^[a-f0-9]{32}$/i.test(record.objectId)) ||
         typeof record.seal !== "string" || !/^(?:[a-f0-9]{2}){32}$/i.test(record.seal)) {
       throw new KernelError("E_INTEGRITY", "CodeSpace file record is malformed");
     }
@@ -3707,13 +3819,80 @@ export class MockKernel {
     return record.content.slice();
   }
 
-  async #writeCodeSpaceStateFile(session, path, content) {
+  async #fileVersionId(path, ownerSession = null) {
+    let identity = null;
+    if (this.#isCodeSpaceStatePath(path) && typeof this.#durableStore?.get === "function") {
+      const record = await this.#durableStore.get(this.#codeSpaceStorageKey(path));
+      if (record) {
+        const current = await this.#readCodeSpaceStateFile(path);
+        const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", current));
+        const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+        identity = "codespace-object:" + (record.objectId || "legacy-" + record.modifiedAt + "-" + hash);
+      }
+    }
+    const userDescriptor = this.#userFsFiles.get(path);
+    if (userDescriptor?.kind === "file" && typeof userDescriptor.blobKey === "string") {
+      identity = "user-object:" + userDescriptor.blobKey;
+    } else if (this.#isSystemFsPersistablePath(path) && typeof this.#durableStore?.get === "function") {
+      const record = await this.#durableStore.get(await this.#systemFsStorageKey(path));
+      if (record) {
+        if (await this.#verifySystemFsRecord(record) !== true) {
+          throw new KernelError("E_INTEGRITY", "File object identity failed system overlay integrity validation");
+        }
+        if (record.kind === "deleted") throw new KernelError("ENOENT", "File object no longer exists");
+        if (record.kind !== "file") throw new KernelError("EISDIR", "Path is not a regular file");
+        identity = "system-object:" + (record.objectId ||
+          "legacy-" + record.modifiedAt + "-" + record.sha256);
+      }
+    }
+    if (identity === null) {
+      const value = this.#files.get(path);
+      if (!(value instanceof Uint8Array)) throw new KernelError("ENOENT", "File object no longer exists");
+      let objectId = this.#fileObjectIds.get(path);
+      if (!objectId) {
+        const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", value));
+        objectId = "base-" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+      }
+      identity = "memory-object:" + objectId;
+    }
+    const payload = encoder.encode(JSON.stringify({ path, identity }));
+    const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", payload));
+    return "v1:" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async #assertFileVersion(content, expectedSha256, expectedVersionId = null, currentVersionId = null) {
+    if (expectedSha256 === null || expectedSha256 === undefined) {
+      if (expectedVersionId !== null && expectedVersionId !== undefined) {
+        throw new KernelError("EINVAL", "An object version cannot be checked without its content hash");
+      }
+      return;
+    }
+    if (typeof expectedSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(expectedSha256) ||
+        (expectedVersionId !== null && (typeof expectedVersionId !== "string" || !/^v1:[a-f0-9]{64}$/i.test(expectedVersionId)))) {
+      throw new KernelError("EINVAL", "A conditional filesystem write requires a SHA-256 version");
+    }
+    const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", content));
+    const actual = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+    if (actual !== expectedSha256.toLowerCase() ||
+        (expectedVersionId !== null && expectedVersionId !== currentVersionId)) {
+      throw new KernelError("ESTALE", "File object or content changed since the document working copy was opened");
+    }
+  }
+
+  async #writeCodeSpaceStateFile(session, path, content, expectedSha256 = null, expectedVersionId = null) {
     if (content.byteLength > 2 * 1024 * 1024) {
       throw new KernelError("EFBIG", "CodeSpace file exceeds the 2 MiB limit");
     }
     const key = this.#codeSpaceStorageKey(path);
     if (!this.#durableStore?.acquireLease || !this.#durableStore?.commit) {
+      if (expectedSha256 !== null) {
+        const current = this.#files.get(path);
+        if (!(current instanceof Uint8Array)) throw new KernelError("ENOENT", "CodeSpace file does not exist");
+        const versionId = await this.#fileVersionId(path, session);
+        await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+      }
       this.#files.set(path, content.slice());
+      this.#fileObjectIds.set(path, this.#randomId());
       this.#recordAuditEvent("fs.write", session, { path, bytes: content.byteLength, durable: false });
       return { bytesWritten: content.byteLength, durable: false };
     }
@@ -3722,9 +3901,15 @@ export class MockKernel {
     });
     if (!lease) throw new KernelError("ENOSYS", "CodeSpace commits require fenced storage leases");
     try {
+      if (expectedSha256 !== null) {
+        const current = await this.#readCodeSpaceStateFile(path);
+        const versionId = await this.#fileVersionId(path, session);
+        await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+      }
       const record = await this.#sealCodeSpaceStateRecord(path, content);
       await lease.commit([{ type: "put", key, value: record }]);
       this.#files.set(path, content.slice());
+      this.#fileObjectIds.set(path, record.objectId);
       const durable = this.#durableStore.persistent === true;
       this.#recordAuditEvent("fs.write", session, { path, bytes: content.byteLength, durable });
       return { bytesWritten: content.byteLength, durable };
@@ -3746,6 +3931,7 @@ export class MockKernel {
       finally { await lease.release?.().catch(() => {}); }
     }
     this.#files.delete(path);
+    this.#fileObjectIds.delete(path);
     this.#recordAuditEvent("fs.unlink", session, { path, durable: this.#durableStore?.persistent === true });
     return { removed: true };
   }
@@ -3755,29 +3941,29 @@ export class MockKernel {
     await this.ready;
     if (this.#isCodeSpaceStatePath(normalized)) return this.#readCodeSpaceStateFile(normalized);
     const userDataPath = this.#isUserDataPath(session, normalized);
-    const read = async fsOwner => {
+    const read = async (fsOwner, activeLease = null) => {
       const resolved = userDataPath
         ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
       const special = this.#userFsMeta.get(resolved);
       if (special?.kind === "directory") throw new KernelError("EISDIR");
       if (special?.kind === "fifo") return this.readFifoInternal(session, resolved);
       if (special) throw new KernelError("EINVAL", "Path is not a regular file");
-      if (this.#userFsFiles.has(resolved)) return this.#readUserFsFile(fsOwner, resolved);
+      if (this.#userFsFiles.has(resolved)) return this.#readUserFsFile(fsOwner, resolved, activeLease);
       const value = this.#files.get(resolved);
       if (!value) throw new KernelError("ENOENT");
       return value.slice();
     };
     return userDataPath
-      ? this.#withUserFsPathLease(session, normalized, (_lease, fsOwner) => read(fsOwner), "read")
+      ? this.#withUserFsPathLease(session, normalized, (activeLease, fsOwner) => read(fsOwner, activeLease), "read")
       : read(session);
   }
 
-  async writeFile(session, path, value) {
+  async writeFile(session, path, value, expectedSha256 = null, expectedVersionId = null) {
     return this.#withGate(async () => {
       await this.ready;
       const requested = this.#authorizePath(session, path, "write");
       if (this.#isCodeSpaceStatePath(requested)) {
-        return this.#writeCodeSpaceStateFile(session, requested, bytes(value));
+        return this.#writeCodeSpaceStateFile(session, requested, bytes(value), expectedSha256, expectedVersionId);
       }
       const userDataPath = this.#isUserDataPath(session, requested);
       if (this.#isScopedTemporaryPath(session, requested)) {
@@ -3787,7 +3973,14 @@ export class MockKernel {
         if (special?.kind === "directory") throw new KernelError("EISDIR");
         if (special) throw new KernelError("EINVAL", "Temporary scoped storage accepts regular files only");
         const content = bytes(value);
+        if (expectedSha256 !== null) {
+          const current = this.#files.get(requested);
+          if (!(current instanceof Uint8Array)) throw new KernelError("ENOENT", "Temporary document source no longer exists");
+          const versionId = await this.#fileVersionId(requested, session);
+          await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+        }
         this.#files.set(requested, content);
+        this.#fileObjectIds.set(requested, this.#randomId());
         this.#recordAuditEvent("fs.write", session, {
           path: requested, bytes: content.byteLength, durable: false, scopedTemporary: true
         });
@@ -3804,7 +3997,17 @@ export class MockKernel {
             throw new KernelError("EACCES", "User file target is outside its storage root");
           }
           if (this.#userFsMeta.get(normalized)?.kind === "directory") throw new KernelError("EISDIR");
+          if (expectedSha256 !== null) {
+            if (this.#userFsMeta.has(normalized)) throw new KernelError("EINVAL", "Conditional document writes require a regular file");
+            let current;
+            if (this.#userFsFiles.has(normalized)) current = await this.#readUserFsFile(fsOwner, normalized, lease);
+            else if (this.#files.has(normalized)) current = this.#files.get(normalized).slice();
+            else throw new KernelError("ENOENT", "Document source no longer exists");
+            const versionId = await this.#fileVersionId(normalized, fsOwner);
+            await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+          }
           if (this.#userFsMeta.get(normalized)?.kind === "fifo") {
+            if (expectedSha256 !== null) throw new KernelError("EINVAL", "Conditional document writes do not support FIFOs");
             return this.writeFifoInternal(session, normalized, content);
           }
           if (this.#userFsMeta.has(normalized)) {
@@ -3828,8 +4031,23 @@ export class MockKernel {
       }
       if (existingMeta) throw new KernelError("EINVAL", "Cannot overwrite a special file with regular content");
       if (!this.#hasRootSystemAccess(session)) throw new KernelError("EACCES");
-      const persisted = await this.#persistSystemFsUpdates(session,
-        new Map([[requested, { kind: "file", content }]]));
+      const updates = new Map([[requested, { kind: "file", content }]]);
+      let persisted;
+      if (expectedSha256 !== null && this.#isSystemFsPersistablePath(requested)) {
+        persisted = await this.#withDurableLease("systemfs/locks/tree", async lease => {
+          const current = await this.#readSystemFsFileForCompare(requested);
+          const versionId = await this.#fileVersionId(requested, session);
+          await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+          return this.#persistSystemFsUpdates(session, updates, lease);
+        }, 30000);
+      } else {
+        if (expectedSha256 !== null) {
+          const current = await this.#readSystemFsFileForCompare(requested);
+          const versionId = await this.#fileVersionId(requested, session);
+          await this.#assertFileVersion(current, expectedSha256, expectedVersionId, versionId);
+        }
+        persisted = await this.#persistSystemFsUpdates(session, updates);
+      }
       this.#recordAuditEvent("fs.write", session, {
         path: requested, bytes: content.byteLength, durable: persisted.durable, rootProfile: true
       });
@@ -4029,10 +4247,12 @@ export class MockKernel {
       const resolved = userDataPath ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
       const special = this.#userFsMeta.get(resolved);
       if (this.#userFsFiles.has(resolved)) {
-        return Object.freeze({ path: resolved, type: "file", size: this.#userFsFiles.get(resolved).byteLength });
+        return Object.freeze({ path: resolved, type: "file", size: this.#userFsFiles.get(resolved).byteLength,
+          versionId: await this.#fileVersionId(resolved, fsOwner) });
       }
       if (this.#files.has(resolved)) {
-        return Object.freeze({ path: resolved, type: "file", size: this.#files.get(resolved).byteLength });
+        return Object.freeze({ path: resolved, type: "file", size: this.#files.get(resolved).byteLength,
+          versionId: await this.#fileVersionId(resolved, fsOwner) });
       }
       if (special) {
         return Object.freeze({
@@ -4522,7 +4742,21 @@ export class MockKernel {
     const normalized = this.#authorizePath(session, path, "read");
     const userDataPath = this.#isUserDataPath(session, normalized);
     const inspect = async fsOwner => {
-      const exists = this.#files.has(normalized) || this.#userFsMeta.has(normalized) ||
+      // User-file records may live only in the durable adapter after a cold
+      // recovery; the in-memory maps are caches, not the authoritative index.
+      // Resolve the exact owner-scoped record before deciding a path is absent.
+      let durableRecord = null;
+      if (userDataPath && this.#durableStore?.get) {
+        const key = await this.#userFileKey(
+          this.#userStorageUid(fsOwner), fsOwner.appId, normalized
+        );
+        durableRecord = await this.#durableStore.get(key);
+      }
+      const durableExists = durableRecord?.path === normalized && (
+        durableRecord.schema === "user-file-v2" && await this.#verifyUserFileSeal(durableRecord) === true ||
+        durableRecord.schema === "user-fs-node-v1" && await this.#verifyUserFsNodeSeal(durableRecord) === true
+      );
+      const exists = durableExists || this.#files.has(normalized) || this.#userFsMeta.has(normalized) ||
         normalized === this.#userDataRoot(fsOwner) ||
         [...this.#files.keys(), ...this.#userFsMeta.keys()].some(key => key.startsWith(normalized + "/"));
       if (!exists) throw new KernelError("ENOENT");
@@ -4912,12 +5146,27 @@ export class MockKernel {
     return this.#withDurableLease(this.#packageLockKey(identity), async lease => this.#withGate(async () => {
       this.#refreshPendingPermissionRequests();
       const item = this.#pending.get(requestId);
-      if (!item || item.status !== "pending" || item.session !== session) throw new KernelError("ESTALE", "Permission request expired");
+      if (!item || item.session !== session) throw new KernelError("ESTALE", "Permission request expired");
       const app = await this.#refreshInstalledAppForPermissionDecision(appId, session.uid, session.packageDistribution);
       if (!app || packageRegistryKey(app) !== packageRegistryKey(identity)) {
         throw new KernelError("ENOENT", "Application was uninstalled or moved before permission decision");
       }
       const dynamicProcessPermission = item.capability === "process.detached.multiple";
+      // A package can be replaced by another Kernel runtime between the user
+      // seeing a prompt and approving it. The refresh above intentionally
+      // invalidates sessions and marks their pending requests denied. Preserve
+      // the more useful security result when that exact update removed the
+      // requested capability instead of collapsing it into a generic ESTALE.
+      if (item.status !== "pending") {
+        if (approved && item.status === "denied" &&
+            !app.requested.includes(item.capability) && !dynamicProcessPermission) {
+          this.#recordAuditEvent("permission.reject", item.session, {
+            capability: item.capability, reason: "capability_removed_by_update"
+          });
+          throw new KernelError("EACCES", "Updated application no longer requests this permission");
+        }
+        throw new KernelError("ESTALE", "Permission request is no longer pending");
+      }
       if (approved && ((!app.requested.includes(item.capability) && !dynamicProcessPermission) ||
           !permissionAllowedForSession(item.session, app, item.capability) && !APP_PERMISSION_IDS.includes(item.capability))) {
         item.status = "denied";
@@ -5264,16 +5513,13 @@ export class MockKernel {
         const [graph, expectedGeneration] = args;
         const path = "/state/visual-graph.json";
         const key = "state/visual-graph";
-        const lease = this.#durableStore?.acquireLease
-          ? await this.#durableStore.acquireLease("locks/state/visual-graph", {
-              ttlMs: 15000,
-              cryptoProvider: this.#crypto
-            })
-          : null;
-        if (this.#durableStore && !lease) {
+        if (this.#durableStore && !this.#durableStore.acquireLease) {
           throw new KernelError("ENOSYS", "Durable VisualGraph commits require fenced storage leases");
         }
-        try {
+        return await this.#withDurableLease("locks/state/visual-graph", async lease => {
+          // Contended commits wait for the owner to release the durable lease,
+          // then re-read the authenticated generation. A stale writer receives
+          // ESTALE instead of a transient EBUSY race during lease handoff.
           const current = await this.#readVisualGraphState();
           if (current.generation !== expectedGeneration) {
             throw new KernelError("ESTALE", "VisualGraph changed since it was read");
@@ -5287,7 +5533,7 @@ export class MockKernel {
             throw new KernelError("EFBIG", "VisualGraph exceeds the 4 MiB kernel limit");
           }
           const record = await this.#sealVisualGraphRecord(payload);
-          if (lease) {
+          if (this.#durableStore) {
             await lease.commit([{ type: "put", key, value: record }]);
           } else {
             this.#files.set(path, bytes(JSON.stringify(record)));
@@ -5296,9 +5542,7 @@ export class MockKernel {
             generation, nodes: snapshot.nodes.length, edges: snapshot.edges.length
           });
           return { generation, committed: true };
-        } finally {
-          await lease?.release?.().catch(() => {});
-        }
+        }, 15000);
       }
       case "cachePut": {
         const [sha, value] = args;
@@ -5631,6 +5875,12 @@ export class MockKernel {
   _grantCriticalBuiltin(authority, session, capability) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel bootstrap authority required");
     this.#assertSession(session);
+    if (capability === "input.events") {
+      this.#recordAuditEvent("permission.bootstrap_reject", session, {
+        capability, reason: "explicit_user_consent_required"
+      });
+      throw new KernelError("EACCES", "Input events require an explicit user permission grant and cannot be bootstrapped");
+    }
     const app = this.#packageRecord(session.appId, session.uid);
     const trustedCoreRole = ["service", "service-ui", "permissions-manager"].includes(app?.trustedRole);
     // Legacy test fixtures remain narrowly bootstrapped. Real system apps are
@@ -5853,11 +6103,12 @@ export class MockKernel {
     let autoGrantedCapabilities = [];
     if (installMode !== "isolation") {
       autoGrantedCapabilities = elevatedMode
-        ? requestedCapabilities.filter(capability => capability !== "application.screen.embed" &&
+        ? requestedCapabilities.filter(capability => findAppPermission(capability)?.requiresExplicitConsent !== true &&
+            capability !== "application.screen.embed" &&
             (capability !== "files.system.write" || installMode === "root"))
-        : requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability));
+        : requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
+            findAppPermission(capability)?.requiresExplicitConsent !== true);
     }
-    if (installMode !== "quarantine") autoGrantedCapabilities.push("input.events");
     if (installMode === "root" || installMode === "system") {
       autoGrantedCapabilities.push("system-api.root.console");
     }
@@ -6069,9 +6320,15 @@ export class MockKernel {
       }
       const grantPrefix = "security/package-grants-v3/" + identity.distribution + "/" + identity.ownerUid + "/";
       const grantRows = this.#durableStore ? await this.#durableStore.list(grantPrefix) : [];
+      const nextAutoGrantedCapabilities = (current.autoGrantedCapabilities || []).filter(capability =>
+        nextRequestedCapabilities.includes(capability) && findAppPermission(capability)?.requiresExplicitConsent !== true);
       const revokedGrants = grantRows.filter(row => row.value?.appId === appId &&
         row.value?.distribution === identity.distribution && row.value?.ownerUid === identity.ownerUid &&
-        !nextRequestedCapabilities.includes(row.value.capability) && row.value.capability !== "process.detached.multiple");
+        (!nextRequestedCapabilities.includes(row.value.capability) ||
+          (row.value.source === "install-profile" &&
+            (findAppPermission(row.value.capability)?.requiresExplicitConsent === true ||
+              !nextAutoGrantedCapabilities.includes(row.value.capability)))) &&
+        row.value.capability !== "process.detached.multiple");
       const fsRows = migration && this.#durableStore ? await this.#durableStore.list("fs/users/") : [];
       const userIds = migration
         ? [...new Set(fsRows.filter(row => row.value?.appId === appId &&
@@ -6106,7 +6363,7 @@ export class MockKernel {
               result: await this.#buildUserDataMigration(owner, identity, migration) });
           }
           const nextRequested = [...nextRequestedCapabilities];
-          const nextAutoGranted = (current.autoGrantedCapabilities || []).filter(capability => nextRequested.includes(capability));
+          const nextAutoGranted = nextAutoGrantedCapabilities.filter(capability => nextRequested.includes(capability));
           const nextMeta = {
             schema: "bap-installed-v2",
             appId,
@@ -6365,29 +6622,82 @@ export class MockKernel {
       if (!this.#durableStore && !moving.length && current.baseImage !== true) {
         throw new KernelError("EIO", "Installed package files are missing");
       }
+      const meta = this.#durableStore ? await this.#durableStore.get(sourcePrefix + "meta") : null;
+      if (this.#durableStore && (!meta || meta.schema !== "bap-installed-v2" || meta.appId !== appId ||
+          meta.distribution !== source.distribution || meta.ownerUid !== source.ownerUid ||
+          meta.privilegeLevel !== source.privilegeLevel ||
+          await this.#verifyAppRegistrySeal(appId, meta) !== true)) {
+        throw new KernelError("E_INTEGRITY", "Package registry record is missing or has an invalid identity seal");
+      }
+      // A distribution move is a new security boundary. Do not carry profile
+      // elevation or grants into the new principal. Preserve Quarantine's strict
+      // execution boundary; Elevated/Root/System are reduced to Isolation and
+      // their profile-derived capabilities are removed from the effective set.
+      const nextInstallMode = ["elevated", "root", "system"].includes(current.installMode)
+        ? "isolation" : current.installMode;
+      const manifestBytes = meta?.manifestBytes || this.#files.get(sourceRoot + "manifest.json");
+      if (!(manifestBytes instanceof Uint8Array)) {
+        throw new KernelError("E_INTEGRITY", "Signed package manifest is unavailable during distribution move");
+      }
+      let installedManifest;
+      try { installedManifest = JSON.parse(text(manifestBytes)); }
+      catch { throw new KernelError("E_INTEGRITY", "Signed package manifest is malformed during distribution move"); }
+      if (installedManifest?.id !== appId || !Array.isArray(installedManifest.requested) ||
+          installedManifest.requested.some(capability => typeof capability !== "string")) {
+        throw new KernelError("E_INTEGRITY", "Signed package permission declarations are invalid during distribution move");
+      }
+      const requestedCapabilities = effectiveRequestedCapabilities(
+        [...new Set([...installedManifest.requested, "input.events"])], targetIdentity
+      );
+      const autoGrantedCapabilities = nextInstallMode === "quarantine"
+        ? requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
+            findAppPermission(capability)?.dangerous !== true)
+        : [];
       const newRecord = Object.freeze({
         ...current,
         ...targetIdentity,
+        installMode: nextInstallMode,
+        requested: [...requestedCapabilities],
+        autoGrantedCapabilities: [...autoGrantedCapabilities],
+        quarantineProfile: nextInstallMode === "quarantine" ? current.quarantineProfile : null
       });
       const operations = [];
+      let metaNext = null;
       if (this.#durableStore) {
-        const meta = await this.#durableStore.get(sourcePrefix + "meta");
-        if (!meta || meta.schema !== "bap-installed-v2" || meta.appId !== appId ||
-            meta.distribution !== source.distribution || meta.ownerUid !== source.ownerUid ||
-            meta.privilegeLevel !== source.privilegeLevel ||
-            await this.#verifyAppRegistrySeal(appId, meta) !== true) {
-          throw new KernelError("E_INTEGRITY", "Package registry record is missing or has an invalid identity seal");
-        }
         const packageKeys = await this.#durableStore.listKeys(sourcePrefix);
-        const metaNext = {
+        metaNext = {
           ...meta,
           distribution: targetIdentity.distribution,
           ownerUid: targetIdentity.ownerUid,
           privilegeLevel: targetIdentity.privilegeLevel,
+          installMode: nextInstallMode,
+          requestedCapabilities: [...requestedCapabilities],
+          autoGrantedCapabilities: [...autoGrantedCapabilities],
+          quarantineProfile: nextInstallMode === "quarantine" ? meta.quarantineProfile || null : null
         };
         metaNext.seal = await this.#appRegistrySeal(appId, metaNext);
         operations.push({ type: "put", key: targetPrefix + "meta", value: metaNext });
         operations.push(...packageKeys.map(key => ({ type: "delete", key })));
+        for (const capability of autoGrantedCapabilities) {
+          const permission = findAppPermission(capability);
+          const grant = {
+            schema: "permission-grant-v3",
+            uid: targetIdentity.ownerUid,
+            appId,
+            distribution: targetIdentity.distribution,
+            ownerUid: targetIdentity.ownerUid,
+            capability,
+            scope: permission?.scoped ? { all: true } : {},
+            source: "install-profile",
+            grantedAt: Date.now()
+          };
+          grant.seal = await this.#grantSeal(grant);
+          operations.push({
+            type: "put",
+            key: this.#grantStorageKey(targetIdentity.ownerUid, appId, capability, targetIdentity),
+            value: grant
+          });
+        }
       }
       // Grants are bound to the old package identity. Never copy them to the new identity.
       if (this.#durableStore) {
@@ -6411,6 +6721,17 @@ export class MockKernel {
         if (grant.appId === appId && grant.distribution === source.distribution &&
             grant.ownerUid === source.ownerUid) this.#grants.delete(key);
       }
+      for (const capability of autoGrantedCapabilities) {
+        const permission = findAppPermission(capability);
+        const scope = permission?.scoped ? { all: true } : {};
+        const principal = principalKey({ uid: targetIdentity.ownerUid, appId,
+          packageDistribution: targetIdentity.distribution, packageOwnerUid: targetIdentity.ownerUid });
+        this.#grants.set(principal + ":" + capability + ":" + JSON.stringify(scope), {
+          appId, uid: targetIdentity.ownerUid, distribution: targetIdentity.distribution,
+          ownerUid: targetIdentity.ownerUid, capability, scope, session: null,
+          grantedAt: Date.now(), managed: true, source: "install-profile"
+        });
+      }
       for (const [path, content] of moving) this.#files.set(targetRoot + path.slice(sourceRoot.length), content.slice());
       for (const [path] of moving) this.#files.delete(path);
       this.#installedApps.deleteRecord(current);
@@ -6419,10 +6740,7 @@ export class MockKernel {
       this.#packageFileIndexes.delete(sourceKey);
       this.#installedApps.set(appId, newRecord);
       if (movedFileIndex) this.#packageFileIndexes.set(targetKey, movedFileIndex);
-      if (this.#durableStore) {
-        const nextMeta = await this.#durableStore.get(targetPrefix + "meta");
-        if (nextMeta?.seal) this.#appRegistrySeals.set(targetKey, nextMeta.seal);
-      }
+      if (metaNext?.seal) this.#appRegistrySeals.set(targetKey, metaNext.seal);
       this.#recordAuditEvent("app.distribution.move", null, {
         appId,
         fromDistribution: source.distribution, fromOwnerUid: source.ownerUid,
@@ -6509,10 +6827,17 @@ export class MockKernel {
     const current = await this.#refreshInstalledAppForPermissionDecision(appId, uid, distribution);
     if (!current) throw new KernelError("ENOENT", "Application is not installed for this UID");
     const identity = normalizePackageIdentity(current);
-    let nextMode = installMode;
-    if (nextMode === "root" && privilegeLevel !== "root") nextMode = "isolation";
-    if (nextMode === "system" && (identity.distribution !== "system" || privilegeLevel !== "root")) nextMode = "isolation";
-    if (nextMode === "elevated" && privilegeLevel === "normal") nextMode = "isolation";
+    const nextMode = installMode;
+    if (nextMode === "elevated" && privilegeLevel === "normal") {
+      throw new KernelError("EACCES", "Elevated profile requires at least privilegeLevel=privileged");
+    }
+    if (nextMode === "root" && privilegeLevel !== "root") {
+      throw new KernelError("EACCES", "Root profile requires privilegeLevel=root");
+    }
+    if (nextMode === "system" &&
+        (identity.distribution !== "system" || identity.ownerUid !== "system" || privilegeLevel !== "root")) {
+      throw new KernelError("EACCES", "System execution profile requires a System-distributed Root package");
+    }
     const privilegeRaised = ["normal", "privileged", "root"].indexOf(privilegeLevel) >
       ["normal", "privileged", "root"].indexOf(current.privilegeLevel);
     const elevatedMode = ["elevated", "root", "system"].includes(nextMode);
@@ -6559,12 +6884,13 @@ export class MockKernel {
     const requestedCapabilities = effectiveRequestedCapabilities([...declaredRequested], policyRecord);
     let autoGrantedCapabilities = [];
     if (nextMode === "quarantine") {
-      autoGrantedCapabilities = requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability));
+      autoGrantedCapabilities = requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
+        findAppPermission(capability)?.requiresExplicitConsent !== true);
     } else if (elevatedMode) {
-      autoGrantedCapabilities = requestedCapabilities.filter(capability => capability !== "application.screen.embed" &&
+      autoGrantedCapabilities = requestedCapabilities.filter(capability => findAppPermission(capability)?.dangerous !== true &&
+        capability !== "application.screen.embed" &&
         (capability !== "files.system.write" || nextMode === "root"));
     }
-    if (nextMode !== "quarantine") autoGrantedCapabilities.push("input.events");
     if (nextMode === "root" || nextMode === "system") autoGrantedCapabilities.push("system-api.root.console");
     if (nextMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
     autoGrantedCapabilities = [...new Set(autoGrantedCapabilities)];
@@ -6656,7 +6982,17 @@ export class MockKernel {
         previousPrivilegeLevel: current.privilegeLevel, privilegeLevel,
         revokedCapabilities: [...revokedSet], addedAutoGrants: newGrantRecords.map(record => record.capability)
       });
-      return { appId, installMode: nextMode, privilegeLevel, changed: true, sessionsInvalidated: true };
+      return {
+        appId,
+        previousInstallMode: current.installMode,
+        previousPrivilegeLevel: current.privilegeLevel,
+        installMode: nextMode,
+        privilegeLevel,
+        requested: [...requestedCapabilities],
+        autoGrantedCapabilities: [...autoGrantedCapabilities],
+        changed: true,
+        sessionsInvalidated: true
+      };
     }));
   }
 

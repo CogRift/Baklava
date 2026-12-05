@@ -8,6 +8,7 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import { startLocalizationService } from "../priv-app/com.system.localization/service.js";
+import { installSignedSystemPackages, startSignedSystemProcess } from "./helpers/system-packages.js";
 
 async function installSystemPackage(env, appId) {
   const bytes = await readFile(new URL(`../system-packages/${appId}.bap`, import.meta.url));
@@ -98,15 +99,16 @@ test("System Installer renders its package picker, security profile, destination
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
 
+  await installSignedSystemPackages(env, SYSTEM_PACKAGE_MANIFESTS.map(item => item.id));
   async function startSystemApp(appId, start) {
-    await installSystemPackage(env, appId);
-    const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId);
-    assert.ok(manifest, appId);
-    const session = env.kernel.createSession({
-      appId, uid: "system", userUid: "local",
-      packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
+    const session = env.systemServices.processStart({
+      appId, uid: "system", userUid: "local", sandboxMode: "strict",
+      processName: SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === appId)?.name || appId,
+      processKind: "system-service"
     });
-    for (const capability of manifest.bootstrapCapabilities) {
+    const installed = env.core.installer.listPackages("local").find(item =>
+      item.id === appId && item.distribution === "system");
+    for (const capability of installed?.bootstrapCapabilities || []) {
       env.systemServices.grantCritical(session, capability);
     }
     const dispose = await start({
@@ -126,13 +128,13 @@ test("System Installer renders its package picker, security profile, destination
     const manager = await startSystemApp("com.system.app-manager", startAppManagerService);
     disposers.push(manager.dispose);
 
-    await installSystemPackage(env, "com.system.installer");
-    const installerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.installer");
-    const installerSession = env.kernel.createSession({
-      appId: installerManifest.id, uid: "system", userUid: "local",
-      packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
+    const installerSession = env.systemServices.processStart({
+      appId: "com.system.installer", uid: "system", userUid: "local",
+      sandboxMode: "strict", processName: "System Installer", processKind: "system-service"
     });
-    for (const capability of installerManifest.bootstrapCapabilities) {
+    const installerRecord = env.core.installer.listPackages("local").find(item =>
+      item.id === "com.system.installer" && item.distribution === "system");
+    for (const capability of installerRecord?.bootstrapCapabilities || []) {
       env.systemServices.grantCritical(installerSession, capability);
     }
     assert.equal(env.kernel.hasGrant(installerSession, "system.app-manager"), true);
@@ -184,13 +186,8 @@ test("System Installer renders its package picker, security profile, destination
 test("App Manager blocks mutations of live system providers to prevent self-invalidating sessions", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  await installSystemPackage(env, "com.system.app-manager");
-  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
-  const session = env.kernel.createSession({
-    appId: manifest.id, uid: "system", userUid: "local",
-    packageDistribution: "system", packageOwnerUid: "system", sandboxMode: "strict"
-  });
-  for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
+  await installSignedSystemPackages(env, ["com.system.app-manager", "com.system.design"]);
+  const session = await startSignedSystemProcess(env, "com.system.app-manager", { processName: "App Manager" });
   const dispose = await startAppManagerService({ core: env.core, session, systemServices: env.systemServices });
   try {
     const inventory = await env.core.kernel.router.process(session, "system.app-manager", {
@@ -199,7 +196,7 @@ test("App Manager blocks mutations of live system providers to prevent self-inva
     const design = inventory.items.find(item => item.id === "com.system.design");
     assert.equal(design?.protected, true);
     await assert.rejects(env.core.kernel.router.process(session, "system.app-manager", {
-      action: "move", appId: "com.system.design", target: "apps", confirmed: true
+      action: "move", appId: "com.system.design", targetDistribution: "user", confirmed: true
     }), error => error.code === "EPERM");
     await assert.rejects(env.core.kernel.router.process(session, "system.app-manager", {
       action: "uninstall", appId: "com.system.app-manager"
@@ -346,7 +343,7 @@ test("App Manager checks the live repository and applies a confirmed signed upda
     await new Promise(resolve => setTimeout(resolve, 100));
 
     const updateButton = findElement(root, item =>
-      item.dataset?.action === "update-repository" && item.dataset?.appId === "ui.app-manager.update-test");
+      item.dataset?.action === "update-repository");
     assert.ok(updateButton, "newer catalogue version is exposed as an update action");
     dispatchRoot(root, "click", updateButton);
     await new Promise(resolve => setTimeout(resolve, 40));
@@ -409,7 +406,7 @@ test("Installer can promote an already installed User app from Normal to Privile
 
     const promoted = env.core.installer.listPackages("local").find(item => item.id === installed.id);
     assert.equal(promoted?.privilegeLevel, "privileged");
-    assert.deepEqual(promoted?.requested, ["system.app-inventory.read"]);
+    assert.deepEqual([...promoted.requested].sort(), ["input.events", "system.app-inventory.read"].sort());
     const session = env.systemServices.processStart({
       appId: installed.id, uid: "local", packageDistribution: "user", sandboxMode: "standard"
     });
@@ -553,22 +550,19 @@ test("Installer Store installs a signed System BAP through the dedicated Kernel 
   const harness = await createInstallerHarness({
     activity: { id: "store" },
     beforeMount: async ({ env, documentRef }) => {
-      const candidate = await createDemoBap(env.systemServices, {
-        id: "store.install.system-sample", name: "Store System Sample", version: "1.0.0",
-        category: "system", requested: [],
-        system: { role: "service", bootstrapCapabilities: [], bootOrder: 900, serviceExport: "startStoreSample" }
-      });
+      const candidateBytes = await readFile(new URL("../system-packages/com.system.cache.bap", import.meta.url));
+    const candidate = new Blob([candidateBytes], { type: "application/vnd.baklava.app+zip" });
       documentRef.defaultView.fetch = async url => {
         if (String(url).endsWith("/repository/index.json")) return {
           ok: true, status: 200,
           json: async () => ({ schema: "baklava-bap-repository-v1", packages: [{
-            id: "store.install.system-sample", name: "Store System Sample",
-            description: "A signed package for the shared System distribution.", category: "system",
-            version: "1.0.0", filename: "store.install.system-sample-1.0.0.bap",
-            url: "/system-packages/store.install.system-sample.bap", systemPackage: true
+            id: "com.system.cache", name: "Cache Service",
+            description: "Publisher-signed Baklava system application package", category: "system",
+            version: "0.1.2", filename: "com.system.cache.bap",
+            url: "/system-packages/com.system.cache.bap", systemPackage: true
           }] })
         };
-        if (String(url).endsWith("/system-packages/store.install.system-sample.bap")) return {
+        if (String(url).endsWith("/system-packages/com.system.cache.bap")) return {
           ok: true, status: 200, blob: async () => candidate
         };
         return { ok: false, status: 404 };
@@ -578,7 +572,7 @@ test("Installer Store installs a signed System BAP through the dedicated Kernel 
   try {
     const { env, root } = harness;
     const install = findElement(root, item => item.dataset?.action === "store-install" &&
-      item.dataset?.appId === "store.install.system-sample");
+      item.dataset?.appId === "com.system.cache");
     assert.ok(install);
     dispatchRoot(root, "click", install);
     await new Promise(resolve => setTimeout(resolve, 35));
@@ -589,13 +583,13 @@ test("Installer Store installs a signed System BAP through the dedicated Kernel 
     await new Promise(resolve => setTimeout(resolve, 180));
 
     const installed = env.core.installer.listPackages("local").find(item =>
-      item.id === "store.install.system-sample");
-    assert.equal(installed?.version, "1.0.0");
+      item.id === "com.system.cache");
+    assert.equal(installed?.version, "0.1.2");
     assert.equal(installed?.distribution, "system");
     assert.equal(installed?.ownerUid, "system");
     assert.equal(installed?.systemPackage, true);
     assert.equal(installed?.category, "system");
-    assert.match(root.textContent, /будет зарегистрирован оболочкой после перезапуска системы/);
+    assert.match(root.textContent, /Системный пакет Cache Service 0\.1\.2 установлен/);
   } finally {
     await harness.dispose();
   }

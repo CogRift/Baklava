@@ -7,10 +7,20 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 
 async function grantAppFilesystem(env, appId, uid) {
+  const installed = env.core.installer.listPackages(uid).some(item =>
+    item.id === appId && item.distribution === "user" && item.ownerUid === uid);
+  if (!installed) {
+    const file = await createDemoBap(env.systemServices, {
+      id: appId, name: appId, requested: ["files.user.read", "files.user.write"]
+    });
+    await env.core.installer.install(file, true, {
+      mode: "isolation", distribution: "user", ownerUid: uid
+    });
+  }
   await env.systemServices.setAppPermission(appId, "files.user.read", true,
-    { path: "app-data", mode: "read" }, uid);
+    { path: "app-data", mode: "read" }, uid, "user");
   await env.systemServices.setAppPermission(appId, "files.user.write", true,
-    { path: "app-data", mode: "write" }, uid);
+    { path: "app-data", mode: "write" }, uid, "user");
 }
 
 test("integration: in-memory FS, rename, fsync and FD ownership", async () => {
@@ -41,7 +51,7 @@ test("integration: user-scoped files survive Kernel reconstruction and fsync rep
   await first.core.installer.install(await createDemoBap(first.systemServices, { id: "files.persist", name: "Persistent Files" }), true);
   await grantAppFilesystem(first, "files.persist", "alice");
   const session = first.kernel.createSession({ appId: "files.persist", uid: "alice" });
-  const path = "/users/alice/scoped/files.persist/data/settings/profile.json";
+  const path = "/users/alice/scoped/user/alice/files.persist/data/settings/profile.json";
   const content = '{"theme":"dark","scale":1.25}';
   const written = await first.kernel.writeFile(session, path, content);
   assert.deepEqual(written, { bytesWritten: new TextEncoder().encode(content).byteLength, durable: false });
@@ -49,32 +59,35 @@ test("integration: user-scoped files survive Kernel reconstruction and fsync rep
 
   const second = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await second.ready;
-  const recoveredSession = second.kernel.createSession({ appId: "files.persist", uid: "alice" });
+  const recoveredSession = second.kernel.createSession({ appId: "files.persist", uid: "alice", packageDistribution: "user" });
   assert.equal(new TextDecoder().decode(await second.kernel.readFile(recoveredSession, path)), content);
   assert.equal((await second.kernel.fsync(recoveredSession, path)).persistent, false);
-  await second.kernel.rename(recoveredSession, path, "/users/alice/scoped/files.persist/data/settings/account.json");
-  assert.equal((await storage.list("fs/users/alice/files.persist/")).filter(item => item.value.schema === "user-file-v1").length, 1,
+  await second.kernel.rename(recoveredSession, path, "/users/alice/scoped/user/alice/files.persist/data/settings/account.json");
+  assert.equal((await storage.list("fs/users/alice/user/alice/files.persist/")).filter(item => item.value.schema === "user-file-v2").length, 1,
     "one regular file remains after rename; its parent directory has an explicit durable node record");
   await assert.rejects(second.kernel.readFile(recoveredSession, path), error => error.code === "ENOENT");
 
   const third = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await third.ready;
-  const thirdSession = third.kernel.createSession({ appId: "files.persist", uid: "alice" });
-  assert.equal(new TextDecoder().decode(await third.kernel.readFile(thirdSession, "/users/alice/scoped/files.persist/data/settings/account.json")), content);
-  await third.kernel.unlink(thirdSession, "/users/alice/scoped/files.persist/data/settings/account.json");
-  const remaining = await storage.list("fs/users/alice/files.persist/");
-  assert.equal(remaining.filter(item => item.value.schema === "user-file-v1").length, 0);
+  const thirdSession = third.kernel.createSession({ appId: "files.persist", uid: "alice", packageDistribution: "user" });
+  assert.equal(new TextDecoder().decode(await third.kernel.readFile(thirdSession, "/users/alice/scoped/user/alice/files.persist/data/settings/account.json")), content);
+  await third.kernel.unlink(thirdSession, "/users/alice/scoped/user/alice/files.persist/data/settings/account.json");
+  const remaining = await storage.list("fs/users/alice/user/alice/files.persist/");
+  assert.equal(remaining.filter(item => item.value.schema === "user-file-v2").length, 0);
   assert.ok(remaining.every(item => item.value.kind === "directory"), "empty parent directories remain after unlink");
 });
 
 test("integration: app-private files are implicit, personal home uses independent read/write capabilities", async () => {
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: new MemoryDurableStateStore() });
   await env.ready;
-  await env.core.installer.install(await createDemoBap(env.systemServices, {
+  const denyPackage = await createDemoBap(env.systemServices, {
     id: "fs.deny", name: "FS deny", requested: ["files.home.read", "files.home.write"]
-  }), true);
-  const session = env.kernel.createSession({ appId: "fs.deny", uid: "alice" });
-  const ownPath = "/users/alice/scoped/fs.deny/data/private.txt";
+  });
+  await env.core.installer.install(denyPackage, true, {
+    mode: "isolation", distribution: "user", ownerUid: "alice"
+  });
+  const session = env.kernel.createSession({ appId: "fs.deny", uid: "alice", packageDistribution: "user" });
+  const ownPath = "/users/alice/scoped/user/alice/fs.deny/data/private.txt";
   await env.kernel.writeFile(session, ownPath, "app-private");
   assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, ownPath)), "app-private");
 
@@ -83,16 +96,16 @@ test("integration: app-private files are implicit, personal home uses independen
   await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
 
   await env.systemServices.setAppPermission("fs.deny", "files.home.write", true,
-    { path: "home", mode: "write" }, "alice");
+    { path: "home", mode: "write" }, "alice", "user");
   await env.kernel.writeFile(session, homePath, "home-write-only");
   await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
   await env.systemServices.setAppPermission("fs.deny", "files.home.read", true,
-    { path: "home", mode: "read" }, "alice");
+    { path: "home", mode: "read" }, "alice", "user");
   assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, homePath)), "home-write-only");
-  await env.systemServices.setAppPermission("fs.deny", "files.home.read", false, {}, "alice");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.read", false, {}, "alice", "user");
   await assert.rejects(env.kernel.readFile(session, homePath), error => error.code === "EACCES");
   await env.kernel.writeFile(session, homePath, "still-writable");
-  await env.systemServices.setAppPermission("fs.deny", "files.home.write", false, {}, "alice");
+  await env.systemServices.setAppPermission("fs.deny", "files.home.write", false, {}, "alice", "user");
   await assert.rejects(env.kernel.writeFile(session, homePath, "write-revoked"), error => error.code === "EACCES");
   assert.equal(new TextDecoder().decode(await env.kernel.readFile(session, ownPath)), "app-private",
     "revoking home permission never affects the app's own private tree");
@@ -105,16 +118,21 @@ test("integration: corrupted user file is quarantined and never restored", async
   await first.core.installer.install(await createDemoBap(first.systemServices, { id: "files.tamper", name: "Tamper Test" }), true);
   await grantAppFilesystem(first, "files.tamper", "alice");
   const session = first.kernel.createSession({ appId: "files.tamper", uid: "alice" });
-  const path = "/users/alice/scoped/files.tamper/data/private.txt";
+  const path = "/users/alice/scoped/user/alice/files.tamper/data/private.txt";
   await first.kernel.writeFile(session, path, "trusted");
-  const [record] = await storage.list("fs/users/alice/files.tamper/");
-  await storage.commit([{ type: "put", key: record.key, value: { ...record.value, content: new TextEncoder().encode("tampered") } }]);
+  const records = await storage.list("fs/users/alice/user/alice/files.tamper/");
+  const fileRecord = records.find(item => item.value.schema === "user-file-v2");
+  assert.ok(fileRecord, "the user-file record is indexed in the owner-specific namespace");
+  await storage.commit([{
+    type: "put", key: fileRecord.value.blobKey,
+    value: new TextEncoder().encode("tampered")
+  }]);
 
   const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await recovered.ready;
-  const next = recovered.kernel.createSession({ appId: "files.tamper", uid: "alice" });
-  await assert.rejects(recovered.kernel.readFile(next, path), error => error.code === "ENOENT");
-  assert.equal((await storage.list("fs/users/alice/files.tamper/")).length, 0);
+  const next = recovered.kernel.createSession({ appId: "files.tamper", uid: "alice", packageDistribution: "user" });
+  await assert.rejects(recovered.kernel.readFile(next, path), error => error.code === "E_INTEGRITY");
+  assert.equal((await storage.list("fs/users/alice/user/alice/files.tamper/")).filter(item => item.value.schema === "user-file-v2").length, 0);
   assert.equal((await storage.list("security/quarantine/files/")).length, 1);
 });
 
@@ -124,6 +142,7 @@ test("integration: rename of durable user data is one atomic durable transaction
   const storage = {
     persistent: true,
     get: key => base.get(key), list: prefix => base.list(prefix),
+    listKeys: prefix => base.listKeys(prefix), count: prefix => base.count(prefix),
     getOrCreateCryptoKey: (key, crypto) => base.getOrCreateCryptoKey(key, crypto),
     acquireLease: (key, options) => base.acquireLease(key, options),
     commit: operations => {
@@ -145,9 +164,9 @@ test("integration: rename of durable user data is one atomic durable transaction
   await env.ready;
   await env.core.installer.install(await createDemoBap(env.systemServices, { id: "files.atomic", name: "Atomic Files" }), true);
   await grantAppFilesystem(env, "files.atomic", "alice");
-  const session = env.kernel.createSession({ appId: "files.atomic", uid: "alice" });
-  const from = "/users/alice/scoped/files.atomic/data/a.txt";
-  const to = "/users/alice/scoped/files.atomic/data/b.txt";
+  const session = env.kernel.createSession({ appId: "files.atomic", uid: "alice", packageDistribution: "user" });
+  const from = "/users/alice/scoped/user/alice/files.atomic/data/a.txt";
+  const to = "/users/alice/scoped/user/alice/files.atomic/data/b.txt";
   await env.kernel.writeFile(session, from, "stable");
   const before = await base.list("fs/users/alice/files.atomic/");
   failNext = true;
@@ -165,8 +184,8 @@ test("integration: durable user filesystem provides explicit directories, mkdir/
   await env.ready;
   await env.core.installer.install(await createDemoBap(env.systemServices, { id: "fs.dirs", name: "FS directories" }), true);
   await grantAppFilesystem(env, "fs.dirs", "alice");
-  const session = env.kernel.createSession({ appId: "fs.dirs", uid: "alice" });
-  const base = "/users/alice/scoped/fs.dirs/data";
+  const session = env.kernel.createSession({ appId: "fs.dirs", uid: "alice", packageDistribution: "user" });
+  const base = "/users/alice/scoped/user/alice/fs.dirs/data";
   await env.kernel.mkdir(session, base + "/empty/nested", { recursive: true });
   assert.equal((await env.kernel.stat(session, base + "/empty")).type, "directory");
   assert.deepEqual((await env.kernel.list(session, base)).map(x => [x.name, x.type]), [["empty", "directory"]]);
@@ -191,8 +210,8 @@ test("integration: symbolic links are durable, scoped, cycle-bounded and unlink 
   await env.ready;
   await env.core.installer.install(await createDemoBap(env.systemServices, { id: "fs.links", name: "FS links" }), true);
   await grantAppFilesystem(env, "fs.links", "alice");
-  const session = env.kernel.createSession({ appId: "fs.links", uid: "alice" });
-  const root = "/users/alice/scoped/fs.links/data";
+  const session = env.kernel.createSession({ appId: "fs.links", uid: "alice", packageDistribution: "user" });
+  const root = "/users/alice/scoped/user/alice/fs.links/data";
   await env.kernel.writeFile(session, root + "/real.txt", "before");
   await env.kernel.symlink(session, "real.txt", root + "/relative-link");
   assert.equal((await env.kernel.lstat(session, root + "/relative-link")).type, "symlink");
@@ -216,9 +235,15 @@ test("integration: FIFO has bounded runtime buffer, session-owned descriptors an
   await env.ready;
   await env.core.installer.install(await createDemoBap(env.systemServices, { id: "fs.fifo", name: "FS FIFO" }), true);
   await grantAppFilesystem(env, "fs.fifo", "alice");
-  const session = env.kernel.createSession({ appId: "fs.fifo", uid: "alice" });
-  const other = env.kernel.createSession({ appId: "fs.fifo", uid: "bob" });
-  const path = "/users/alice/scoped/fs.fifo/data/pipe";
+  const bobPackage = await createDemoBap(env.systemServices, {
+    id: "fs.fifo", name: "FS FIFO", requested: ["files.user.read", "files.user.write"]
+  });
+  await env.core.installer.install(bobPackage, true, {
+    mode: "isolation", distribution: "user", ownerUid: "bob"
+  });
+  const session = env.kernel.createSession({ appId: "fs.fifo", uid: "alice", packageDistribution: "user" });
+  const other = env.kernel.createSession({ appId: "fs.fifo", uid: "bob", packageDistribution: "user" });
+  const path = "/users/alice/scoped/user/alice/fs.fifo/data/pipe";
   await env.kernel.mkfifo(session, path);
   assert.equal((await env.kernel.lstat(session, path)).type, "fifo");
   const reader = env.kernel.openFile(session, path, "read");
@@ -325,7 +350,13 @@ test("integration: threadgen HMAC failure rebuilds instead of launching cached a
 
 test("integration: transform token is one-shot and tied to handler instance", async () => {
   const env = createPrototypeEnvironment();
-  const session = env.kernel.createSession({ appId: "transform.demo", uid: "u1" });
+  const transformPackage = await createDemoBap(env.systemServices, {
+    id: "transform.demo", name: "Transform Demo", requested: ["fs.io.transform"]
+  });
+  await env.core.installer.install(transformPackage, true, {
+    mode: "isolation", distribution: "user", ownerUid: "u1"
+  });
+  const session = env.kernel.createSession({ appId: "transform.demo", uid: "u1", packageDistribution: "user" });
   const request = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(request.requestId, true);
   let heldToken;
@@ -361,12 +392,14 @@ test("app filesystem facade dispatches through Kernel Router system.filesystem p
     name: "Filesystem Router Integration",
     requested: ["files.home.read", "files.home.write"]
   });
-  const app = await env.core.installer.install(packageFile, true);
-  const session = env.kernel.createSession({ appId: app.id, uid: "router-user" });
+  const app = await env.core.installer.install(packageFile, true, {
+    mode: "isolation", distribution: "user", ownerUid: "router-user"
+  });
+  const session = env.kernel.createSession({ appId: app.id, uid: "router-user", packageDistribution: "user" });
   await env.systemServices.setAppPermission(app.id, "files.home.read", true,
-    { path: "home", mode: "read" }, "router-user");
+    { path: "home", mode: "read" }, "router-user", "user");
   await env.systemServices.setAppPermission(app.id, "files.home.write", true,
-    { path: "home", mode: "write" }, "router-user");
+    { path: "home", mode: "write" }, "router-user", "user");
   assert.ok(env.router.list().some(path => path.id === "system.filesystem"));
   await env.core.fs.writeFile(session, "router-api.txt", new TextEncoder().encode("through-kernel-router"));
   const nativeReadFile = env.kernel.readFile.bind(env.kernel);
@@ -399,7 +432,15 @@ test("app filesystem facade dispatches through Kernel Router system.filesystem p
   const transfer = await env.router.process(session, "system.filesystem", {
     action: "beginWrite", args: ["large-router-file.bin", 24]
   });
-  const foreignSession = env.kernel.createSession({ appId: app.id, uid: "other-router-user" });
+  const foreignPackage = await createDemoBap(env.systemServices, {
+    id: app.id, name: "Filesystem Router Integration", requested: ["files.home.read", "files.home.write"]
+  });
+  await env.core.installer.install(foreignPackage, true, {
+    mode: "isolation", distribution: "user", ownerUid: "other-router-user"
+  });
+  const foreignSession = env.kernel.createSession({
+    appId: app.id, uid: "other-router-user", packageDistribution: "user"
+  });
   await assert.rejects(env.router.process(foreignSession, "system.filesystem", {
     action: "writeChunk", args: [transfer.handle, 0, new Uint8Array([9])]
   }), error => error.code === "ESTALE");
@@ -415,7 +456,7 @@ test("app filesystem facade dispatches through Kernel Router system.filesystem p
   assert.deepEqual(await env.core.fs.readFile(session, "large-router-file.bin"), large);
 
   await env.core.fs.writeFile(session, "home/router-private.txt", "home-data");
-  await env.systemServices.setAppPermission(app.id, "files.home.read", false, {}, "router-user");
+  await env.systemServices.setAppPermission(app.id, "files.home.read", false, {}, "router-user", "user");
   await assert.rejects(env.core.fs.readFile(session, "home/router-private.txt"), error => error.code === "EACCES");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(session, "router-api.txt")),
     "through-kernel-router", "revoking home permission does not revoke the app's own tree");

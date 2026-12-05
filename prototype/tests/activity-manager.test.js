@@ -9,6 +9,7 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   const registered = new Map();
   const launched = [];
   const pushedActivities = [];
+  const backProcesses = [];
   const closedWindows = [];
   const focusedWindows = [];
   const childCleanups = new Map();
@@ -55,7 +56,8 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
       childCleanups.set(processId, cleanup);
       return () => childCleanups.delete(processId);
     },
-    async closeProcess(processId) { return processId === "child-1"; }
+    async closeProcess(processId) { return processId === "child-1"; },
+    async backProcess(processId) { backProcesses.push(processId); return processId === "consumer-process"; }
   };
   const systemServices = {
     processStatus(session) {
@@ -153,7 +155,7 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   }
   manager.registerPackage(packageOptions);
   return {
-    manager, windows, registered, launched, pushedActivities, closedWindows, focusedWindows, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
+    manager, windows, registered, launched, pushedActivities, backProcesses, closedWindows, focusedWindows, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
     processDescriptors, targetSession,
     get lastWindowClosed() { return lastWindowClosed; },
     documentRef: activityLayer.ownerDocument,
@@ -287,7 +289,7 @@ test("embedded Activity mounts as a separate surface and updates geometry throug
   assert.equal(env.mounted.length, 1);
   assert.equal(env.mounted[0].entry, "code/details.js");
   assert.equal(env.mounted[0].session.appId, "com.target");
-  assert.deepEqual(env.mounted[0].session.args.origin, { appId: "com.consumer", uid: "local" });
+  assert.deepEqual(env.mounted[0].session.args.origin, { appId: "com.consumer", uid: "local", processId: "consumer-process" });
   assert.equal(env.processDescriptors[0].parentSession, env.targetSession,
     "cross-app embedding starts under the target package root, not under the caller's different app identity");
   assert.equal(env.processDescriptors[0].appId, "com.target");
@@ -662,4 +664,13 @@ test("shared system desktop screen resolves technical system UID and active user
     distribution: "system", ownerUid: "system", userUid: "alice"
   }), false);
   await screen.dispose();
+});
+
+
+test("Activity Back routes through the active caller process without closing the parent window", async () => {
+  const env = fixture({ parentActivityHost: true });
+  assert.equal(await env.manager.backActivity(env.caller), true);
+  assert.deepEqual(env.backProcesses, ["consumer-process"]);
+  assert.deepEqual(env.closedWindows, []);
+  assert.deepEqual(env.terminated, []);
 });

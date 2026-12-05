@@ -639,3 +639,58 @@ test("user home documents stay in durable storage and load only when the request
   assert.equal(restored[0], 0x5a);
   assert.equal(storage.blobReads.length, 1, "only the requested document blob is loaded and verified");
 });
+
+
+test("conditional filesystem commits atomically reject stale document snapshots", async () => {
+  const { createHash } = await import("node:crypto");
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const installed = await installForUid(env, await createDemoBap(env.systemServices, {
+    id: "filesystem.document-cas", name: "Filesystem Document CAS"
+  }), true);
+  const session = env.kernel.createSession({ appId: installed.id, uid: "alice" });
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const writeConditional = async (path, expectedHash, expectedVersionId, value) => {
+    const bytes = encoder.encode(value);
+    const transfer = await env.core.fs.beginWrite(session, path, bytes.byteLength, expectedHash, expectedVersionId);
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const end = Math.min(bytes.byteLength, offset + transfer.chunkBytes);
+      const result = await env.core.fs.writeChunk(session, transfer.handle, offset, bytes.slice(offset, end));
+      assert.equal(result.nextOffset, end);
+      offset = end;
+    }
+    return env.core.fs.commitWrite(session, transfer.handle);
+  };
+
+  await env.core.fs.writeFile(session, "document.txt", "baseline");
+  const baseline = await env.core.fs.readFile(session, "document.txt");
+  const baselineStat = await env.core.fs.stat(session, "document.txt");
+  assert.match(baselineStat.versionId, /^v1:[a-f0-9]{64}$/);
+  const saved = await writeConditional("document.txt", digest(baseline), baselineStat.versionId, "committed");
+  assert.equal(saved.bytesWritten, 9);
+  assert.equal(decoder.decode(await env.core.fs.readFile(session, "document.txt")), "committed");
+
+  const snapshot = await env.core.fs.readFile(session, "document.txt");
+  const snapshotStat = await env.core.fs.stat(session, "document.txt");
+  const transfer = await env.core.fs.beginWrite(session, "document.txt", 6, digest(snapshot), snapshotStat.versionId);
+  await env.core.fs.writeChunk(session, transfer.handle, 0, encoder.encode("losing"));
+  await env.core.fs.writeFile(session, "document.txt", "external");
+  await assert.rejects(env.core.fs.commitWrite(session, transfer.handle), error => error.code === "ESTALE");
+  assert.equal(decoder.decode(await env.core.fs.readFile(session, "document.txt")), "external",
+    "a concurrent write wins and a stale document commit cannot overwrite it");
+  await env.core.fs.abortWrite(session, transfer.handle);
+
+  const external = await env.core.fs.readFile(session, "document.txt");
+  const externalStat = await env.core.fs.stat(session, "document.txt");
+  const identicalTransfer = await env.core.fs.beginWrite(session, "document.txt", external.byteLength,
+    digest(external), externalStat.versionId);
+  await env.core.fs.writeChunk(session, identicalTransfer.handle, 0, external);
+  await env.core.fs.writeFile(session, "document.txt", "external");
+  await assert.rejects(env.core.fs.commitWrite(session, identicalTransfer.handle), error => error.code === "ESTALE");
+  await env.core.fs.abortWrite(session, identicalTransfer.handle);
+  await assert.rejects(writeConditional("document.txt", "0".repeat(64), externalStat.versionId, "bad"), error => error.code === "ESTALE");
+  assert.equal(decoder.decode(await env.core.fs.readFile(session, "document.txt")), "external");
+});

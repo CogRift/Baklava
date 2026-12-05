@@ -1,15 +1,15 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.42";
-import { createApplicationApi } from "./modules/application-api.js?v=0.8.16";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.47";
+import { createApplicationApi } from "./modules/application-api.js?v=0.8.18";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.19";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.16";
+} from "./modules/application-sandbox.js?v=0.9.21";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.18";
 import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
 import { createSystemAppProcessRegistry } from "./modules/system-app-processes.js?v=0.1.0";
-import { ActivityManager } from "./modules/activity-manager.js?v=0.1.4";
+import { ActivityManager } from "./modules/activity-manager.js?v=0.1.6";
 import { createBackgroundActivityManager } from "./modules/background-activities.js?v=0.1.0";
 import { loadPackageLocalization } from "./modules/localization.js?v=0.1.1";
 import { checkBootDependencies, runBootTasks } from "./modules/boot-orchestrator.js?v=0.1.1";

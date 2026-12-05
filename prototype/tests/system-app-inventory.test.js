@@ -6,20 +6,18 @@ import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js
 import { getPermissionMockOptions } from "../modules/permission-mock-data.js";
 import { createApplicationApi } from "../modules/application-api.js";
 import { startAppManagerService } from "../priv-app/com.system.app-manager/service.js";
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 const CAPABILITY = "system.app-inventory.read";
 
 test("ordinary apps can request read-only inventory and choose a Kernel-owned mock dataset", async () => {
   const managerManifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.app-manager");
   assert.ok(managerManifest);
-  const env = createPrototypeEnvironment({ documentRef: null, privilegedAppManifests: [managerManifest] });
+  const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const managerSession = env.kernel.createSession({
-    appId: managerManifest.id, uid: "system", sandboxMode: "strict"
+  const managerSession = await startSignedSystemProcess(env, managerManifest.id, {
+    processName: managerManifest.name
   });
-  for (const capability of managerManifest.bootstrapCapabilities) {
-    env.systemServices.grantCritical(managerSession, capability);
-  }
   let dispose = null;
   let managerStarts = 0;
   const ensureSystemService = async appId => {
@@ -40,9 +38,9 @@ test("ordinary apps can request read-only inventory and choose a Kernel-owned mo
       mode: "isolation", distribution: "user", privilegeLevel: "normal", ownerUid: "alice"
     });
     assert.equal(installed.privilegeLevel, "normal");
-    assert.deepEqual(installed.requested, [CAPABILITY]);
+    assert.deepEqual([...installed.requested].sort(), [CAPABILITY, "input.events"].sort());
 
-    const viewer = env.kernel.createSession({ appId: installed.id, uid: "alice" });
+    const viewer = env.kernel.createSession({ appId: installed.id, uid: "alice", packageDistribution: "user" });
     assert.equal(viewer.isPrivApp, false, "the inventory permission must not elevate the package");
     const api = createApplicationApi(env.core, {
       appId: installed.id,

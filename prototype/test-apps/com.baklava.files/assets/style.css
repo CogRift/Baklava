@@ -95,6 +95,7 @@ button { color: inherit; }
 .files-preview-note { padding: 12px; color: var(--files-muted); border: 1px solid var(--files-outline); border-radius: 10px; }
 .files-hex { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--files-muted); font: 11px/1.5 ui-monospace, monospace; }
 .files-statusbar { border-top: 1px solid var(--files-outline); min-height: 30px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--files-muted); font-size: 10px; }
+.files-statusbar [data-ui="documentStatus"] { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .files-toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%,12px); opacity: 0; pointer-events: none; max-width: min(90vw,540px); padding: 10px 15px; border: 1px solid var(--files-outline); border-radius: 12px; background: var(--files-panel-high); box-shadow: 0 10px 28px #0005; transition: opacity .16s ease, transform .16s ease; z-index: 20; }
 .files-toast.is-visible { opacity: 1; transform: translate(-50%,0); }
 .files-toast.is-error { border-color: var(--files-danger); }

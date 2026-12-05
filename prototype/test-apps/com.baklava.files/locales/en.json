@@ -130,6 +130,13 @@
     "unsaved": "There are unsaved changes",
     "sessionInvalidated": "The editor session has ended. Close this screen and reopen the file.",
     "invalidPath": "The file manager supplied an invalid file path.",
-    "readOnly": "Read-only"
+    "readOnly": "Read-only",
+    "documentDirty": "Unsaved changes",
+    "documentSaved": "All changes saved",
+    "documentExpired": "Document session expired",
+    "documentSession": "Document session",
+    "staging": "Syncing changes…",
+    "staged": "Changes staged",
+    "invalidDocument": "The editor did not receive a valid document session."
   }
 }

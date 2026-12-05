@@ -587,6 +587,7 @@ test("Activity RPC facade exposes only schema-backed session-bound activity meth
   const activityManager = {
     startActivity: async (...args) => { calls.push(["start", ...args]); return { windowId: "window-1" }; },
     finishActivity: async (...args) => { calls.push(["finish", ...args]); return true; },
+    back: async (...args) => { calls.push(["back", ...args]); return true; },
     embedActivity: async (...args) => { calls.push(["embed", ...args]); return { surfaceId: "surface-1" }; },
     updateEmbeddedSurface: async (...args) => { calls.push(["update", ...args]); return true; },
     unembedActivity: async (...args) => { calls.push(["unembed", ...args]); return true; }
@@ -596,7 +597,7 @@ test("Activity RPC facade exposes only schema-backed session-bound activity meth
   });
   const shape = createApplicationApiShape(api);
   assert.deepEqual(shape.activities, [
-    "startActivity", "finishActivity", "embedActivity", "updateEmbeddedSurface", "unembedActivity"
+    "startActivity", "finishActivity", "back", "embedActivity", "updateEmbeddedSurface", "unembedActivity"
   ]);
   for (const method of shape.activities) {
     assert.ok(APPLICATION_RPC_SCHEMAS["activities." + method]);

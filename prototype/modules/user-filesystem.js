@@ -79,7 +79,9 @@ export class UserFilesystemApi {
   }
 
   readFile(session, path) { return this.#kernel.readFile(session, this.#path(session, path)); }
-  writeFile(session, path, value) { return this.#kernel.writeFile(session, this.#path(session, path), value); }
+  writeFile(session, path, value, expectedSha256 = null, expectedVersionId = null) {
+    return this.#kernel.writeFile(session, this.#path(session, path), value, expectedSha256, expectedVersionId);
+  }
   unlink(session, path) { return this.#kernel.unlink(session, this.#path(session, path)); }
   rename(session, from, to) {
     return this.#kernel.rename(session, this.#path(session, from), this.#path(session, to));
@@ -160,7 +162,7 @@ export function createKernelFilesystemRouterHandler(filesystem) {
       transfers.delete(id);
     }
   };
-  const createHandle = (session, mode, path, buffer) => {
+  const createHandle = (session, mode, path, buffer, expectedSha256 = null) => {
     sweep();
     const owned = [...transfers.values()].filter(item => sameSession(item.session, session)).length;
     if (owned >= TRANSFER_MAX_HANDLES_PER_SESSION) throw filesystemError("EMFILE", "Too many active filesystem transfers");
@@ -169,7 +171,7 @@ export function createKernelFilesystemRouterHandler(filesystem) {
     }
     if (typeof globalThis.crypto?.randomUUID !== "function") throw filesystemError("ENOSYS", "Secure transfer handles are unavailable");
     const id = globalThis.crypto.randomUUID();
-    const transfer = { id, session, mode, path, buffer, offset: 0, expiresAt: Date.now() + TRANSFER_TTL_MS };
+    const transfer = { id, session, mode, path, buffer, expectedSha256, offset: 0, expiresAt: Date.now() + TRANSFER_TTL_MS };
     transfers.set(id, transfer);
     bufferedBytes += buffer.byteLength;
     return transfer;
@@ -227,7 +229,17 @@ export function createKernelFilesystemRouterHandler(filesystem) {
       if (!Number.isSafeInteger(size) || size < 0 || size > TRANSFER_MAX_FILE_BYTES) {
         throw filesystemError(size > TRANSFER_MAX_FILE_BYTES ? "EFBIG" : "EINVAL", "Invalid filesystem write size (maximum 16 MiB)");
       }
-      const transfer = createHandle(session, "write", path, new Uint8Array(size));
+      const expectedSha256 = args[2] ?? null;
+      const expectedVersionId = args[3] ?? null;
+      if ((expectedSha256 === null) !== (expectedVersionId === null) ||
+          (expectedSha256 !== null && (typeof expectedSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(expectedSha256)))) {
+        throw filesystemError("EINVAL", "Conditional filesystem writes require both SHA-256 and object version");
+      }
+      if (expectedVersionId !== null && (typeof expectedVersionId !== "string" || !/^v1:[a-f0-9]{64}$/i.test(expectedVersionId))) {
+        throw filesystemError("EINVAL", "Conditional filesystem write requires an opaque file object version");
+      }
+      const transfer = createHandle(session, "write", path, new Uint8Array(size), expectedSha256);
+      transfer.expectedVersionId = expectedVersionId;
       return { handle: transfer.id, size, chunkBytes: TRANSFER_CHUNK_BYTES };
     },
     writeChunk(_filesystem, session, args) {
@@ -249,7 +261,8 @@ export function createKernelFilesystemRouterHandler(filesystem) {
         throw filesystemError("ENODATA", "Filesystem write is incomplete; file was not changed");
       }
       // One Kernel write syscall performs the existing atomic/durable commit.
-      const result = await filesystem.writeFile(session, transfer.path, transfer.buffer);
+      const result = await filesystem.writeFile(session, transfer.path, transfer.buffer,
+        transfer.expectedSha256, transfer.expectedVersionId ?? null);
       release(transfer);
       return result;
     },
@@ -308,7 +321,9 @@ export class RouterFilesystemApi {
     return this.#call(session, "readChunk", [handle, offset, length]);
   }
   closeRead(session, handle) { return this.#call(session, "closeRead", [handle]); }
-  beginWrite(session, path, size) { return this.#call(session, "beginWrite", [path, size]); }
+  beginWrite(session, path, size, expectedSha256 = null, expectedVersionId = null) {
+    return this.#call(session, "beginWrite", [path, size, expectedSha256, expectedVersionId]);
+  }
   writeChunk(session, handle, offset, data) {
     return this.#call(session, "writeChunk", [handle, offset, data]);
   }
@@ -336,9 +351,9 @@ export class RouterFilesystemApi {
     }
   }
 
-  async writeFile(session, path, value) {
+  async writeFile(session, path, value, expectedSha256 = null, expectedVersionId = null) {
     const data = transferBytes(value);
-    const transfer = await this.beginWrite(session, path, data.byteLength);
+    const transfer = await this.beginWrite(session, path, data.byteLength, expectedSha256, expectedVersionId);
     let offset = 0;
     try {
       while (offset < data.byteLength) {

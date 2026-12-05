@@ -5,6 +5,7 @@ import { GraphExecutionEngine } from "../modules/graph-runtime.js";
 import { compileExecutionGraph } from "../modules/graph-compiler.js";
 import { createRouterGraphAPI } from "../modules/router-graph-api.js";
 import definitions from "../modules/router-graph-nodes.json" with { type: "json" };
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 test("RouterGraphAPI registers and unregisters declarative nodes", async () => {
   const calls = [];
@@ -68,12 +69,9 @@ test("toolbox contains only graph operations and declares valid dataflow channel
 
 test("Kernel registers camera, location and filesystem nodes in Router API Toolbox", async () => {
   const { createPrototypeEnvironment } = await import("../bootstrap.js");
-  const { SYSTEM_PACKAGE_MANIFESTS } = await import("../modules/system-package-manifests.js");
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
-  const session = env.kernel.createSession({ appId: manifest.id, uid: "system", sandboxMode: "strict" });
-  for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
+  const session = await startSignedSystemProcess(env, "com.system.dynarouter.ui", { processName: "Graph Editor" });
   const nodes = env.core.router.toolboxNodes(session);
   const byId = new Map(nodes.map(node => [node.localId, node]));
   for (const id of [

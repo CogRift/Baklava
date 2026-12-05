@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
+import { installSignedSystemPackage } from "./helpers/system-packages.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 
 async function installUserPackage(env, id, ownerUid, privilegeLevel = "normal") {
@@ -24,6 +25,7 @@ test("same appId may coexist in Alice, Bob and the global system distribution", 
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });
   await env.ready;
   const appId = "com.system.app-manager";
+  await installSignedSystemPackage(env, appId);
 
   const alicePackage = await installUserPackage(env, appId, "alice");
   const bobPackage = await installUserPackage(env, appId, "bob");
@@ -73,7 +75,8 @@ test("distribution moves preserve appId and privilege but never transfer grants 
     requested: ["audio.out.speaker"]
   });
   const app = await env.core.installer.install(audioFile, true, {
-    mode: "isolation", distribution: "user", ownerUid: "alice", privilegeLevel: "privileged"
+    mode: "isolation", distribution: "user", ownerUid: "alice", privilegeLevel: "privileged",
+    privilegeConfirmed: true
   });
   const before = env.kernel.createSession({ appId: app.id, uid: "alice", packageDistribution: "user" });
   assert.equal(app.distribution, "user");
@@ -95,6 +98,11 @@ test("distribution moves preserve appId and privilege but never transfer grants 
   assert.equal(moved.distribution, "system");
   assert.equal(moved.ownerUid, "system");
   assert.equal(moved.privilegeLevel, "privileged");
+  assert.equal(moved.installMode, "isolation", "identity relocation revokes elevated install profiles");
+  assert.deepEqual(moved.autoGrantedCapabilities, []);
+  const movedSession = env.kernel.createSession({ appId: app.id, uid: "bob", packageDistribution: "system" });
+  assert.equal(env.kernel.hasGrant(movedSession, "input.events"), false,
+    "moving a package never transfers or auto-creates an input grant");
   assert.ok(env.core.installer.listPackages("bob").some(item =>
     item.id === app.id && item.distribution === "system" && item.ownerUid === "system"));
   assert.equal(await store.get("packages-v2/users/alice/apps/" + app.id + "/meta"), null);
@@ -132,7 +140,7 @@ test("normal user-area installs suppress privileged filesystem requests but reta
   assert.equal(installed.distribution, "user");
   assert.equal(installed.ownerUid, "alice");
   assert.equal(installed.privilegeLevel, "normal");
-  assert.deepEqual(installed.requested, ["audio.out.speaker", "system.app-inventory.read"]);
+  assert.deepEqual(installed.requested, ["audio.out.speaker", "system.app-inventory.read", "input.events"]);
 
   const session = env.kernel.createSession({ appId: installed.id, uid: "alice", packageDistribution: "user" });
   assert.throws(() => env.core.policy.request(session, "files.system.read"), error => error.code === "EACCES");
@@ -163,7 +171,7 @@ test("Root user-area packages retain privileged requests under the independent R
   assert.equal(installed.distribution, "user");
   assert.equal(installed.privilegeLevel, "root");
   assert.deepEqual(installed.requested.sort(), [
-    "files.system.read", "files.system.write", "system-api.root.console", "system.app-inventory.read"
+    "files.system.read", "files.system.write", "input.events", "system-api.root.console", "system.app-inventory.read"
   ].sort());
   const session = env.kernel.createSession({ appId: installed.id, uid: "alice", packageDistribution: "user" });
   assert.equal(session.installMode, "root");
@@ -186,12 +194,14 @@ test("Permission Center can activate Root for a user-distributed Root-level pack
     mode: "isolation",
     distribution: "user",
     ownerUid: "local",
-    privilegeLevel: "root"
+    privilegeLevel: "root",
+    privilegeConfirmed: true
   });
+  await installSignedSystemPackage(env, "com.system.permissions");
   const managerSession = env.kernel.createSession({
     appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
   });
-  env.systemServices.grantBuiltin(managerSession, "system.permissions");
+  env.systemServices.grantCritical(managerSession, "system.permissions");
   const dispose = await startPermissionsService({ core: env.core, session: managerSession, systemServices: env.systemServices });
   try {
     const result = await env.core.kernel.router.process(managerSession, "system.permissions", {
@@ -217,9 +227,12 @@ test("system packages are shared with every user but user package records are no
   const alice = env.core.installer.listPackages("alice");
   const bob = env.core.installer.listPackages("bob");
   const systemPackageId = "com.system.app-manager";
+  await installSignedSystemPackage(env, systemPackageId);
+  const aliceAfterInstall = env.core.installer.listPackages("alice");
+  const bobAfterInstall = env.core.installer.listPackages("bob");
 
-  assert.ok(alice.some(item => item.id === systemPackageId && item.distribution === "system"));
-  assert.ok(bob.some(item => item.id === systemPackageId && item.distribution === "system"));
+  assert.ok(aliceAfterInstall.some(item => item.id === systemPackageId && item.distribution === "system"));
+  assert.ok(bobAfterInstall.some(item => item.id === systemPackageId && item.distribution === "system"));
 
   await installUserPackage(env, "visibility.user-only", "alice");
   assert.ok(env.core.installer.listPackages("alice").some(item =>

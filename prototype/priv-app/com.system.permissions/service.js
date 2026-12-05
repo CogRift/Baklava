@@ -91,8 +91,7 @@ export async function startPermissionsService({ core, session, systemServices })
         case "set": {
           assertManagerSession(context);
           const inventory = systemServices.permissionsSnapshot("local").apps;
-          const app = inventory.find(item => item.id === request.appId &&
-            (request.uid === undefined || item.ownerUid === request.uid));
+          const app = inventory.find(item => item.id === request.appId);
           if (!app) fail("ENOENT", "Application is not installed for this owner");
           const uid = request.uid === undefined ? app.ownerUid : request.uid;
           if (uid !== app.ownerUid) fail("EACCES", "Permission owner does not match the installed application identity");

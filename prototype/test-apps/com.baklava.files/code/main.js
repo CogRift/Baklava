@@ -52,6 +52,9 @@ export async function mount(root, { core }) {
   let activeSystemDialog = null;
   let previewObjectUrl = "";
   let activeEditorActivity = null;
+  let activeDocumentId = null;
+  let documentWatchTimer = null;
+  let documentWatchGeneration = 0;
   let editorClosePending = false;
   let queuedNavigation = null;
   let sessionInvalidated = false;
@@ -144,7 +147,7 @@ export async function mount(root, { core }) {
               <div class="files-preview-empty"><div class="files-preview-symbol">⌕</div><p data-ui="selectHint"></p></div>
             </aside>
           </div>
-          <footer class="files-statusbar"><span data-ui="statusCount"></span><span data-ui="statusLocation"></span></footer>
+          <footer class="files-statusbar"><span data-ui="statusCount"></span><span data-ui="statusLocation"></span><span data-ui="documentStatus" role="status" aria-live="polite"></span></footer>
         </section>
       </div>
       <div class="files-toast" data-ui="toast" role="status" aria-live="polite"></div>
@@ -165,7 +168,7 @@ export async function mount(root, { core }) {
     search:'[data-ui="search"]', sort:'[data-ui="sort"]', breadcrumbs:'[data-ui="breadcrumbs"]',
     entries:'[data-ui="entries"]', empty:'[data-ui="empty"]', preview:'[data-ui="preview"]',
     selectHint:'[data-ui="selectHint"]', statusCount:'[data-ui="statusCount"]',
-    statusLocation:'[data-ui="statusLocation"]', toast:'[data-ui="toast"]',
+    statusLocation:'[data-ui="statusLocation"]', documentStatus:'[data-ui="documentStatus"]', toast:'[data-ui="toast"]',
     filePicker:'[data-ui="filePicker"]'
   })) ui[key] = q(selector);
 
@@ -234,6 +237,39 @@ export async function mount(root, { core }) {
     previewObjectUrl = "";
   }
 
+  function stopDocumentWatch() {
+    documentWatchGeneration++;
+    if (documentWatchTimer !== null) clearTimeout(documentWatchTimer);
+    documentWatchTimer = null;
+    if (ui.documentStatus) ui.documentStatus.textContent = "";
+  }
+
+  function startDocumentWatch() {
+    stopDocumentWatch();
+    const documentId = activeDocumentId;
+    if (!documentId || typeof core.documents?.status !== "function") return;
+    const generation = documentWatchGeneration;
+    const poll = async () => {
+      if (disposed || generation !== documentWatchGeneration || activeDocumentId !== documentId) return;
+      try {
+        const state = await core.documents.status(documentId);
+        if (disposed || generation !== documentWatchGeneration || activeDocumentId !== documentId) return;
+        if (ui.documentStatus) ui.documentStatus.textContent = state.dirty
+          ? t("activity.documentDirty")
+          : t("activity.documentSaved");
+      } catch (error) {
+        if (disposed || generation !== documentWatchGeneration || activeDocumentId !== documentId) return;
+        if (ui.documentStatus) ui.documentStatus.textContent =
+          error?.code === "ESTALE" ? t("activity.documentExpired") : t("error.generic");
+        if (error?.code === "ESTALE") return;
+      }
+      if (!disposed && generation === documentWatchGeneration && activeDocumentId === documentId) {
+        documentWatchTimer = setTimeout(poll, 450);
+      }
+    };
+    void poll();
+  }
+
   function renderEditorSlotPlaceholder() {
     if (!editorSlot) return;
     const empty = document.createElement("div");
@@ -254,17 +290,32 @@ export async function mount(root, { core }) {
     if (disposed || sessionInvalidated || editorClosePending) return false;
     editorClosePending = true;
     try {
-      const confirmation = await dialog({
-        title:t("dialog.closeEditor"),
-        message:t("dialog.unsavedEditor"),
-        hideInput:true,
-        confirm:t("editor.discard")
-      });
-      assertUsable();
-      if (!confirmation.ok) return false;
+      const documentId = activeDocumentId;
+      let dirty = true;
+      try {
+        const state = documentId ? await core.documents?.status?.(documentId) : null;
+        dirty = state?.dirty !== false;
+      } catch {
+        // If the broker cannot confirm a clean state, never silently discard the session.
+        dirty = true;
+      }
+      if (dirty) {
+        const confirmation = await dialog({
+          title:t("dialog.closeEditor"),
+          message:t("dialog.unsavedEditor"),
+          hideInput:true,
+          confirm:t("editor.discard")
+        });
+        assertUsable();
+        if (!confirmation.ok) return false;
+        if (documentId) await core.documents?.reset?.(documentId);
+      }
       const handle = activeEditorActivity;
       activeEditorActivity = null;
-      await handle.dispose();
+      activeDocumentId = null;
+      stopDocumentWatch();
+      try { await handle.dispose(); }
+      finally { if (documentId) await core.documents?.close?.(documentId).catch(() => {}); }
       renderEditorSlotPlaceholder();
       return true;
     } finally {
@@ -808,18 +859,46 @@ export async function mount(root, { core }) {
         throw Object.assign(new Error("Не предоставлено разрешение на встраивание выбранного редактора"), { code:grant?.status || "EACCES" });
       }
     }
+    if (typeof core.documents?.open !== "function") {
+      throw Object.assign(new Error("UX Document Broker API is unavailable"), { code:"ENOSYS" });
+    }
+    let editorReadOnly = currentLocation === "system" && !systemRootWritable();
+    if (!editorReadOnly) {
+      try { await authorize(item.path, "write"); }
+      catch (error) {
+        if (isInvalidatedSession(error)) throw error;
+        if (!["denied", "expired", "EACCES", "pending"].includes(error?.code)) throw error;
+        editorReadOnly = true;
+      }
+    }
     editorSlot.replaceChildren();
+    let documentId = null;
     try {
+      const document = await core.documents.open(item.path, {
+        appId: target.appId,
+        activityId: target.activityId,
+        distribution: target.distribution,
+        ownerUid: target.ownerUid
+      });
+      documentId = document?.documentId;
+      if (typeof documentId !== "string" || document.size !== stat.size) {
+        throw Object.assign(new Error("UX Document Broker returned an invalid working copy"), { code:"EIO" });
+      }
+      activeDocumentId = documentId;
       activeEditorActivity = await uxLayout.embedActivity("end", {
         appId: target.appId,
         activityId: target.activityId,
         data: {
-          path: item.path, name: item.name, size: stat.size,
-          ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}),
+          documentId, name: item.name, size: document.size,
+          readOnly: editorReadOnly || document.readOnly === true,
           ...(binary ? { binary:true } : {})
         }
       });
+      startDocumentWatch();
     } catch (error) {
+      activeDocumentId = null;
+      stopDocumentWatch();
+      if (documentId) await core.documents.close(documentId).catch(() => {});
       renderEditorSlotPlaceholder();
       throw error;
     }
@@ -1256,6 +1335,9 @@ export async function mount(root, { core }) {
     // ActivityManager owns recursive child-surface teardown when the parent
     // process exits. Never call back into it from an invalidated session.
     activeEditorActivity = null;
+    stopDocumentWatch();
+    if (activeDocumentId) await core.documents?.close?.(activeDocumentId).catch(() => {});
+    activeDocumentId = null;
     localeUnsubscribe();
     unsubscribeDesign();
     if (uxLayout) await uxLayout.dispose().catch(() => {});

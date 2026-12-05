@@ -120,7 +120,9 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
   publicCore.rootConsole = Object.freeze({
     async execute(session, source) {
       if (!session || session.appId !== "com.system.root-console" || session.uid !== "system" ||
-          session.packagePrivilegeLevel !== "root" || session.sandboxMode !== "strict" ||
+          session.packageDistribution !== "system" || session.packageOwnerUid !== "system" ||
+          session.systemPackage !== true || session.trustedRole !== "ui" ||
+          session.packagePrivilegeLevel !== "root" ||
           !kernel.hasGrant(session, "system-api.root.console")) {
         const error = new Error("Privileged JavaScript console is not authorized for this session");
         error.code = "EACCES";

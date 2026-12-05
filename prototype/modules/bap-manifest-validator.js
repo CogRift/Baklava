@@ -96,7 +96,7 @@ function validateSystemPackage(value, requested) {
       new Set(value.bootstrapCapabilities).size !== value.bootstrapCapabilities.length ||
       value.bootstrapCapabilities.some(capability =>
         typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability) ||
-        !requested.includes(capability)) ||
+        !requested.includes(capability) || findAppPermission(capability)?.dangerous === true) ||
       !Number.isSafeInteger(value.bootOrder) || value.bootOrder < 0 || value.bootOrder > 1000) {
     fail("EINVAL", "Signed system package metadata is malformed");
   }
@@ -195,7 +195,7 @@ function validateActivityInputSchema(value) {
   for (const [name, descriptor] of Object.entries(value.properties)) {
     if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) ||
         !descriptor || typeof descriptor !== "object" || Array.isArray(descriptor) ||
-        Object.keys(descriptor).some(key => !["type", "minLength", "maxLength", "minimum", "maximum"].includes(key)) ||
+        Object.keys(descriptor).some(key => !["type", "minLength", "maxLength", "minimum", "maximum", "pattern"].includes(key)) ||
         !["string", "number", "integer", "boolean"].includes(descriptor.type)) {
       fail("EINVAL", "Activity inputSchema contains an unsupported property: " + name);
     }
@@ -210,6 +210,27 @@ function validateActivityInputSchema(value) {
       }
       normalized.minLength = minLength;
       normalized.maxLength = maxLength;
+      if (descriptor.pattern !== undefined) {
+        const pattern = descriptor.pattern;
+        if (typeof pattern !== "string" || pattern.length > 256 || !pattern.startsWith("^") ||
+            !pattern.endsWith("$") || /\\[1-9]|\(\?|\(.*[+*{].*\)[+*{]/.test(pattern)) {
+          fail("EINVAL", "Activity string property pattern is invalid or too complex: " + name);
+        }
+        try { new RegExp(pattern); }
+        catch { fail("EINVAL", "Activity string property pattern is malformed: " + name); }
+        normalized.pattern = pattern;
+      }
+      if (descriptor.pattern !== undefined) {
+        // Keep manifest patterns deliberately small and non-backtracking:
+        // literals plus bounded character classes, with mandatory anchors.
+        if (typeof descriptor.pattern !== "string" || descriptor.pattern.length > 128 ||
+            !/^\^[a-zA-Z0-9_-]*(?:\[[a-zA-Z0-9_-]+\](?:\{\d{1,4}\})?)*\$$/.test(descriptor.pattern)) {
+          fail("EINVAL", "Activity string pattern is not in the bounded safe subset: " + name);
+        }
+        try { new RegExp(descriptor.pattern); }
+        catch { fail("EINVAL", "Activity string pattern is malformed: " + name); }
+        normalized.pattern = descriptor.pattern;
+      }
     } else if (["number", "integer"].includes(descriptor.type)) {
       const minimum = descriptor.minimum ?? -Number.MAX_SAFE_INTEGER;
       const maximum = descriptor.maximum ?? Number.MAX_SAFE_INTEGER;

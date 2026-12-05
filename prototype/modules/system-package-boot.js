@@ -1,5 +1,5 @@
-import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.2";
-import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js";
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.4";
+import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
 import { readBapArchive } from "./bap-archive.js";
 
 const BOOTSTRAP_KEY = "system/packages/bootstrap-v9";

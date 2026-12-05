@@ -69,6 +69,7 @@ function inventoryEntry(record) {
       ? `/system/apps/${record.id}`
       : `/users/${record.ownerUid}/apps/${record.id}`,
     systemPackage: record.systemPackage === true,
+    protected: record.distribution === "system" && PROTECTED_SYSTEM_PACKAGE_IDS.has(record.id),
     synthetic: false
   };
 }

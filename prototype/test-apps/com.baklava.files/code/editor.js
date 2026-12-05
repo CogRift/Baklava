@@ -1,97 +1,9 @@
-const FILE_MANAGER_APP_ID = "com.baklava.files";
 const MAX_EDIT_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 12 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-
 const bytesOf = value => value instanceof Uint8Array ? value :
   value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value || 0);
-
-function permissionFor(path, mode, readOnly = false, rootAccess = false) {
-  if (rootAccess) return null;
-  if (path.startsWith("/")) {
-    if (readOnly && mode !== "read") {
-      throw Object.assign(new Error("System files are read-only without the Root profile"), { code: "EROFS" });
-    }
-    return {
-      capability: mode === "write" ? "files.system.write" : "files.system.read",
-      scope: {}
-    };
-  }
-  if (path === "home" || path.startsWith("home/")) {
-    return { capability: "files.home." + mode, scope: { path: "home", mode } };
-  }
-  if (path.startsWith("app/")) {
-    const targetAppId = path.split("/")[1] || "";
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(targetAppId)) {
-      throw Object.assign(new Error("Invalid target application path"), { code: "EINVAL" });
-    }
-    if (targetAppId !== FILE_MANAGER_APP_ID) {
-      return { capability: "files.app." + mode, scope: { targetAppId, mode } };
-    }
-  }
-  return null;
-}
-
-async function readFileBytes(core, path, assertUsable) {
-  assertUsable();
-  const transfer = await core.fs.beginRead(path);
-  if (!transfer || typeof transfer.handle !== "string" ||
-      !Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > MAX_EDIT_BYTES ||
-      !Number.isInteger(transfer.chunkBytes) || transfer.chunkBytes < 1 || transfer.chunkBytes > CHUNK_BYTES) {
-    if (typeof transfer?.handle === "string") await core.fs.closeRead(transfer.handle).catch(() => {});
-    throw Object.assign(new Error("Invalid or oversized file transfer"), { code: transfer?.size > MAX_EDIT_BYTES ? "EFBIG" : "EIO" });
-  }
-  const output = new Uint8Array(transfer.size);
-  let offset = 0;
-  try {
-    while (offset < transfer.size) {
-      assertUsable();
-      const part = await core.fs.readChunk(transfer.handle, offset, transfer.chunkBytes);
-      const data = bytesOf(part?.data);
-      if (part?.offset !== offset || data.byteLength < 1 ||
-          part.nextOffset !== offset + data.byteLength || part.nextOffset > transfer.size ||
-          part.eof !== (part.nextOffset === transfer.size)) {
-        throw Object.assign(new Error("Invalid file-transfer chunk"), { code: "EIO" });
-      }
-      output.set(data, offset);
-      offset = part.nextOffset;
-    }
-    if (transfer.size === 0) await core.fs.closeRead(transfer.handle);
-    return output;
-  } catch (error) {
-    if (!isStale(error)) await core.fs.closeRead(transfer.handle).catch(() => {});
-    throw error;
-  }
-}
-
-async function writeFileBytes(core, path, value, assertUsable) {
-  const data = bytesOf(value);
-  if (data.byteLength > MAX_EDIT_BYTES) {
-    throw Object.assign(new Error("File exceeds the 16 MiB VFS editor limit"), { code: "EFBIG" });
-  }
-  assertUsable();
-  const transfer = await core.fs.beginWrite(path, data.byteLength);
-  if (!transfer || typeof transfer.handle !== "string" || transfer.size !== data.byteLength ||
-      !Number.isInteger(transfer.chunkBytes) || transfer.chunkBytes < 1 || transfer.chunkBytes > CHUNK_BYTES) {
-    if (typeof transfer?.handle === "string") await core.fs.abortWrite(transfer.handle).catch(() => {});
-    throw Object.assign(new Error("Invalid file-write transfer"), { code: "EIO" });
-  }
-  let offset = 0;
-  try {
-    while (offset < data.byteLength) {
-      assertUsable();
-      const end = Math.min(data.byteLength, offset + transfer.chunkBytes);
-      const result = await core.fs.writeChunk(transfer.handle, offset, data.slice(offset, end));
-      if (result?.nextOffset !== end) throw Object.assign(new Error("Invalid file-write chunk"), { code: "EIO" });
-      offset = end;
-    }
-    return await core.fs.commitWrite(transfer.handle);
-  } catch (error) {
-    if (!isStale(error)) await core.fs.abortWrite(transfer.handle).catch(() => {});
-    throw error;
-  }
-}
 
 function isStale(error) {
   return error?.code === "ESTALE" && /process or session has been invalidated/i.test(String(error?.message || ""));
@@ -105,10 +17,13 @@ export async function mount(root, { core }) {
   const args = core.process?.args?.intent?.data;
   let original = "";
   let originalHex = "";
+  let originalBytes = new Uint8Array(0);
   let binaryMode = args?.binary === true;
-  let rootFilesystemAccess = false;
   let localeUnsubscribe = () => {};
-  const path = typeof args?.path === "string" ? args.path : "";
+  let stageTimer = null;
+  let stageQueue = Promise.resolve();
+  let stageGeneration = 0;
+  const documentId = typeof args?.documentId === "string" ? args.documentId : "";
   const name = typeof args?.name === "string" ? args.name : "";
   const readOnly = args?.readOnly === true;
   const t = key => core.i18n?.t?.(key) || key;
@@ -146,7 +61,7 @@ export async function mount(root, { core }) {
   function localize() {
     if (disposed) return;
     title.textContent = t("activity.editorTitle");
-    pathLabel.textContent = path;
+    pathLabel.textContent = name;
     saveButton.textContent = t("editor.save");
   }
 
@@ -191,18 +106,6 @@ export async function mount(root, { core }) {
     updateButtons();
   }
 
-  async function refreshRootAccess() {
-    try {
-      const writeGranted = await core.policy?.check?.("files.system.write", {});
-      // This Kernel grant is Root-only by construction; avoid a second UI-side
-      // capability check that can incorrectly fall back to home/app prompts.
-      rootFilesystemAccess = writeGranted === true;
-    } catch {
-      rootFilesystemAccess = false;
-    }
-    return rootFilesystemAccess;
-  }
-
   function showMessage(message, fatal = false) {
     if (disposed) return;
     note.hidden = false;
@@ -216,44 +119,125 @@ export async function mount(root, { core }) {
     updateButtons();
   }
 
-  async function authorize(mode) {
+  async function readDocument() {
     assertUsable();
-    if (await refreshRootAccess()) return;
-    const request = permissionFor(path, mode, readOnly, rootFilesystemAccess);
-    if (!request) return;
-    const result = await core.policy.ensure(request.capability, request.scope, {
-      timeoutMs: 300000, pollMs: 250
-    });
+    const first = await core.documents.readChunk(documentId, 0, CHUNK_BYTES);
+    if (!first || first.documentId !== documentId || first.offset !== 0 || !Number.isSafeInteger(first.size) ||
+        first.size < 0 || first.size > MAX_EDIT_BYTES || first.nextOffset < 0 ||
+        first.nextOffset > first.size || !(first.data instanceof Uint8Array) ||
+        first.nextOffset !== first.data.byteLength ||
+        first.eof !== (first.nextOffset === first.size)) {
+      throw Object.assign(new Error("UX returned an invalid document snapshot"), { code: "EIO" });
+    }
+    const output = new Uint8Array(first.size);
+    output.set(first.data, 0);
+    let offset = first.nextOffset;
+    while (offset < first.size) {
+      assertUsable();
+      const part = await core.documents.readChunk(documentId, offset, CHUNK_BYTES);
+      if (!part || part.documentId !== documentId || part.offset !== offset ||
+          !(part.data instanceof Uint8Array) || part.nextOffset !== offset + part.data.byteLength ||
+          part.nextOffset <= offset || part.nextOffset > first.size ||
+          part.eof !== (part.nextOffset === first.size)) {
+        throw Object.assign(new Error("UX returned an invalid document chunk"), { code: "EIO" });
+      }
+      output.set(part.data, offset);
+      offset = part.nextOffset;
+    }
+    return output;
+  }
+
+  async function stageDocument(value) {
+    const data = bytesOf(value);
+    if (data.byteLength > MAX_EDIT_BYTES) {
+      throw Object.assign(new Error("File exceeds the 16 MiB UX document limit"), { code: "EFBIG" });
+    }
     assertUsable();
-    if (result?.status !== "granted") {
-      throw Object.assign(new Error(t("status.denied")), { code: result?.status || "EACCES" });
+    const transfer = await core.documents.beginWrite(documentId, data.byteLength);
+    if (!transfer || transfer.size !== data.byteLength ||
+        !Number.isInteger(transfer.chunkBytes) || transfer.chunkBytes < 1 || transfer.chunkBytes > CHUNK_BYTES) {
+      throw Object.assign(new Error("UX returned an invalid document write transfer"), { code: "EIO" });
+    }
+    let offset = 0;
+    try {
+      while (offset < data.byteLength) {
+        assertUsable();
+        const end = Math.min(data.byteLength, offset + transfer.chunkBytes);
+        const result = await core.documents.writeChunk(documentId, offset, data.slice(offset, end));
+        if (result?.nextOffset !== end || result.complete !== (end === data.byteLength)) {
+          throw Object.assign(new Error("Document write chunk acknowledgement mismatch"), { code: "EIO" });
+        }
+        offset = end;
+      }
+      return { size: data.byteLength };
+    } catch (error) {
+      await core.documents.abortWrite(documentId).catch(() => {});
+      throw error;
     }
   }
 
+  function currentContent() {
+    return binaryMode ? fromHex(hex.value) : encoder.encode(editor.value);
+  }
+
+  function equalBytes(left, right) {
+    if (left.byteLength !== right.byteLength) return false;
+    for (let index = 0; index < left.byteLength; index++) if (left[index] !== right[index]) return false;
+    return true;
+  }
+
+  async function stageCurrentContent(generation = ++stageGeneration) {
+    if (stageTimer !== null) clearTimeout(stageTimer);
+    stageTimer = null;
+    if (disposed || sessionInvalidated || readOnly) return;
+    const snapshot = currentContent();
+    const operation = stageQueue.catch(() => {}).then(async () => {
+      if (disposed || sessionInvalidated || generation !== stageGeneration) return;
+      if (equalBytes(snapshot, originalBytes)) await core.documents.reset(documentId);
+      else await stageDocument(snapshot);
+      if (!disposed && generation === stageGeneration) {
+        dirty = !equalBytes(snapshot, originalBytes);
+        status.textContent = dirty ? t("activity.staged") : t("activity.ready");
+        updateButtons();
+      }
+    });
+    stageQueue = operation;
+    return operation;
+  }
+
+  function scheduleStage() {
+    if (stageTimer !== null) clearTimeout(stageTimer);
+    const generation = ++stageGeneration;
+    const snapshot = currentContent();
+    if (equalBytes(snapshot, originalBytes)) {
+      status.textContent = t("activity.staging");
+    } else {
+      status.textContent = t("activity.staging");
+    }
+    stageTimer = setTimeout(() => {
+      stageTimer = null;
+      void stageCurrentContent(generation).catch(error => {
+        if (isStale(error)) showMessage(t("activity.sessionInvalidated"), true);
+        else showMessage(String(error?.message || t("error.generic")));
+      });
+    }, 220);
+  }
+
   async function load() {
-    const absolute = path.startsWith("/");
-    if (!path || path.length > 512 ||
-        (absolute && path !== "/" && (path.endsWith("/") || path.includes("//"))) ||
-        path.includes("\\") || path.includes("%2f") || path.includes("%5c") ||
-        path.split("/").some(part => part === "." || part === ".." || (!absolute && !part)) ||
-        /[\x00-\x1f\x7f]/.test(path) || !name || name.length > 128) {
-      showMessage(t("activity.invalidPath"));
+    if (!/^doc-[a-f0-9]{32}$/i.test(documentId) || !name || name.length > 128 ||
+        !Number.isSafeInteger(args?.size) || args.size < 0 || args.size > MAX_EDIT_BYTES ||
+        typeof core.documents?.readChunk !== "function") {
+      showMessage(t("activity.invalidDocument"));
       return;
     }
     busy = true;
     updateButtons();
     try {
-      await authorize("read");
-      const meta = await core.fs.stat(path);
-      if (meta.type === "directory") {
-        showMessage(t("error.directoryAction"));
-        return;
+      const bytes = await readDocument();
+      originalBytes = bytes.slice();
+      if (bytes.byteLength !== args.size) {
+        throw Object.assign(new Error("Document size changed while opening"), { code: "ESTALE" });
       }
-      if (meta.size > MAX_EDIT_BYTES) {
-        showMessage(t("editor.large"));
-        return;
-      }
-      const bytes = await readFileBytes(core, path, assertUsable);
       if (binaryMode) {
         showBinary(bytes);
       } else {
@@ -286,9 +270,12 @@ export async function mount(root, { core }) {
     busy = true;
     updateButtons();
     try {
-      await authorize("write");
-      const content = binaryMode ? fromHex(hex.value) : encoder.encode(editor.value);
-      await writeFileBytes(core, path, content, assertUsable);
+      await stageCurrentContent();
+      assertUsable();
+      const result = await core.documents.commit(documentId);
+      if (result?.saved !== true) throw Object.assign(new Error("UX did not confirm the document save"), { code: "EIO" });
+      const content = currentContent();
+      originalBytes = content.slice();
       if (binaryMode) originalHex = toHex(content);
       else original = editor.value;
       dirty = false;
@@ -306,9 +293,10 @@ export async function mount(root, { core }) {
 
 
   const handleEditorInput = () => {
-    dirty = binaryMode ? hex.value !== originalHex : editor.value !== original;
-    status.textContent = dirty ? t("activity.unsaved") : t("activity.ready");
+    dirty = !equalBytes(currentContent(), originalBytes);
+    status.textContent = dirty ? t("activity.staging") : t("activity.ready");
     updateButtons();
+    scheduleStage();
   };
   editor.addEventListener("input", handleEditorInput);
   hex.addEventListener("input", handleEditorInput);
@@ -323,9 +311,14 @@ export async function mount(root, { core }) {
   localize();
   localeUnsubscribe = core.i18n?.subscribe?.(localize) || (() => {});
   await load();
-  return () => {
+  return async () => {
     disposed = true;
+    if (stageTimer !== null) clearTimeout(stageTimer);
+    stageTimer = null;
+    stageGeneration++;
     localeUnsubscribe();
+    await stageQueue.catch(() => {});
+    await core.documents.close(documentId).catch(() => {});
     root.replaceChildren();
   };
 }

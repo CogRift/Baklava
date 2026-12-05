@@ -1,6 +1,6 @@
 import { KernelError } from "./contracts.js";
 import { readBapArchive, createStoredZip } from "./bap-archive.js";
-import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.2";
+import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.4";
 import { normalizeInstallProfileOptions } from "./package-identity.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });

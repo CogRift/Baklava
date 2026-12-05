@@ -2,17 +2,28 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createVisualGraph } from "../modules/graph-model.js";
+import { createDemoBap } from "../modules/system-installer.js";
+import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 async function grant(env, session, capability, scope = {}) {
   const request = env.core.policy.request(session, capability, scope);
   if (request.status === "pending") await env.permissionsUI.decide(request.requestId, true);
 }
 
+async function installNetworkApp(env, appId, { uid = "alice", middleware = false } = {}) {
+  const requested = ["network.egress", ...(middleware ? ["network.configure"] : [])];
+  const file = await createDemoBap(env.systemServices, { id: appId, name: appId, requested });
+  await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: uid
+  });
+  return env.kernel.createSession({ appId, uid, packageDistribution: "user" });
+}
+
 test("network: egress is deny-by-default and scope-bound to exact HTTPS origin + method", async () => {
   const env = createPrototypeEnvironment({
     networkTransport: async () => new Response("unexpected")
   });
-  const session = env.kernel.createSession({ appId: "net.demo", uid: "alice" });
+  const session = await installNetworkApp(env, "net.demo", { middleware: false });
   await assert.rejects(env.core.network.request(session, "https://example.com/data"), error => error.code === "EACCES");
   assert.ok(env.kernel.audit.some(entry => entry.type === "authorization.denied" && entry.detail.operation === "network.request"));
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
@@ -22,7 +33,7 @@ test("network: egress is deny-by-default and scope-bound to exact HTTPS origin +
 
 test("network: a method-list grant is reported as granted for the same scope", async () => {
   const env = createPrototypeEnvironment();
-  const session = env.kernel.createSession({ appId: "net.permission-status", uid: "alice" });
+  const session = await installNetworkApp(env, "net.permission-status", { middleware: false });
   const scope = { origin: "https://example.com", methods: ["GET", "POST"] };
   const request = env.core.policy.request(session, "network.egress", scope);
   assert.equal(request.status, "pending");
@@ -54,7 +65,7 @@ test("network: successful GET is SHA-256 cached and cache hit avoids transport",
       });
     }
   });
-  const session = env.kernel.createSession({ appId: "net.cache", uid: "alice" });
+  const session = await installNetworkApp(env, "net.cache", { middleware: false });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   const first = await env.core.network.request(session, "https://example.com/payload.bin");
   const second = await env.core.network.request(session, "https://example.com/payload.bin");
@@ -79,7 +90,7 @@ test("network: VPN-style middleware is ordered in the network graph and cannot e
       return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
     }
   });
-  const session = env.kernel.createSession({ appId: "net.vpn", uid: "alice" });
+  const session = await installNetworkApp(env, "net.vpn", { middleware: true });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   await grant(env, session, "network.configure");
   await env.core.network.attachHandler(session, {
@@ -111,8 +122,8 @@ test("network: VPN-style middleware is ordered in the network graph and cannot e
   await assert.rejects(env.core.router.detach(session, "network.egress", "vpn-tunnel"), error => error.code === "EACCES");
   await env.core.policy.revoke(session, "network.configure");
   await assert.rejects(env.core.network.detachHandler(session, "vpn-tunnel"), error => error.code === "EACCES");
-  await assert.rejects(env.core.network.attachHandler(
-    env.kernel.createSession({ appId: "other.net", uid: "bob" }),
+  const otherSession = await installNetworkApp(env, "other.net", { uid: "bob", middleware: true });
+  await assert.rejects(env.core.network.attachHandler(otherSession,
     { id: "unauthorized-node", processRequest: packet => packet }
   ), error => error.code === "EACCES");
 });
@@ -126,17 +137,16 @@ test("network: disabling the middleware node in VisualGraph skips app middleware
       return new Response("kernel transport");
     }
   });
-  const editor = env.kernel.createSession({
-    appId: "com.system.dynarouter.ui", uid: "system", sandboxMode: "strict"
+  const editor = await startSignedSystemProcess(env, "com.system.dynarouter.ui", {
+    processName: "Dynarouter Editor"
   });
-  env.systemServices.grantBuiltin(editor, "system-api.dynarouter.read");
-  env.systemServices.grantBuiltin(editor, "system-api.dynarouter.edit");
+  await grant(env, editor, "system-api.dynarouter.edit");
   const current = await env.core.router.visualGraphRead(editor);
   const graph = createVisualGraph(env.core.router.list());
   graph.nodes.find(node => node.id === "network-middleware").enabled = false;
   await env.core.router.visualGraphCommit(editor, graph, current.generation);
 
-  const session = env.kernel.createSession({ appId: "net.no-middleware", uid: "alice" });
+  const session = await installNetworkApp(env, "net.no-middleware", { middleware: true });
   await grant(env, session, "network.egress", {
     origin: "https://example.com", methods: ["GET"]
   });
@@ -162,7 +172,7 @@ test("network: disabling the middleware node in VisualGraph skips app middleware
 
 test("network: handler cannot redirect traffic outside the granted origin", async () => {
   const env = createPrototypeEnvironment({ networkTransport: async () => new Response("should not run") });
-  const session = env.kernel.createSession({ appId: "net.escape", uid: "alice" });
+  const session = await installNetworkApp(env, "net.escape", { middleware: true });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   await grant(env, session, "network.configure");
   await env.core.network.attachHandler(session, {
@@ -194,7 +204,7 @@ test("network: one Dynarouter generation is pinned across transport while a hot-
   const env = createPrototypeEnvironment({
     networkTransport: async () => new Response("ok", { status: 200 })
   });
-  const session = env.kernel.createSession({ appId: "net.swap", uid: "alice" });
+  const session = await installNetworkApp(env, "net.swap", { middleware: true });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   await grant(env, session, "network.configure");
   await env.core.network.attachHandler(session, {
@@ -224,7 +234,7 @@ test("network: revocation during transport prevents response delivery and cache 
       return new Response("must not reach app", { status: 200 });
     }
   });
-  session = env.kernel.createSession({ appId: "net.revoke", uid: "alice" });
+  session = await installNetworkApp(env, "net.revoke", { middleware: false });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   await assert.rejects(env.core.network.request(session, "https://example.com/revoked"), error => error.code === "EACCES");
   assert.equal(env.core.cache.status().entries, 0);
@@ -244,7 +254,7 @@ test("network: AbortSignal cancels transport and prevents cache publication", as
       return new Response("unreachable");
     }
   });
-  const session = env.kernel.createSession({ appId: "net.cancel", uid: "alice" });
+  const session = await installNetworkApp(env, "net.cancel", { middleware: false });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET"] });
   const controller = new AbortController();
   const request = env.core.network.request(
@@ -260,7 +270,7 @@ test("network: AbortSignal cancels transport and prevents cache publication", as
 
 test("network: GET and HEAD reject request bodies", async () => {
   const env = createPrototypeEnvironment({ networkTransport: async () => new Response("unused") });
-  const session = env.kernel.createSession({ appId: "net.body", uid: "alice" });
+  const session = await installNetworkApp(env, "net.body", { middleware: false });
   await grant(env, session, "network.egress", { origin: "https://example.com", methods: ["GET", "HEAD"] });
   await assert.rejects(env.core.network.request(session, "https://example.com/body", { body: "payload" }), error => error.code === "EINVAL");
 });

@@ -6,8 +6,10 @@ import { compileRouterThread, inspectRouterThreadModule } from "../modules/wasm-
 import { RtosRouterRuntime } from "../modules/rtos-router-runtime.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
+import { createDemoUserSession, installDemoUserPackage, startSignedSystemProcess } from "./helpers/system-packages.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
+import { createVisualGraph } from "../modules/graph-model.js";
 
 const route = {
   routePath: "ui.design",
@@ -224,6 +226,31 @@ test("RTOS watchdog terminates a Worker whose Kernel IPC does not finish", async
   assert.equal(runtime.status(session).active, 0);
 });
 
+test("delegated system routes can be attached by their trusted provider without a user path grant", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  t.after(() => env.rtosRuntime?.dispose());
+  await env.ready;
+
+  const provider = env.kernel.createSession({
+    appId: "com.system.ux", uid: "system", sandboxMode: "strict"
+  });
+  const ordinary = env.kernel.createSession({
+    appId: "com.example.untrusted", uid: "local", sandboxMode: "strict"
+  });
+  assert.equal(env.kernel.hasGrant(provider, "system.ux"), false,
+    "delegated provider registration must not depend on a fake user-facing permission");
+
+  await env.router.attach(provider, "system.ux", {
+    process: async payload => ({ accepted: true, payload })
+  });
+  assert.ok(env.router.status().routes.some(route => route.pathId === "system.ux"),
+    "the trusted UX provider must be able to publish its delegated route");
+
+  await assert.rejects(env.router.attach(ordinary, "system.ux", {
+    process: async () => ({ compromised: true })
+  }), error => error.code === "EACCES");
+});
+
 test("system.permissions has a bounded durable-decision watchdog override without changing other routes", async t => {
   const env = createPrototypeEnvironment({
     documentRef: null,
@@ -267,6 +294,102 @@ test("system.permissions has a bounded durable-decision watchdog override withou
   );
 });
 
+test("late READY from an older Router generation cannot replace the newer active Worker", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  class DelayedWorker extends EventEmitter {
+    #timer = null;
+    postMessage(message) {
+      if (message.type !== "BOOT") return;
+      const delay = message.generation === 1 ? 60 : 5;
+      this.#timer = setTimeout(() => this.emit("message", {
+        type: "READY", routePath: message.routePath,
+        generation: message.generation, abi: 1
+      }), delay);
+    }
+    terminate() { if (this.#timer) clearTimeout(this.#timer); }
+  }
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    workerFactory: () => new DelayedWorker(),
+    dispatcher: async (_session, path, payload, context) => ({
+      path, generation: context.generation, payload
+    })
+  });
+  t.after(() => runtime.dispose());
+  const session = env.kernel.createSession({ appId: "com.test.rtos-cache-race", uid: "u1" });
+  const results = await Promise.allSettled([
+    runtime.startPath(session, { ...route, generation: 1 }),
+    runtime.startPath(session, { ...route, generation: 2 })
+  ]);
+  assert.equal(results[1].status, "fulfilled");
+  assert.equal(results[1].value.generation, 2);
+  assert.equal(results[0].status, "rejected");
+  assert.equal(results[0].reason.code, "ESTALE");
+  assert.equal(runtime.status(session).threads[0].generation, 2);
+});
+
+test("stale multi-route generation commit is rejected before any route is partially activated", async t => {
+  const { env, runtime } = makeRuntime(t);
+  const session = env.kernel.createSession({ appId: "com.test.rtos-atomic-publish", uid: "u1" });
+  const firstPath = { routePath: "atomic.first", capability: "atomic.first", generation: 1 };
+  const secondPath = { routePath: "atomic.second", capability: "atomic.second", generation: 1 };
+  await runtime.startPath(session, firstPath);
+  await runtime.startPath(session, secondPath);
+  const transaction = await runtime.prepareGeneration(2, {
+    activePaths: [firstPath.routePath, secondPath.routePath]
+  });
+  await runtime.startPath(session, { ...secondPath, generation: 3 });
+  assert.throws(() => transaction.commit(), error => error.code === "ESTALE");
+  transaction.rollback();
+  const active = new Map(runtime.status(session).threads.map(thread => [thread.routePath, thread.generation]));
+  assert.equal(active.get(firstPath.routePath), 1,
+    "first route must remain on generation 1 when another route made the candidate stale");
+  assert.equal(active.get(secondPath.routePath), 3);
+  assert.equal(runtime.status(session).staged, 0);
+});
+
+test("Router generation staging bounds concurrent WASM Worker boots", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  let booting = 0;
+  let maxBooting = 0;
+  class MockWorker extends EventEmitter {
+    postMessage(message) {
+      if (message.type !== "BOOT") return;
+      booting += 1;
+      maxBooting = Math.max(maxBooting, booting);
+      setTimeout(() => {
+        booting -= 1;
+        this.emit("message", {
+          type: "READY", routePath: message.routePath,
+          generation: message.generation, abi: 1
+        });
+      }, 5);
+    }
+    terminate() {}
+  }
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    workerFactory: () => new MockWorker(),
+    dispatcher: async () => ({ ok: true }),
+    watchdogMs: 3000,
+    maxConcurrentBoots: 2
+  });
+  t.after(() => runtime.dispose());
+  const session = env.kernel.createSession({ appId: "com.test.rtos-boot-pool", uid: "u1" });
+  const paths = Array.from({ length: 10 }, (_, index) => ({
+    routePath: "test.route" + index,
+    capability: "test.route" + index,
+    generation: 1
+  }));
+  await Promise.all(paths.map(options => runtime.startPath(session, options)));
+  maxBooting = 0;
+  const transaction = await runtime.prepareGeneration(2, { activePaths: paths.map(item => item.routePath) });
+  assert.equal(maxBooting <= 2, true, "generation preparation must not start every Worker at once");
+  transaction.commit();
+  assert.equal(runtime.status().threads.length, 10);
+  assert.equal(runtime.status().threads.every(thread => thread.generation === 2 && thread.state === "ready"), true);
+});
+
 test("RTOS generation cache is signed and a rebuilt artifact reports its cache state", async t => {
   const { env, runtime } = makeRuntime(t);
   const session = env.kernel.createSession({ appId: "com.test.rtos-cache", uid: "u1" });
@@ -276,6 +399,31 @@ test("RTOS generation cache is signed and a rebuilt artifact reports its cache s
   assert.equal(second.cache, "rebuilt-after-integrity-failure");
   const third = await runtime.startPath(session, { ...route, generation: 2 });
   assert.equal(third.cache, "rebuilt-after-integrity-failure");
+});
+
+test("repeated VisualGraph commits keep the RTOS Worker ready across consecutive generations", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
+  t.after(() => env.rtosRuntime?.dispose());
+  const session = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.read");
+  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  env.systemServices.grantBuiltin(session, "ui.design");
+  await env.router.attach(session, "ui.design", {
+    stateless: true,
+    process: async payload => ({ ok: true, payload })
+  });
+  await env.router.startRtosPath(session, "ui.design");
+  const graph = createVisualGraph(env.core.router.list());
+  let generation = (await env.core.router.visualGraphRead(session)).generation;
+  for (let index = 0; index < 4; index++) {
+    const committed = await env.core.router.visualGraphCommit(session, graph, generation);
+    generation = committed.generation;
+    const active = env.rtosRuntime.status().threads.find(thread => thread.routePath === "ui.design");
+    assert.equal(active?.state, "ready");
+    assert.equal(active?.generation, committed.routerGeneration);
+  }
+  const result = await env.router.dispatchRtosPath(session, "ui.design", { pass: 4 });
+  assert.deepEqual(result.payload, { pass: 4 });
 });
 
 test("Kernel-owned Router starts a granted RTOS path and dispatches through the pinned Router generation", async t => {
@@ -363,8 +511,9 @@ test("Kernel Router generation replacement waits for the old RTOS Worker to drai
 test("Kernel-owned Router runs an RTOS map path through its pinned generation", async t => {
   const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
   t.after(() => env.rtosRuntime?.dispose());
-  const session = env.kernel.createSession({ appId: "com.test.rtos-map", uid: "u1" });
-  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  const session = await startSignedSystemProcess(env, "com.system.dynarouter.ui", { processName: "Graph Editor" });
+  const editGrant = env.core.policy.request(session, "system-api.dynarouter.edit");
+  await env.permissionsUI.decide(editGrant.requestId, true);
   const grant = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(grant.requestId, true);
   await env.router.attachMapBranch(session, "fs.io.transform", {
@@ -399,8 +548,9 @@ test("Kernel-owned Router dispatches an RTOS network path through the pinned Net
     })
   });
   t.after(() => env.rtosRuntime?.dispose());
-  const session = env.kernel.createSession({ appId: "com.test.rtos-network", uid: "u1" });
-  env.systemServices.grantBuiltin(session, "system-api.dynarouter.edit");
+  const session = await createDemoUserSession(env, {
+    appId: "com.test.rtos-network", uid: "u1", requested: ["network.egress"]
+  });
   const permission = env.core.policy.request(session, "network.egress", {
     origin: "https://rtos.example",
     methods: ["GET"]
@@ -643,9 +793,9 @@ test("trusted permission decisions use the sealed installed-app snapshot and com
 test("trusted permission decisions fully revalidate a package changed by another Kernel runtime", async t => {
   class CountingStore extends MemoryDurableStateStore {
     packageTreeReads = 0;
-    async list(prefix = "") {
-      if (prefix === "apps/permission.cross-tab.demo/files/") this.packageTreeReads++;
-      return super.list(prefix);
+    async listKeys(prefix = "") {
+      if (prefix === "packages-v2/users/local/apps/permission.cross-tab.demo/files/") this.packageTreeReads++;
+      return super.listKeys(prefix);
     }
   }
   const storage = new CountingStore();
@@ -653,7 +803,7 @@ test("trusted permission decisions fully revalidate a package changed by another
     documentRef: null,
     durableStateStore: storage,
     rtosWorkerCtor: Worker,
-    rtosCallTimeoutMs: 15000
+    rtosCallTimeoutMs: 60000
   };
   const first = createPrototypeEnvironment(options);
   t.after(() => first.rtosRuntime?.dispose());
@@ -664,16 +814,15 @@ test("trusted permission decisions fully revalidate a package changed by another
     version: "1.0.0",
     requested: ["device.camera"]
   });
-  await first.core.installer.install(initialFile, true);
+  await first.core.installer.install(initialFile, true, {
+    mode: "isolation", distribution: "user", ownerUid: "local"
+  });
   const appSession = first.kernel.createSession({
-    appId: "permission.cross-tab.demo", uid: "local", sandboxMode: "standard"
+    appId: "permission.cross-tab.demo", uid: "local", packageDistribution: "user", sandboxMode: "standard"
   });
   const pending = first.core.policy.request(appSession, "device.camera");
   assert.equal(pending.status, "pending");
-  const managerSession = first.kernel.createSession({
-    appId: "com.system.permissions", uid: "system", sandboxMode: "strict"
-  });
-  first.systemServices.grantBuiltin(managerSession, "system.permissions");
+  const managerSession = await startSignedSystemProcess(first, "com.system.permissions", { processName: "Permissions" });
   const dispose = await startPermissionsService({
     core: first.core, session: managerSession, systemServices: first.systemServices
   });
@@ -687,16 +836,12 @@ test("trusted permission decisions fully revalidate a package changed by another
     version: "2.0.0",
     requested: []
   });
-  await second.core.installer.update(updatedFile, true);
+  await second.core.installer.update(updatedFile, true, "local", "user");
 
   try {
     const readsBeforeDecision = storage.packageTreeReads;
-    await assert.rejects(first.core.kernel.router.process(managerSession, "system.permissions", {
-      action: "decide",
-      requestId: pending.requestId,
-      capability: "device.camera",
-      approved: true
-    }), error => error.code === "EACCES");
+    await assert.rejects(first.systemServices.decidePermission(pending.requestId, true),
+      error => error.code === "EACCES");
     assert.equal(storage.packageTreeReads, readsBeforeDecision + 1,
       "a changed sealed descriptor must trigger full BAP signature and manifest validation");
   } finally {

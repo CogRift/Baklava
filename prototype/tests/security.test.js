@@ -2,29 +2,30 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { ChecksumCache } from "../modules/checksum-cache.js";
+import { createDemoUserSession } from "./helpers/system-packages.js";
 
-function makeSession(env, appId = "secure.demo", uid = "alice") {
-  return env.kernel.createSession({ appId, uid, sandboxMode: "standard" });
+async function makeSession(env, appId = "secure.demo", uid = "alice", requested = []) {
+  return createDemoUserSession(env, { appId, uid, requested, sandboxMode: "standard" });
 }
 
 test("SEC-01 MUST_FAIL: protected /security root is hidden", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env);
   await assert.rejects(env.kernel.readFile(session, "/security/perms/secure.demo.bin"), e => e.code === "ENOENT");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fs.authorization_denied"));
 });
 
 test("SEC-02 MUST_FAIL: traversal outside namespace is rejected", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env);
   await assert.rejects(env.kernel.readFile(session, "/tmp/scoped/alice/user/alice/secure.demo/../../sys/boot.json"), e => e.code === "EACCES");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fs.authorization_denied"));
 });
 
 test("SEC-03 MUST_FAIL: one UID cannot read another user's scoped files", async () => {
   const env = createPrototypeEnvironment();
-  const alice = makeSession(env, "secure.demo", "alice");
-  const bob = makeSession(env, "secure.demo", "bob");
+  const alice = await makeSession(env, "secure.demo", "alice");
+  const bob = await makeSession(env, "secure.demo", "bob");
   await env.kernel.writeFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt", "secret");
   await assert.rejects(env.kernel.readFile(bob, "/tmp/scoped/alice/user/alice/secure.demo/private.txt"), e => e.code === "ENOENT");
   assert.ok(env.kernel.audit.some(entry => entry.type === "fs.authorization_denied" && entry.uid === "bob"));
@@ -32,7 +33,7 @@ test("SEC-03 MUST_FAIL: one UID cannot read another user's scoped files", async 
 
 test("SEC-04 MUST_FAIL: route attach before capability grant is denied", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env);
   await assert.rejects(
     env.core.router.attach(session, "audio.out.speaker", { stateless: true, process: async frame => frame }),
     e => e.code === "EACCES"
@@ -42,8 +43,8 @@ test("SEC-04 MUST_FAIL: route attach before capability grant is denied", async (
 
 test("SEC-05 MUST_FAIL: another session cannot use a victim-owned FD", async () => {
   const env = createPrototypeEnvironment();
-  const alice = makeSession(env, "secure.demo", "alice");
-  const bob = makeSession(env, "secure.demo", "bob");
+  const alice = await makeSession(env, "secure.demo", "alice");
+  const bob = await makeSession(env, "secure.demo", "bob");
   await env.kernel.writeFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt", "secret");
   const fd = env.kernel.openFile(alice, "/tmp/scoped/alice/user/alice/secure.demo/private.txt");
   await assert.rejects(env.kernel.readFd(bob, fd), e => e.code === "ESTALE");
@@ -52,7 +53,7 @@ test("SEC-05 MUST_FAIL: another session cannot use a victim-owned FD", async () 
 
 test("SEC-06 MUST_FAIL: application cannot write directly into /vdom", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env);
   await assert.rejects(
     env.kernel.writeFile(session, "/vdom/nodes/alice/secure.demo/evil.json", "{}"),
     e => e.code === "EACCES"
@@ -71,7 +72,7 @@ test("SEC-07 MUST_FAIL: cache blob substitution is refused on read", async () =>
 
 test("SEC-08 MUST_FAIL: transform handler cannot substitute request token", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env, "secure.demo", "alice", ["fs.io.transform"]);
   const request = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(request.requestId, true);
   await assert.rejects(
@@ -86,7 +87,7 @@ test("SEC-08 MUST_FAIL: transform handler cannot substitute request token", asyn
 
 test("SEC-09 MUST_FAIL: transform token replay cannot commit twice", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env, "secure.demo", "alice", ["fs.io.transform"]);
   const request = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(request.requestId, true);
   let token;
@@ -106,7 +107,7 @@ test("SEC-09 MUST_FAIL: transform token replay cannot commit twice", async () =>
 
 test("SEC-10 MUST_FAIL: token from another handler instance is rejected", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env, "secure.demo", "alice", ["fs.io.transform"]);
   const request = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(request.requestId, true);
   const token = await env.systemServices.startTransform(session, "worker-A", { op: "test" });
@@ -118,7 +119,7 @@ test("SEC-10 MUST_FAIL: token from another handler instance is rejected", async 
 
 test("SEC-11 MUST_FAIL: revocation before transform commit blocks result", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env, "secure.demo", "alice", ["fs.io.transform"]);
   const request = env.core.policy.request(session, "fs.io.transform");
   await env.permissionsUI.decide(request.requestId, true);
   await assert.rejects(
@@ -136,9 +137,9 @@ test("SEC-11 MUST_FAIL: revocation before transform commit blocks result", async
   ));
 });
 
-test("SEC-12 MUST_FAIL: unknown capability and isolation:off without privilege are denied", () => {
+test("SEC-12 MUST_FAIL: unknown capability and isolation:off without privilege are denied", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env);
   assert.throws(() => env.core.policy.request(session, "root"), e =>
     e.code === "EACCES" && /Unknown or unsupported capability: root/.test(e.message));
   assert.throws(() => env.kernel.requestGrant(session, "system-api.kernel.modules.manage"), e =>
@@ -151,7 +152,7 @@ test("SEC-12 MUST_FAIL: unknown capability and isolation:off without privilege a
 
 test("SEC-13 MUST_FAIL: scoped route grant cannot authorize a different route path", async () => {
   const env = createPrototypeEnvironment();
-  const session = makeSession(env);
+  const session = await makeSession(env, "secure.demo", "alice", ["audio.out.speaker"]);
   const request = env.core.policy.request(session, "audio.out.speaker", { path: "audio.out.speaker" });
   await env.permissionsUI.decide(request.requestId, true);
   assert.equal(env.core.policy.check(session, "audio.out.speaker", { path: "audio.out.speaker" }), true);

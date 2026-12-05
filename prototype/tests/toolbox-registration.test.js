@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
-import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
+import { createDemoUserSession, startSignedSystemProcess } from "./helpers/system-packages.js";
 
 function definitions(count, prefix = "generated") {
   return Array.from({ length: count }, (_, index) => ({
@@ -16,13 +16,7 @@ function definitions(count, prefix = "generated") {
 test("Toolbox registration grants up to ten nodes by the safe bootstrap right and gates bulk registration", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
-  const session = env.kernel.createSession({
-    appId: manifest.id, uid: "system", sandboxMode: "strict"
-  });
-  for (const capability of manifest.bootstrapCapabilities) {
-    env.systemServices.grantCritical(session, capability);
-  }
+  const session = await startSignedSystemProcess(env, "com.system.dynarouter.ui", { processName: "Graph Editor" });
 
   assert.equal(env.kernel.hasGrant(session, "system-api.dynarouter.edit"), false);
   assert.equal(env.kernel.hasGrant(session, "system-api.dynarouter.nodes.bulk-register"), false);
@@ -72,7 +66,7 @@ test("Toolbox registration grants up to ten nodes by the safe bootstrap right an
 test("Toolbox registration remains deny-by-default for applications without the small-node grant", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const app = env.kernel.createSession({ appId: "untrusted.toolbox", uid: "local" });
+  const app = await createDemoUserSession(env, { appId: "untrusted.toolbox", uid: "local" });
   await assert.rejects(
     Promise.resolve().then(() => env.router.toolboxNodes(app)),
     error => error.code === "EACCES"
@@ -83,13 +77,7 @@ test("Toolbox registration remains deny-by-default for applications without the 
 test("Toolbox registration preserves validated functional category metadata", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const manifest = SYSTEM_PACKAGE_MANIFESTS.find(item => item.id === "com.system.dynarouter.ui");
-  const session = env.kernel.createSession({
-    appId: manifest.id, uid: "system", sandboxMode: "strict"
-  });
-  for (const capability of manifest.bootstrapCapabilities) {
-    env.systemServices.grantCritical(session, capability);
-  }
+  const session = await startSignedSystemProcess(env, "com.system.dynarouter.ui", { processName: "Graph Editor" });
 
   await env.router.registerToolboxNodes(session, [{
     id: "storage-file-reader",

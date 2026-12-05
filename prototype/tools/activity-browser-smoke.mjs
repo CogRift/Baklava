@@ -103,8 +103,8 @@ try {
     "window.__baklavaActivitySmokeEvents=[];" +
     "const listener=e=>{if(typeof e.data?.type==='string'&&e.data.type.startsWith('BAKLAVA_ACTIVITY_SMOKE_'))window.__baklavaActivitySmokeEvents.push(e.data)};" +
     "window.addEventListener('message',listener);" +
-    "const caller={appId:'com.example.consumer',uid:'smoke',processId:'smoke-parent',sandboxMode:'standard'};" +
-    "const publisher={appId:'com.example.publisher',uid:'smoke',processId:'smoke-target-root',sandboxMode:'standard'};" +
+    "const caller={appId:'com.example.consumer',uid:'smoke',userUid:'smoke',packageDistribution:'user',packageOwnerUid:'smoke',processId:'smoke-parent',sandboxMode:'standard'};" +
+    "const publisher={appId:'com.example.publisher',uid:'smoke',userUid:'smoke',packageDistribution:'user',packageOwnerUid:'smoke',processId:'smoke-target-root',sandboxMode:'standard'};" +
     "let parentWindowCleanup=null;" +
     "const windows={" +
       "registerApp(){},unregisterApp(){},launch(){return 'smoke-window';}," +
@@ -113,7 +113,7 @@ try {
     "};" +
     "const systemServices={" +
       "processStatus(session){if(!session?.processId||!live.has(session.processId))throw Object.assign(new Error('stale process'),{code:'ESTALE'});return {processId:session.processId,state:'running'};}," +
-      "processStart(descriptor){const session={appId:descriptor.appId,uid:descriptor.uid,processId:'smoke-child-'+(sessions.size+1),args:descriptor.args,sandboxMode:'standard'};live.add(session.processId);sessions.set(session.processId,session);return session;}," +
+      "processStart(descriptor){const session={appId:descriptor.appId,uid:descriptor.uid,userUid:descriptor.userUid||descriptor.uid,packageDistribution:descriptor.packageDistribution||'user',packageOwnerUid:descriptor.packageOwnerUid||descriptor.uid,processId:'smoke-child-'+(sessions.size+1),args:descriptor.args,sandboxMode:'standard'};live.add(session.processId);sessions.set(session.processId,session);return session;}," +
       "processAttachRuntime(session,executor){session.executor=executor;return true;},processAccountExecution(){},processTerminate(session){live.delete(session.processId);return true;}" +
     "};" +
     "const core={" +
