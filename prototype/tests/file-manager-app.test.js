@@ -32,8 +32,17 @@ test("Baklava Files is a normal BAP app and requests only protected user locatio
   ]);
   assert.equal(manifest.requested.some(capability => capability === "files.fs.read" || capability === "files.fs.write"), false);
   assert.equal(entries.has("code/main.js"), true);
+  assert.equal(entries.has("code/editor.js"), true);
   assert.equal(entries.has("assets/style.css"), true);
-  assert.equal(sourceManifest.version, "1.0.2");
+  assert.equal(manifest.activities.length, 2);
+  const editorActivity = manifest.activities.find(activity => activity.id === "editor");
+  assert.ok(editorActivity);
+  assert.equal(editorActivity.screen, true);
+  assert.equal(editorActivity.embeddable, true);
+  assert.equal(editorActivity.exported, false);
+  assert.deepEqual(editorActivity.embeddableTo, ["com.baklava.files"]);
+  assert.deepEqual(editorActivity.inputSchema.required, ["path", "name", "size"]);
+  assert.equal(sourceManifest.version, "1.0.3");
 });
 
 test("Baklava Files asks for one exact other-app target and leaves own app-data implicit", async () => {
@@ -43,6 +52,27 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(source, /scope:\{ targetAppId, mode \}/);
   assert.match(source, /core\.policy\.ensure\(request\.capability, request\.scope/);
   assert.match(source, /core\.fs\.list\(path\)/);
+  assert.match(source, /core\.fs\.beginRead\(path\)/);
+  assert.match(source, /core\.fs\.readChunk\(/);
+  assert.match(source, /core\.fs\.beginWrite\(path, data\.byteLength\)/);
+  assert.match(source, /core\.fs\.writeChunk\(/);
+  assert.match(source, /MAX_FILE_BYTES = 16 \* 1024 \* 1024/);
+  assert.match(source, /queuedNavigation/);
+  assert.match(source, /closePopup:false/);
+  assert.match(source, /function mediaDescriptor\(/);
+  assert.match(source, /core\.activities\.embedActivity/);
+  assert.match(source, /activityId: "editor"/);
+  assert.match(source, /is-drop-target/);
+  assert.doesNotMatch(source, /core\.fs\.(readFile|writeFile)\(/,
+    "large file bodies must use the bounded transfer-handle API");
+  const editorSource = await readFile(join(appRoot, "code/editor.js"), "utf8");
+  assert.match(editorSource, /core\.process\?\.args\?\.intent\?\.data/);
+  assert.match(editorSource, /core\.fs\.beginRead\(path\)/);
+  assert.match(editorSource, /core\.fs\.beginWrite\(path, data\.byteLength\)/);
+  assert.doesNotMatch(editorSource, /core\.activities\.finishActivity\(/,
+    "the parent Files activity exclusively owns the embedded editor lifecycle");
+  assert.match(editorSource, /function isStale\(/);
+  assert.match(editorSource, /if \(!isStale\(error\)\) await core\.fs\.abortWrite/);
   assert.match(source, /core\.fs\.rename\(selectedItem\.path,destination\)/);
   assert.doesNotMatch(source, /files\.user\.(read|write)/);
   assert.match(source, /core\.design\.openDialog/);
@@ -77,7 +107,7 @@ test("ordinary repository catalogue contains signed Baklava Files release", asyn
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.2");
+  assert.equal(item.version, "1.0.3");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.files-1.0.2.bap");
+  assert.equal(item.url, "/releases/com.baklava.files-1.0.3.bap");
 });

@@ -2,6 +2,9 @@ const APP_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const NAME_PATTERN = /^[^/\\\x00-\x1f\x7f]+$/u;
 const FILE_MANAGER_APP_ID = "com.baklava.files";
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_TREE_ITEMS = 1024;
+const MAX_TREE_DEPTH = 32;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -14,7 +17,6 @@ const formatSize = value => {
   if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KiB";
   return (size / 1024 / 1024).toFixed(2) + " MiB";
 };
-const fileKind = item => item.type === "directory" ? "folder" : "file";
 
 export async function mount(root, { core }) {
   let disposed = false;
@@ -33,6 +35,11 @@ export async function mount(root, { core }) {
   let toastTimer = null;
   let localeUnsubscribe = () => {};
   let activeSystemDialog = null;
+  let previewObjectUrl = "";
+  let activeEditorActivity = null;
+  let editorClosePending = false;
+  let queuedNavigation = null;
+  let sessionInvalidated = false;
 
   const t = key => core.i18n?.t?.(key) || key;
   const semantic = (component, props = {}, children = []) => ({
@@ -63,9 +70,10 @@ export async function mount(root, { core }) {
           <span class="files-storage-label">VFS / USER</span>
         </div>
       </header>
+      <div class="files-session-banner" data-ui="sessionBanner" role="alert" hidden></div>
       <div class="files-workspace">
         <aside class="files-sidebar">
-          <div class="files-side-label">LOCATIONS</div>
+          <div class="files-side-label" data-ui="locationsLabel"></div>
           <button class="files-location is-active" data-location="home"><span class="files-location-icon">⌂</span><span data-ui="homeLocation"></span></button>
           <button class="files-location" data-location="own"><span class="files-location-icon">▣</span><span data-ui="ownLocation"></span></button>
           <div class="files-side-divider"></div>
@@ -74,7 +82,7 @@ export async function mount(root, { core }) {
             <input data-ui="targetInput" type="text" maxlength="64" autocomplete="off" spellcheck="false">
             <button type="submit" data-ui="targetOpen"></button>
           </form>
-          <div class="files-sidebar-note">APP DATA ISOLATION</div>
+          <div class="files-sidebar-note" data-ui="isolationNote"></div>
         </aside>
         <section class="files-main">
           <div class="files-toolbar">
@@ -107,7 +115,7 @@ export async function mount(root, { core }) {
           </div>
           <div class="files-content">
             <div class="files-browser">
-              <div class="files-list-head"><span>NAME</span><span>TYPE</span><span>SIZE</span></div>
+              <div class="files-list-head"><span data-ui="columnName"></span><span data-ui="columnType"></span><span data-ui="columnSize"></span></div>
               <div class="files-entry-list" data-ui="entries" role="list"></div>
               <div class="files-empty" data-ui="empty" hidden></div>
             </div>
@@ -124,7 +132,11 @@ export async function mount(root, { core }) {
 
   const q = selector => root.querySelector(selector);
   for (const [key, selector] of Object.entries({
-    title:'[data-ui="title"]', subtitle:'[data-ui="subtitle"]', homeLocation:'[data-ui="homeLocation"]',
+    title:'[data-ui="title"]', subtitle:'[data-ui="subtitle"]', sessionBanner:'[data-ui="sessionBanner"]',
+    locationsLabel:'[data-ui="locationsLabel"]',
+    isolationNote:'[data-ui="isolationNote"]', columnName:'[data-ui="columnName"]',
+    columnType:'[data-ui="columnType"]', columnSize:'[data-ui="columnSize"]',
+    homeLocation:'[data-ui="homeLocation"]',
     ownLocation:'[data-ui="ownLocation"]', otherLocation:'[data-ui="otherLocation"]',
     targetInput:'[data-ui="targetInput"]', targetOpen:'[data-ui="targetOpen"]',
     newFolder:'[data-ui="newFolder"]', newFile:'[data-ui="newFile"]', upload:'[data-ui="upload"]',
@@ -138,6 +150,12 @@ export async function mount(root, { core }) {
   function localize() {
     ui.title.textContent = t("app.title");
     ui.subtitle.textContent = t("app.subtitle");
+    root.dataset.dropLabel = t("drop.prompt");
+    ui.locationsLabel.textContent = t("location.section");
+    ui.isolationNote.textContent = t("location.isolation");
+    ui.columnName.textContent = t("columns.name");
+    ui.columnType.textContent = t("columns.type");
+    ui.columnSize.textContent = t("columns.size");
     ui.homeLocation.textContent = t("location.home");
     ui.ownLocation.textContent = t("location.own");
     ui.otherLocation.textContent = t("location.other");
@@ -169,6 +187,123 @@ export async function mount(root, { core }) {
     throw Object.assign(new Error(t("error.invalidName")), { code:"EINVAL" });
   }
 
+  function assertUsable() {
+    if (disposed) throw Object.assign(new Error("Application view has been disposed"), { code:"ABORT_ERR" });
+    if (sessionInvalidated) throw Object.assign(new Error(t("error.sessionInvalidated")), { code:"ESTALE" });
+  }
+
+  function isInvalidatedSession(error) {
+    return error?.code === "ESTALE" && /process or session has been invalidated/i.test(String(error?.message || ""));
+  }
+
+  function releasePreviewObjectUrl() {
+    if (!previewObjectUrl) return;
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = "";
+  }
+
+  async function confirmEmbeddedEditorClose() {
+    if (!activeEditorActivity) return true;
+    if (disposed || sessionInvalidated || editorClosePending) return false;
+    editorClosePending = true;
+    try {
+      const confirmation = await dialog({
+        title:t("dialog.closeEditor"),
+        message:t("dialog.unsavedEditor"),
+        hideInput:true,
+        confirm:t("editor.discard")
+      });
+      assertUsable();
+      if (!confirmation.ok) return false;
+      const handle = activeEditorActivity;
+      activeEditorActivity = null;
+      await handle.dispose();
+      return true;
+    } finally {
+      editorClosePending = false;
+    }
+  }
+
+  async function mapLimited(items, limit, mapper) {
+    const output = new Array(items.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        output[index] = await mapper(items[index], index);
+      }
+    });
+    await Promise.all(workers);
+    return output;
+  }
+
+  async function readBytes(path, maximum = MAX_FILE_BYTES) {
+    assertUsable();
+    const transfer = await core.fs.beginRead(path);
+    if (!transfer || typeof transfer.handle !== "string" ||
+        !Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > MAX_FILE_BYTES ||
+        !Number.isInteger(transfer.chunkBytes) || transfer.chunkBytes < 1 || transfer.chunkBytes > 12 * 1024) {
+      await core.fs.closeRead(transfer?.handle).catch(() => {});
+      throw Object.assign(new Error(t("error.invalidTransfer")), { code:"EIO" });
+    }
+    if (transfer.size > maximum) {
+      await core.fs.closeRead(transfer.handle).catch(() => {});
+      throw Object.assign(new Error(t("error.fileTooLarge")), { code:"EFBIG" });
+    }
+    const output = new Uint8Array(transfer.size);
+    let offset = 0;
+    try {
+      while (offset < transfer.size) {
+        assertUsable();
+        const part = await core.fs.readChunk(transfer.handle, offset, transfer.chunkBytes);
+        const data = bytesOf(part?.data);
+        if (part?.offset !== offset || data.byteLength < 1 ||
+            part.nextOffset !== offset + data.byteLength || part.nextOffset > transfer.size ||
+            part.eof !== (part.nextOffset === transfer.size)) {
+          throw Object.assign(new Error(t("error.invalidTransfer")), { code:"EIO" });
+        }
+        output.set(data, offset);
+        offset = part.nextOffset;
+      }
+      if (transfer.size === 0) await core.fs.closeRead(transfer.handle);
+      return output;
+    } catch (error) {
+      if (!disposed && !isInvalidatedSession(error)) await core.fs.closeRead(transfer.handle).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function writeBytes(path, value) {
+    assertUsable();
+    const data = bytesOf(value);
+    if (data.byteLength > MAX_FILE_BYTES) {
+      throw Object.assign(new Error(t("error.fileTooLarge")), { code:"EFBIG" });
+    }
+    const transfer = await core.fs.beginWrite(path, data.byteLength);
+    if (!transfer || typeof transfer.handle !== "string" ||
+        transfer.size !== data.byteLength || !Number.isInteger(transfer.chunkBytes) ||
+        transfer.chunkBytes < 1 || transfer.chunkBytes > 12 * 1024) {
+      await core.fs.abortWrite(transfer?.handle).catch(() => {});
+      throw Object.assign(new Error(t("error.invalidTransfer")), { code:"EIO" });
+    }
+    let offset = 0;
+    try {
+      while (offset < data.byteLength) {
+        assertUsable();
+        const end = Math.min(data.byteLength, offset + transfer.chunkBytes);
+        const result = await core.fs.writeChunk(transfer.handle, offset, data.slice(offset, end));
+        if (result?.nextOffset !== end) {
+          throw Object.assign(new Error(t("error.invalidTransfer")), { code:"EIO" });
+        }
+        offset = end;
+      }
+      return await core.fs.commitWrite(transfer.handle);
+    } catch (error) {
+      if (!disposed && !isInvalidatedSession(error)) await core.fs.abortWrite(transfer.handle).catch(() => {});
+      throw error;
+    }
+  }
+
   function permissionFor(path, mode) {
     if (path === "home" || path.startsWith("home/")) {
       return { capability:"files.home." + mode, scope:{ path:"home", mode } };
@@ -181,11 +316,13 @@ export async function mount(root, { core }) {
   }
 
   async function authorize(path, mode) {
+    assertUsable();
     const request = permissionFor(path, mode);
     if (!request) return;
     const result = await core.policy.ensure(request.capability, request.scope, {
       timeoutMs: 300000, pollMs: 250
     });
+    assertUsable();
     if (result?.status !== "granted") {
       const error = new Error(result?.status === "denied" ? t("status.denied") : t("error.permission"));
       error.code = result?.status || "EACCES";
@@ -193,16 +330,28 @@ export async function mount(root, { core }) {
     }
   }
 
+  function flushQueuedNavigation() {
+    if (disposed || busy || sessionInvalidated || !queuedNavigation) return;
+    const next = queuedNavigation;
+    queuedNavigation = null;
+    queueMicrotask(() => {
+      if (!disposed && !busy) void navigate(next.path, next.changeLocation);
+    });
+  }
+
   function setBusy(value) {
+    if (disposed) return;
     busy = value;
     root.classList.toggle("is-busy",busy);
     for (const button of root.querySelectorAll("button[data-action]")) {
-      if (button.dataset.action === "view-list" || button.dataset.action === "view-grid") continue;
-      button.disabled = busy || button.dataset.keepDisabled === "true" || button.dataset.requiresSelection === "true" && !selectedItem;
+      if (!sessionInvalidated && (button.dataset.action === "view-list" || button.dataset.action === "view-grid")) continue;
+      button.disabled = busy || sessionInvalidated || button.dataset.keepDisabled === "true" || button.dataset.requiresSelection === "true" && !selectedItem;
     }
+    if (!busy) flushQueuedNavigation();
   }
 
   function notify(message, error = false) {
+    if (disposed) return;
     ui.toast.textContent = message;
     ui.toast.classList.toggle("is-error",error);
     ui.toast.classList.add("is-visible");
@@ -211,13 +360,28 @@ export async function mount(root, { core }) {
   }
 
   function showError(error) {
+    if (disposed || error?.code === "ABORT_ERR") return;
+    if (isInvalidatedSession(error)) {
+      sessionInvalidated = true;
+      queuedNavigation = null;
+      error = Object.assign(new Error(t("error.sessionInvalidated")), { code:"ESTALE" });
+      root.classList.add("is-session-invalid");
+    }
     lastError = String(error?.message || t("error.generic"));
+    if (sessionInvalidated) {
+      ui.sessionBanner.textContent = lastError;
+      ui.sessionBanner.hidden = false;
+      for (const control of root.querySelectorAll("button,input,select,textarea")) control.disabled = true;
+    }
     notify(lastError,true);
     ui.empty.hidden = false;
     ui.empty.textContent = lastError;
   }
 
-  function setSelection(item) {
+  async function setSelection(item) {
+    if (disposed || busy || sessionInvalidated || editorClosePending) return;
+    if (!await confirmEmbeddedEditorClose()) return;
+    releasePreviewObjectUrl();
     selectedItem = item || null;
     selectedPath = item?.path || "";
     drawEntries();
@@ -227,14 +391,15 @@ export async function mount(root, { core }) {
 
   function updateActions() {
     const has = Boolean(selectedItem);
+    const locked = busy || sessionInvalidated;
     for (const action of ["download","rename","copy","cut","delete"]) {
       const button = q('[data-action="'+action+'"]');
-      button.disabled = busy || !has || (action === "download" && selectedItem.type === "directory");
+      button.disabled = locked || !has || (action === "download" && selectedItem.type === "directory");
     }
-    q('[data-action="paste"]').disabled = busy || !clipboard;
-    q('[data-action="new-folder"]').disabled = busy;
-    q('[data-action="new-file"]').disabled = busy;
-    q('[data-action="upload"]').disabled = busy;
+    q('[data-action="paste"]').disabled = locked || !clipboard;
+    q('[data-action="new-folder"]').disabled = locked;
+    q('[data-action="new-file"]').disabled = locked;
+    q('[data-action="upload"]').disabled = locked;
   }
 
   function drawBreadcrumbs() {
@@ -291,18 +456,15 @@ export async function mount(root, { core }) {
       const size = document.createElement("span"); size.className="files-entry-size";
       size.textContent=item.type === "directory" ? "—" : formatSize(item.size||0);
       row.append(icon,name,type,size);
-      row.addEventListener("click",()=>setSelection(item));
+      row.addEventListener("click",()=>void setSelection(item).catch(showError));
       row.addEventListener("dblclick",()=>item.type === "directory" ? navigate(item.path,false) : openFile(item));
-      row.addEventListener("keydown",event=>{
-        if(event.key === "Enter") { event.preventDefault(); item.type === "directory" ? navigate(item.path,false) : openFile(item); }
-      });
       ui.entries.append(row);
     }
     ui.empty.hidden = items.length > 0;
     if (!items.length) ui.empty.textContent = lastError || t("status.empty");
-    ui.statusCount.textContent = t("status.items") + ": " + entries.length;
-    ui.statusLocation.textContent = currentLocation === "home" ? "HOME" :
-      currentLocation === "own" ? "APP DATA" : "APP / " + currentTargetAppId;
+    ui.statusCount.textContent = t("status.showing") + ": " + items.length + (filterValue ? " / " + entries.length : "");
+    ui.statusLocation.textContent = currentLocation === "home" ? t("location.homeShort") :
+      currentLocation === "own" ? t("location.ownShort") : t("location.otherShort") + " / " + currentTargetAppId;
     drawBreadcrumbs();
     updateActions();
   }
@@ -317,62 +479,108 @@ export async function mount(root, { core }) {
   }
 
   function drawPreviewPlaceholder() {
+    releasePreviewObjectUrl();
     ui.preview.replaceChildren();
     const empty = document.createElement("div"); empty.className="files-preview-empty";
-    const symbol = document.createElement("div"); symbol.className="files-preview-symbol"; symbol.textContent="⌕";
-    const note = document.createElement("p"); note.textContent=selectedItem ? selectedItem.name : t("status.select");
-    empty.append(symbol,note); ui.preview.append(empty);
+    const symbol = document.createElement("div"); symbol.className="files-preview-symbol";
+    symbol.textContent = selectedItem?.type === "directory" ? "▰" : selectedItem ? iconFor(selectedItem.name) : "⌕";
+    const note = document.createElement("p");
+    note.textContent = selectedItem ? selectedItem.name : t("status.select");
+    empty.append(symbol,note);
+    if (selectedItem) {
+      const details = document.createElement("div"); details.className="files-selection-details";
+      const type = selectedItem.type === "directory" ? t("status.directory") :
+        selectedItem.type === "symlink" ? t("status.link") : selectedItem.type === "fifo" ? "FIFO" : t("status.file");
+      const metadata = document.createElement("div"); metadata.className="files-preview-meta";
+      metadata.textContent = type + (selectedItem.type === "directory" ? "" : " · " + formatSize(selectedItem.size));
+      const path = document.createElement("code"); path.className="files-preview-path"; path.textContent=selectedItem.path;
+      const actions = document.createElement("div"); actions.className="files-preview-actions";
+      const open = document.createElement("button"); open.type="button"; open.className="files-button files-button-primary";
+      open.textContent = selectedItem.type === "directory" ? t("preview.openFolder") : t("preview.openFile");
+      open.addEventListener("click",()=>selectedItem?.type === "directory" ? void navigate(selectedItem.path,false) : void openFile(selectedItem));
+      actions.append(open);
+      if (selectedItem.type !== "directory") {
+        const download = document.createElement("button"); download.type="button"; download.className="files-button";
+        download.textContent=t("toolbar.download"); download.addEventListener("click",()=>void downloadFile(selectedItem).catch(showError));
+        actions.append(download);
+      }
+      empty.append(metadata,path,actions);
+    }
+    ui.preview.append(empty);
   }
 
   async function loadDirectory(path) {
+    assertUsable();
     lastError = "";
     ui.entries.replaceChildren();
     ui.empty.hidden = false; ui.empty.textContent=t("status.loading");
     await authorize(path,"read");
     const listed = await core.fs.list(path);
-    const safeItems = Array.isArray(listed) ? listed.slice(0,1024) : [];
-    const stats = await Promise.all(safeItems.map(async item=>{
+    if (disposed) return;
+    const safeItems = Array.isArray(listed) ? listed.slice(0,MAX_TREE_ITEMS).filter(item =>
+      item && validateName(item.name) && ["file","directory","symlink","fifo"].includes(item.type)) : [];
+    const stats = await mapLimited(safeItems,8,async item=>{
       const itemPath=joinPath(path,item.name);
       try {
-        const meta=await core.fs.stat(itemPath);
+        const meta=item.type === "symlink" ? await core.fs.lstat(itemPath) : await core.fs.stat(itemPath);
         return { name:item.name,type:item.type,path:itemPath,size:meta.size||0 };
-      } catch {
-        return { name:item.name,type:item.type,path:itemPath,size:0 };
+      } catch (error) {
+        if (error?.code === "ENOENT") return null;
+        throw error;
       }
-    }));
+    });
     if (disposed) return;
-    entries=stats;
+    entries=stats.filter(Boolean);
     selectedItem=null; selectedPath="";
     drawEntries(); drawPreviewPlaceholder();
   }
 
+  function syncLocationButtons() {
+    root.querySelectorAll("[data-location]").forEach(button =>
+      button.classList.toggle("is-active",button.dataset.location===currentLocation));
+  }
+
   async function navigate(path, changeLocation = true) {
-    if (busy) return;
+    if (disposed || sessionInvalidated) return;
+    if (busy) {
+      queuedNavigation = { path, changeLocation };
+      return;
+    }
+    if (!await confirmEmbeddedEditorClose()) return;
+    assertUsable();
     if (changeLocation) {
       if (path === "home") currentLocation="home";
       else if (path === "") currentLocation="own";
       else if (path.startsWith("app/")) { currentLocation="other"; currentTargetAppId=path.split("/")[1]||""; }
     }
+    currentPath=path;
+    syncLocationButtons();
     setBusy(true);
     try {
       await loadDirectory(path);
-      currentPath=path;
+      if (disposed) return;
       drawEntries();
     } catch (error) {
+      if (disposed) return;
       entries=[]; selectedItem=null; selectedPath="";
-      currentPath=path;
       showError(error);
       drawBreadcrumbs(); updateActions(); drawPreviewPlaceholder();
     } finally { setBusy(false); }
   }
 
-  function finishSystemDialog(pending, ok) {
+  function finishSystemDialog(pending, ok, { closePopup = true } = {}) {
     if (!pending || pending.settled) return false;
     pending.settled = true;
     if (activeSystemDialog === pending) activeSystemDialog = null;
     const popup = pending.popup;
     pending.popup = null;
-    Promise.resolve(popup?.close?.()).catch(error => console.warn("Files dialog close failed", error));
+    // During process teardown the Design service owns popup cleanup. Calling
+    // back into the Kernel with a session that is being invalidated is unsafe.
+    if (closePopup && !disposed && !sessionInvalidated) {
+      Promise.resolve(popup?.close?.()).catch(error => {
+        if (!isInvalidatedSession(error)) console.warn("Files dialog close failed", error);
+      });
+    }
     pending.resolve({ ok: ok === true, value: pending.value });
     return true;
   }
@@ -395,9 +603,11 @@ export async function mount(root, { core }) {
   }
 
   async function dialog({title,message="",value="",label=t("dialog.name"),confirm=t("dialog.ok"),hideInput=false}={}) {
+    assertUsable();
     const designPermission = await core.policy.ensure("ui.design", {}, {
       timeoutMs: 300000, pollMs: 250
     });
+    assertUsable();
     if (designPermission?.status !== "granted") {
       throw Object.assign(new Error("Не предоставлено системное разрешение на диалоги ui.design"), {
         code: designPermission?.status || "EACCES"
@@ -423,7 +633,7 @@ export async function mount(root, { core }) {
         { dismissOnEscape: true, dismissOnOutside: false }
       );
       if (pending.settled) {
-        await pending.popup.close();
+        if (!disposed && !sessionInvalidated) await pending.popup.close().catch(() => {});
         pending.popup = null;
       }
     } catch (error) {
@@ -445,73 +655,102 @@ export async function mount(root, { core }) {
   async function createItem(type) {
     if (currentPath === "") await authorize(currentPath,"write");
     const result=await dialog({title:type==="directory"?t("dialog.createFolder"):t("dialog.createFile")});
+    assertUsable();
     if(!result.ok) return;
     const name=result.value.trim();
     if(!validateName(name)) throw Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"});
     const path=joinPath(currentPath,name);
     await authorize(path,"write");
     if(type==="directory") await core.fs.mkdir(path);
-    else await core.fs.writeFile(path,new Uint8Array());
+    else await writeBytes(path,new Uint8Array());
     notify(t("toast.created")); await loadDirectory(currentPath);
   }
 
+  function mediaDescriptor(name) {
+    const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+    const images = { png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp",svg:"image/svg+xml",avif:"image/avif" };
+    const audio = { mp3:"audio/mpeg",wav:"audio/wav",ogg:"audio/ogg",oga:"audio/ogg",flac:"audio/flac",m4a:"audio/mp4",aac:"audio/aac" };
+    const video = { mp4:"video/mp4",webm:"video/webm",ogv:"video/ogg",mov:"video/quicktime",m4v:"video/mp4" };
+    if (images[ext]) return { kind:"image", mime:images[ext] };
+    if (audio[ext]) return { kind:"audio", mime:audio[ext] };
+    if (video[ext]) return { kind:"video", mime:video[ext] };
+    return null;
+  }
+
   async function openFile(item) {
-    if(!item || item.type==="directory") return;
+    if (!item || item.type === "directory" || busy || disposed || sessionInvalidated || editorClosePending) return;
+    if (!await confirmEmbeddedEditorClose()) return;
     setBusy(true);
+    releasePreviewObjectUrl();
     try {
       await authorize(item.path,"read");
       const stat=await core.fs.stat(item.path);
-      const actions=document.createElement("div"); actions.className="files-preview-head";
+      const header=document.createElement("div"); header.className="files-preview-head";
       const heading=document.createElement("div"); heading.className="files-preview-title"; heading.textContent=item.name;
-      const meta=document.createElement("div"); meta.className="files-preview-meta"; meta.textContent=formatSize(stat.size)+" · "+t("status.readOnly");
-      actions.append(heading,meta);
+      const meta=document.createElement("div"); meta.className="files-preview-meta";
+      meta.textContent=formatSize(stat.size)+" · "+(item.type === "symlink" ? t("status.link") : t("status.file"));
+      header.append(heading,meta);
       const controls=document.createElement("div"); controls.className="files-preview-actions";
-      const save=document.createElement("button"); save.type="button"; save.className="files-button files-button-primary"; save.textContent=t("editor.save"); save.disabled=true;
-      const download=document.createElement("button"); download.type="button"; download.className="files-button"; download.textContent=t("toolbar.download");
-      controls.append(save,download); actions.append(controls);
+      const download=document.createElement("button"); download.type="button"; download.className="files-button";
+      download.textContent=t("toolbar.download");
+      controls.append(download); header.append(controls);
       const body=document.createElement("div"); body.className="files-preview-body";
+      const media=mediaDescriptor(item.name);
       const note=document.createElement("div"); note.className="files-preview-note";
-      let editor=null, original="", binary=false;
-      if(stat.size>MAX_EDIT_BYTES){
+      let editorHost=null;
+
+      if (stat.size > MAX_FILE_BYTES) {
+        note.textContent=t("editor.overLimit"); body.append(note);
+      } else if (media) {
+        const data=await readBytes(item.path,MAX_FILE_BYTES);
+        const blob=new Blob([data],{type:media.mime});
+        previewObjectUrl=URL.createObjectURL(blob);
+        if (media.kind === "image") {
+          const image=document.createElement("img"); image.className="files-media-image";
+          image.alt=item.name; image.src=previewObjectUrl; body.append(image);
+        } else if (media.kind === "audio") {
+          const audio=document.createElement("audio"); audio.className="files-media-audio";
+          audio.controls=true; audio.preload="metadata"; audio.src=previewObjectUrl; body.append(audio);
+        } else {
+          const video=document.createElement("video"); video.className="files-media-video";
+          video.controls=true; video.playsInline=true; video.preload="metadata";
+          video.src=previewObjectUrl; body.append(video);
+        }
+      } else if (stat.size > MAX_EDIT_BYTES) {
         note.textContent=t("editor.large"); body.append(note);
       } else {
-        const data=bytesOf(await core.fs.readFile(item.path));
-        try {
-          if(data.includes(0)) throw new TypeError("binary");
-          original=decoder.decode(data);
-          editor=document.createElement("textarea"); editor.className="files-editor";
-          editor.spellcheck=false; editor.value=original;
-          editor.addEventListener("input",()=>{save.disabled=editor.value===original;meta.textContent=formatSize(encoder.encode(editor.value).byteLength)+" · "+t("editor.title");});
-          body.append(editor);
-        } catch {
-          binary=true;
-          const hex=[...data.slice(0,16384)].map(byte=>byte.toString(16).padStart(2,"0")).join(" ");
-          note.textContent=t("editor.binary");
-          const preview=document.createElement("pre"); preview.className="files-hex"; preview.textContent=hex;
-          body.append(note,preview);
-        }
+        editorHost=document.createElement("div");
+        editorHost.className="files-editor-host";
+        editorHost.dataset.editorActivity="pending";
+        body.append(editorHost);
+        const close=document.createElement("button"); close.type="button"; close.className="files-button";
+        close.textContent=t("editor.close"); close.addEventListener("click",()=>void confirmEmbeddedEditorClose().then(ok=>{if(ok)drawPreviewPlaceholder();}).catch(showError));
+        controls.append(close);
       }
-      save.addEventListener("click",async()=>{
-        if(!editor||save.disabled)return;
-        save.disabled=true; setBusy(true);
-        try {
-          await authorize(item.path,"write");
-          await core.fs.writeFile(item.path,encoder.encode(editor.value));
-          original=editor.value; notify(t("toast.saved"));
-          const refreshed=await core.fs.stat(item.path); meta.textContent=formatSize(refreshed.size)+" · "+t("status.readOnly");
-        } catch(error){showError(error);} finally{setBusy(false);save.disabled=true;}
-      });
-      download.addEventListener("click",()=>downloadFile(item).catch(showError));
-      ui.preview.replaceChildren(actions,body);
-      ui.preview.dataset.binary=String(binary);
+
+      download.addEventListener("click",()=>void downloadFile(item).catch(showError));
+      ui.preview.replaceChildren(header,body);
+      ui.preview.dataset.binary="false";
       selectedItem=item; selectedPath=item.path; drawEntries(); updateActions();
+
+      if (editorHost) {
+        if (typeof core.activities?.embedActivity !== "function") {
+          throw Object.assign(new Error("Embedded editor Activity API is unavailable"), { code:"ENOSYS" });
+        }
+        activeEditorActivity = await core.activities.embedActivity({
+          appId: FILE_MANAGER_APP_ID,
+          activityId: "editor",
+          data: { path:item.path, name:item.name, size:stat.size }
+        }, editorHost);
+        if (editorHost.isConnected) editorHost.dataset.editorActivity="mounted";
+      }
     } catch(error){showError(error);} finally{setBusy(false);}
   }
 
   async function downloadFile(item=selectedItem) {
     if(!item||item.type==="directory") throw Object.assign(new Error(t("error.directoryAction")),{code:"EISDIR"});
     await authorize(item.path,"read");
-    const bytes=bytesOf(await core.fs.readFile(item.path));
+    const bytes=await readBytes(item.path,MAX_FILE_BYTES);
     const blob=new Blob([bytes],{type:"application/octet-stream"});
     const url=URL.createObjectURL(blob);
     try {
@@ -523,6 +762,7 @@ export async function mount(root, { core }) {
   async function renameSelected() {
     if(!selectedItem) throw Object.assign(new Error(t("error.noSelection")),{code:"EINVAL"});
     const result=await dialog({title:t("dialog.rename"),value:selectedItem.name});
+    assertUsable();
     if(!result.ok)return;
     const name=result.value.trim();
     if(!validateName(name)) throw Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"});
@@ -533,12 +773,16 @@ export async function mount(root, { core }) {
     notify(t("toast.saved")); await loadDirectory(currentPath);
   }
 
-  async function deleteTree(path,type) {
+  async function deleteTree(path,type,context={nodes:0},depth=0) {
+    assertUsable();
+    if (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS) {
+      throw Object.assign(new Error(t("error.treeLimit")), { code:"EDQUOT" });
+    }
     if(type!=="directory") { await core.fs.unlink(path); return; }
     const children=await core.fs.list(path);
     for(const child of children){
-      const childPath=joinPath(path,child.name);
-      await deleteTree(childPath,child.type);
+      if (!child || !validateName(child.name)) continue;
+      await deleteTree(joinPath(path,child.name),child.type,context,depth+1);
     }
     await core.fs.rmdir(path);
   }
@@ -549,24 +793,42 @@ export async function mount(root, { core }) {
     return "app:" + FILE_MANAGER_APP_ID;
   }
 
-  async function copyTree(source,destination,type) {
+  async function copyTree(source,destination,type,context={nodes:0},depth=0) {
+    assertUsable();
+    if (depth > MAX_TREE_DEPTH || ++context.nodes > MAX_TREE_ITEMS) {
+      throw Object.assign(new Error(t("error.treeLimit")), { code:"EDQUOT" });
+    }
+    if (type === "symlink" || type === "fifo") {
+      throw Object.assign(new Error(t("error.unsupportedCopy")), { code:"EOPNOTSUPP" });
+    }
     if(type === "directory") {
       await authorize(source,"read");
       await authorize(destination,"write");
       await core.fs.mkdir(destination);
-      const children=await core.fs.list(source);
-      for(const child of children) await copyTree(joinPath(source,child.name),joinPath(destination,child.name),child.type);
+      try {
+        const children=await core.fs.list(source);
+        for(const child of children) {
+          if (!child || !validateName(child.name)) throw Object.assign(new Error(t("error.invalidName")), { code:"EINVAL" });
+          await copyTree(joinPath(source,child.name),joinPath(destination,child.name),child.type,context,depth+1);
+        }
+      } catch (error) {
+        // A cross-namespace move never removes its source unless the whole copy
+        // succeeded. Remove the partial destination on failure.
+        await deleteTree(destination,"directory").catch(() => {});
+        throw error;
+      }
       return;
     }
     await authorize(source,"read");
     await authorize(destination,"write");
-    const data=bytesOf(await core.fs.readFile(source));
-    await core.fs.writeFile(destination,data);
+    const data=await readBytes(source,MAX_FILE_BYTES);
+    await writeBytes(destination,data);
   }
 
   async function deleteSelected() {
     if(!selectedItem) throw Object.assign(new Error(t("error.noSelection")),{code:"EINVAL"});
     const result=await dialog({title:t("toolbar.delete"),message:t("dialog.confirmDelete"),hideInput:true,confirm:t("toolbar.delete")});
+    assertUsable();
     if(!result.ok)return;
     await authorize(selectedItem.path,"write");
     await deleteTree(selectedItem.path,selectedItem.type);
@@ -576,7 +838,6 @@ export async function mount(root, { core }) {
 
   async function copySelected(cut=false) {
     if(!selectedItem) throw Object.assign(new Error(t("error.noSelection")),{code:"EINVAL"});
-    if(selectedItem.type==="directory"&&!cut) throw Object.assign(new Error(t("error.directoryAction")),{code:"EISDIR"});
     if(cut) await authorize(selectedItem.path,"write");
     else await authorize(selectedItem.path,"read");
     clipboard={path:selectedItem.path,name:selectedItem.name,type:selectedItem.type,cut};
@@ -590,10 +851,11 @@ export async function mount(root, { core }) {
     if(destination === clipboard.path) { clipboard=null; updateActions(); return; }
     await authorize(destination,"write");
     let destinationExists=false;
-    try { await core.fs.stat(destination); destinationExists=true; }
+    try { await core.fs.lstat(destination); destinationExists=true; }
     catch(error) { if(error.code!=="ENOENT") throw error; }
     if(destinationExists) {
       const confirmation=await dialog({title:clipboard.name,message:t("dialog.confirmReplace"),hideInput:true,confirm:t("dialog.ok")});
+      assertUsable();
       if(!confirmation.ok) return;
       const destinationMeta=await core.fs.lstat(destination);
       await authorize(destination,"write");
@@ -617,21 +879,33 @@ export async function mount(root, { core }) {
       if(!validateName(file.name)) throw Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"});
       const path=joinPath(currentPath,file.name);
       await authorize(path,"write");
-      let exists=false;
-      try{await core.fs.stat(path);exists=true;}catch(error){if(error.code!=="ENOENT")throw error;}
-      if(exists){
+      if (file.size > MAX_FILE_BYTES) throw Object.assign(new Error(t("error.fileTooLarge")),{code:"EFBIG"});
+      let existing=null;
+      try{existing=await core.fs.lstat(path);}catch(error){if(error.code!=="ENOENT")throw error;}
+      if(existing){
+        if(existing.type === "directory") throw Object.assign(new Error(t("error.directoryAction")),{code:"EISDIR"});
         const result=await dialog({title:file.name,message:t("dialog.confirmReplace"),hideInput:true,confirm:t("dialog.ok")});
+        assertUsable();
         if(!result.ok)continue;
       }
-      await core.fs.writeFile(path,new Uint8Array(await file.arrayBuffer()));
+      await writeBytes(path,new Uint8Array(await file.arrayBuffer()));
     }
     notify(t("toast.uploaded")); await loadDirectory(currentPath);
   }
 
-  async function runAction(action) {
-    if(busy)return;
+  async function runOperation(operation, { closeEditor = false } = {}) {
+    if (busy || disposed || sessionInvalidated || editorClosePending) return;
+    if (closeEditor && !await confirmEmbeddedEditorClose()) return;
+    assertUsable();
     setBusy(true);
-    try {
+    try { await operation(); }
+    catch(error) { showError(error); }
+    finally { setBusy(false); }
+  }
+
+  async function runAction(action) {
+    const closeEditor = ["new-folder","new-file","rename","paste","delete","refresh","upload"].includes(action);
+    await runOperation(async()=>{
       if(action==="new-folder") await createItem("directory");
       else if(action==="new-file") await createItem("file");
       else if(action==="download") await downloadFile();
@@ -642,21 +916,17 @@ export async function mount(root, { core }) {
       else if(action==="delete") await deleteSelected();
       else if(action==="refresh") await loadDirectory(currentPath);
       else if(action==="upload") ui.filePicker.click();
-    } catch(error){showError(error);} finally{setBusy(false);}
+    }, { closeEditor });
   }
 
   root.addEventListener("click",event=>{
     const location=event.target.closest("[data-location]");
     if(location){
       const value=location.dataset.location;
-      navigate(locationRoot(value),true).then(()=>{
-        currentLocation=value;
-        root.querySelectorAll("[data-location]").forEach(button=>button.classList.toggle("is-active",button.dataset.location===value));
-        drawEntries();
-      });
+      void navigate(locationRoot(value),true);
       return;
     }
-    const action=event.target.closest("[data-action]")?.dataset.action;
+    const action=event.target.closest("button[data-action]")?.dataset.action;
     if(action==="view-list"||action==="view-grid"){
       viewMode=action==="view-grid"?"grid":"list"; drawEntries(); return;
     }
@@ -667,29 +937,64 @@ export async function mount(root, { core }) {
     event.preventDefault();
     const appId=ui.targetInput.value.trim();
     if(!APP_ID_PATTERN.test(appId)){showError(Object.assign(new Error(t("error.invalidName")),{code:"EINVAL"}));return;}
-    currentTargetAppId=appId;
-    navigate("app/"+appId,true).then(()=>{
-      currentLocation="other";
-      root.querySelectorAll("[data-location]").forEach(button=>button.classList.toggle("is-active",button.dataset.location==="other"));
-      drawEntries();
-    });
+    void navigate("app/"+appId,true);
   });
   ui.search.addEventListener("input",()=>{filterValue=ui.search.value;drawEntries();});
   ui.sort.addEventListener("change",()=>{sortMode=ui.sort.value;drawEntries();});
   ui.filePicker.addEventListener("change",()=>{
     const files=[...ui.filePicker.files]; ui.filePicker.value="";
-    if(files.length) uploadFiles(files).catch(showError);
+    if(files.length) void runOperation(()=>uploadFiles(files),{closeEditor:true});
   });
+
+  root.addEventListener("dragover",event=>{
+    if (Array.from(event.dataTransfer?.types || []).includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect="copy";
+      root.classList.add("is-drop-target");
+    }
+  });
+  root.addEventListener("dragleave",event=>{
+    if (!root.contains(event.relatedTarget)) root.classList.remove("is-drop-target");
+  });
+  root.addEventListener("drop",event=>{
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    root.classList.remove("is-drop-target");
+    const files=[...event.dataTransfer.files];
+    void runOperation(()=>uploadFiles(files),{closeEditor:true});
+  });
+
   root.addEventListener("keydown",event=>{
     const modifier=event.ctrlKey||event.metaKey;
+    const editable=event.target?.closest?.("input,textarea,select,[contenteditable='true']");
     if(modifier&&event.key.toLowerCase()==="s"){
-      const save=ui.preview.querySelector("button.files-button-primary");
+      const save=ui.preview.querySelector("button.files-editor-save");
       if(save&&!save.disabled){event.preventDefault();save.click();}
+      return;
     }
-    if(event.key==="Delete"&&!event.target.matches("input,textarea")){event.preventDefault();void runAction("delete");}
-    if(modifier&&event.key.toLowerCase()==="c"&&!event.target.matches("input,textarea")){event.preventDefault();void copySelected(false).catch(showError);}
-    if(modifier&&event.key.toLowerCase()==="x"&&!event.target.matches("input,textarea")){event.preventDefault();void copySelected(true).catch(showError);}
-    if(modifier&&event.key.toLowerCase()==="v"&&!event.target.matches("input,textarea")){event.preventDefault();void pasteClipboard().catch(showError);}
+    if(editable) return;
+    if(event.key==="Delete"){event.preventDefault();void runAction("delete");return;}
+    if(event.key==="F2"){event.preventDefault();void runAction("rename");return;}
+    if(event.key==="F5"){event.preventDefault();void runAction("refresh");return;}
+    if(event.key==="Enter"&&selectedItem){
+      event.preventDefault();
+      if(selectedItem.type==="directory") void navigate(selectedItem.path,false);
+      else void openFile(selectedItem);
+      return;
+    }
+    if(event.key==="Escape"&&selectedItem){setSelection(null);return;}
+    if(modifier&&event.shiftKey&&event.key.toLowerCase()==="n"){event.preventDefault();void runAction("new-folder");return;}
+    if(modifier&&event.key.toLowerCase()==="n"){event.preventDefault();void runAction("new-file");return;}
+    if(modifier&&event.key.toLowerCase()==="c"){event.preventDefault();void runAction("copy");return;}
+    if(modifier&&event.key.toLowerCase()==="x"){event.preventDefault();void runAction("cut");return;}
+    if(modifier&&event.key.toLowerCase()==="v"){event.preventDefault();void runAction("paste");return;}
+    if(event.key==="Backspace"){
+      const parts=currentPath.split("/").filter(Boolean);
+      if((currentLocation==="home"&&parts.length>1) || (currentLocation==="own"&&parts.length>0) ||
+          (currentLocation==="other"&&parts.length>2)){
+        event.preventDefault();void navigate(parts.slice(0,-1).join("/"),false);
+      }
+    }
   });
 
   const unsubscribeDesign = core.design?.onEvent?.(handleDesignEvent) || (()=>{});
@@ -701,8 +1006,13 @@ export async function mount(root, { core }) {
   void navigate("home",true);
   return ()=>{
     disposed=true;
-    if (activeSystemDialog) finishSystemDialog(activeSystemDialog, false);
+    queuedNavigation = null;
+    if (activeSystemDialog) finishSystemDialog(activeSystemDialog, false, { closePopup:false });
     clearTimeout(toastTimer);
+    releasePreviewObjectUrl();
+    // ActivityManager owns recursive child-surface teardown when the parent
+    // process exits. Never call back into it from an invalidated session.
+    activeEditorActivity = null;
     localeUnsubscribe();
     unsubscribeDesign();
     root.replaceChildren();

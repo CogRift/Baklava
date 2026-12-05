@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.files",
   "name": "Baklava Files",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "execution_model": "main",
   "description": "Secure user file manager for Baklava OS.",
   "requested": [
@@ -26,6 +26,43 @@
       "entry": "code/main.js",
       "exported": true,
       "launchMode": "singleTask"
+    },
+    {
+      "id": "editor",
+      "entry": "code/editor.js",
+      "exported": false,
+      "screen": true,
+      "embeddable": true,
+      "embeddableTo": [
+        "com.baklava.files"
+      ],
+      "launchMode": "standard",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777216
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "size"
+        ],
+        "additionalProperties": false
+      }
     }
   ]
 }

@@ -6,7 +6,12 @@
   "location": {
     "home": "Personal files",
     "own": "File manager data",
-    "other": "Application data"
+    "other": "Application data",
+    "section": "LOCATIONS",
+    "isolation": "APPLICATION DATA ISOLATION",
+    "homeShort": "PERSONAL",
+    "ownShort": "FILES DATA",
+    "otherShort": "APPLICATION"
   },
   "other": {
     "placeholder": "Application ID",
@@ -43,14 +48,18 @@
     "file": "File",
     "items": "Items",
     "readOnly": "Preview",
-    "error": "Error"
+    "error": "Error",
+    "link": "Symbolic link",
+    "showing": "Showing"
   },
   "editor": {
     "title": "Preview and edit",
     "save": "Save",
     "close": "Close",
     "binary": "This is not ordinary UTF-8 text. The first bytes are shown as HEX.",
-    "large": "This file is too large for the built-in editor. You can download it."
+    "large": "This file is too large for the built-in editor. You can download it.",
+    "overLimit": "This file exceeds the 16 MiB VFS limit. Open it in another application or remove unneeded data.",
+    "discard": "Discard changes"
   },
   "dialog": {
     "createFolder": "New folder",
@@ -60,7 +69,10 @@
     "confirmReplace": "A file with this name already exists. Replace it?",
     "ok": "Continue",
     "cancel": "Cancel",
-    "name": "Name"
+    "name": "Name",
+    "closeEditor": "Close editor",
+    "unsavedEditor": "The editor may contain unsaved changes. Close it and discard them?",
+    "unsaved": "There are unsaved changes"
   },
   "toast": {
     "saved": "File saved",
@@ -77,6 +89,30 @@
     "invalidName": "Invalid file or folder name",
     "rootAction": "The storage root cannot be changed",
     "permission": "Permission could not be granted",
-    "generic": "The operation failed"
+    "generic": "The operation failed",
+    "sessionInvalidated": "The application session has ended. Close this window and launch Files again from the desktop.",
+    "invalidTransfer": "The system returned an invalid file-transfer chunk. Please retry.",
+    "fileTooLarge": "The file exceeds the 16 MiB size limit.",
+    "treeLimit": "The operation touches too many items or a directory tree that is too deep.",
+    "unsupportedCopy": "Symbolic links and FIFOs cannot be copied between storage locations."
+  },
+  "columns": {
+    "name": "NAME",
+    "type": "TYPE",
+    "size": "SIZE"
+  },
+  "preview": {
+    "openFolder": "Open folder",
+    "openFile": "Open file"
+  },
+  "drop": {
+    "prompt": "Drop files here to upload them into the open folder"
+  },
+  "activity": {
+    "editorTitle": "Embedded editor",
+    "ready": "No unsaved changes",
+    "unsaved": "There are unsaved changes",
+    "sessionInvalidated": "The editor session has ended. Close this screen and reopen the file.",
+    "invalidPath": "The file manager supplied an invalid file path."
   }
 }

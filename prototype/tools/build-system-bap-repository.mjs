@@ -196,7 +196,7 @@ const repositoryPackages = [...descriptors];
 for (const [directory, filename] of [
   ["system-packages", "com.baklava.redteam-lab.bap"],
   ["releases", "com.baklava.permission-center-1.0.2.bap"],
-  ["releases", "com.baklava.files-1.0.2.bap"]
+  ["releases", "com.baklava.files-1.0.3.bap"]
 ]) {
   const path = resolve(projectRoot, directory, filename);
   try {
