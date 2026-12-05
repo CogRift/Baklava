@@ -10,6 +10,28 @@ export async function startDefaultAppsService({ core, session, systemServices, d
   await core.kernel.router.attach(session, "system.default-apps", {
     async process(request, context = {}) {
       const caller = context.session;
+      if (request?.action === "resolve") {
+          if (!caller?.processId || caller.sandboxMode === "quarantine") {
+            throw fail("EACCES", "An active non-quarantined application process is required");
+          }
+          const role = request.role;
+          if (typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,31}$/.test(role)) {
+            throw fail("EINVAL", "A valid default application role is required");
+          }
+          const userUid = caller.userUid || caller.uid;
+          const snapshot = await systemServices.readDefaultApps(userUid);
+          const selectedAppId = snapshot.selectedApps[role] || null;
+          if (!selectedAppId) return null;
+          const record = core.installer.listPackages().find(item => item.id === selectedAppId &&
+            (item.distribution === "system" || item.ownerUid === userUid));
+          const activity = record?.activities?.find(item => item.screen === true &&
+            Array.isArray(item.defaultRoles) && item.defaultRoles.includes(role));
+          if (!record || !activity) throw fail("ESTALE", "Selected default application no longer provides this Activity role");
+          return Object.freeze({
+            appId: record.id, activityId: activity.id, name: record.name, version: record.version,
+            distribution: record.distribution || "user", ownerUid: record.ownerUid || userUid
+          });
+      }
       if (!["com.system.settings", "com.system.defaults"].includes(caller?.appId) || caller?.uid !== "system") {
         throw fail("EACCES", "Only System Settings or the trusted default-app service may change default applications");
       }

@@ -207,6 +207,9 @@ export class ActivityManager {
       runtime.windowIds.set(activity.id, windowId);
       this.#windows.registerApp({
         id: windowId,
+        packageId: record.id,
+        packageKey: key,
+        packageName: record.name,
         name: activity.id === "main" ? record.name : record.name + " · " + activity.id,
         version: record.version
       }, async (root, context) => {
@@ -345,8 +348,24 @@ export class ActivityManager {
       intent: { action: intent.action, mimeType: intent.mimeType, data },
       origin: { appId: callerSession.appId, uid: callerSession.uid }
     };
+    const parentHost = this.#windows.getActivityHost?.(callerSession.processId) || null;
+    const parentWindowId = parentHost?.windowId || null;
+    let openedWindowId = null;
     const createWindowOptions = () => ({
       ...runtime.windowProcessOptions(runtime.session, args),
+      onActivityClosed: () => {
+        const hasOtherActivityInstances = (this.#windows.list?.() || [])
+          .some(item => item.activities?.includes(runtime.record.id));
+        if (!hasOtherActivityInstances && !this.hasMountedScreen(runtime.record.id, {
+          distribution: runtime.session.packageDistribution,
+          ownerUid: runtime.session.packageOwnerUid,
+          userUid: runtime.session.userUid
+        })) return runtime.onLastWindowClosed?.();
+      },
+      onBack: parentWindowId ? async () => {
+        if (openedWindowId) await this.#windows.close(openedWindowId);
+        this.#windows.focus(parentWindowId);
+      } : null,
       onRestart: createWindowOptions,
       onLastWindowClosed: () => {
         const activityWindowIds = new Set(runtime.windowIds.values());
@@ -362,10 +381,16 @@ export class ActivityManager {
       },
       singleton: activity.launchMode === "singleTask"
     });
-    const windowId = this.#windows.launch(
-      runtime.windowIds.get(activity.id),
-      createWindowOptions()
-    );
+    const windowOptions = createWindowOptions();
+    let windowId;
+    if (parentWindowId && activity.launchMode !== "singleTask" &&
+        typeof this.#windows.pushActivity === "function") {
+      await this.#windows.pushActivity(parentWindowId, runtime.windowIds.get(activity.id), windowOptions);
+      windowId = parentWindowId;
+    } else {
+      windowId = this.#windows.launch(runtime.windowIds.get(activity.id), windowOptions);
+    }
+    openedWindowId = windowId;
     return { windowId, appId: runtime.record.id, activityId: activity.id };
   }
 

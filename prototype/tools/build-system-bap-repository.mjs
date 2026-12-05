@@ -42,6 +42,7 @@ const roles = {
   },
   "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", bootOrder: 500 },
   "com.system.settings": { role: "ui", ui: "entry.js", uiExport: "mountSettings", bootOrder: 500 },
+  "com.system.ux": { role: "service", service: "service.js", serviceExport: "startUxService", bootOrder: 25 },
   "com.system.window-manager": { role: "service", service: "service.js", serviceExport: "startWindowManagerService", bootOrder: 30 },
   "com.system.windows": { role: "ui", ui: "entry.js", uiExport: "mountWindows", bootOrder: 500 },
   "com.system.volume": { role: "ui", ui: "entry.js", uiExport: "mountVolumePanel", bootOrder: 500, screen: true }

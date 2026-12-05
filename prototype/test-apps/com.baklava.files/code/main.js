@@ -19,6 +19,19 @@ const formatSize = value => {
 };
 
 export async function mount(root, { core }) {
+  let uxLayout = null;
+  let appRoot = root;
+  if (typeof core.ux?.createLayout === "function") {
+    uxLayout = await core.ux.createLayout({
+      template: "split.horizontal",
+      ratio: 0.58,
+      minPaneSize: 260,
+      breakpoint: 760,
+      gap: 10,
+      slots: { start: null, end: null }
+    });
+    appRoot = uxLayout.slot("start");
+  }
   let disposed = false;
   let currentLocation = "home";
   let currentPath = "home";
@@ -42,6 +55,8 @@ export async function mount(root, { core }) {
   let editorClosePending = false;
   let queuedNavigation = null;
   let sessionInvalidated = false;
+  const editorSlot = uxLayout?.slot("end") || null;
+  editorSlot?.classList.add("files-editor-slot");
 
   const t = key => core.i18n?.t?.(key) || key;
   const semantic = (component, props = {}, children = []) => ({
@@ -59,7 +74,7 @@ export async function mount(root, { core }) {
       dismissOnEscape, dismissOnOutside: false
     }, children);
   const ui = {};
-  root.innerHTML = `
+  appRoot.innerHTML = `
     <main class="files-shell">
       <header class="files-header">
         <div class="files-brand">
@@ -136,7 +151,7 @@ export async function mount(root, { core }) {
       <input data-ui="filePicker" type="file" multiple hidden>
     </main>`;
 
-  const q = selector => root.querySelector(selector);
+  const q = selector => appRoot.querySelector(selector);
   for (const [key, selector] of Object.entries({
     title:'[data-ui="title"]', subtitle:'[data-ui="subtitle"]', sessionBanner:'[data-ui="sessionBanner"]',
     locationsLabel:'[data-ui="locationsLabel"]',
@@ -157,7 +172,7 @@ export async function mount(root, { core }) {
   function localize() {
     ui.title.textContent = t("app.title");
     ui.subtitle.textContent = t("app.subtitle");
-    root.dataset.dropLabel = t("drop.prompt");
+    appRoot.dataset.dropLabel = t("drop.prompt");
     ui.locationsLabel.textContent = t("location.section");
     ui.isolationNote.textContent = t("location.isolation");
     ui.columnName.textContent = t("columns.name");
@@ -219,6 +234,21 @@ export async function mount(root, { core }) {
     previewObjectUrl = "";
   }
 
+  function renderEditorSlotPlaceholder() {
+    if (!editorSlot) return;
+    const empty = document.createElement("div");
+    empty.className = "files-editor-slot-empty";
+    const icon = document.createElement("div");
+    icon.className = "files-editor-slot-icon";
+    icon.textContent = "▤";
+    const title = document.createElement("strong");
+    title.textContent = t("editor.slotTitle");
+    const message = document.createElement("p");
+    message.textContent = t("editor.slotHint");
+    empty.append(icon, title, message);
+    editorSlot.replaceChildren(empty);
+  }
+
   async function confirmEmbeddedEditorClose() {
     if (!activeEditorActivity) return true;
     if (disposed || sessionInvalidated || editorClosePending) return false;
@@ -235,6 +265,7 @@ export async function mount(root, { core }) {
       const handle = activeEditorActivity;
       activeEditorActivity = null;
       await handle.dispose();
+      renderEditorSlotPlaceholder();
       return true;
     } finally {
       editorClosePending = false;
@@ -410,8 +441,8 @@ export async function mount(root, { core }) {
   function setBusy(value) {
     if (disposed) return;
     busy = value;
-    root.classList.toggle("is-busy",busy);
-    for (const button of root.querySelectorAll("button[data-action]")) {
+    appRoot.classList.toggle("is-busy",busy);
+    for (const button of appRoot.querySelectorAll("button[data-action]")) {
       if (!sessionInvalidated && (button.dataset.action === "view-list" || button.dataset.action === "view-grid")) continue;
       const readOnlyAction = currentLocation === "system" && !systemRootWritable() &&
         ["new-folder", "new-file", "upload", "rename", "copy", "cut", "paste", "delete"].includes(button.dataset.action);
@@ -435,13 +466,13 @@ export async function mount(root, { core }) {
       sessionInvalidated = true;
       queuedNavigation = null;
       error = Object.assign(new Error(t("error.sessionInvalidated")), { code:"ESTALE" });
-      root.classList.add("is-session-invalid");
+      appRoot.classList.add("is-session-invalid");
     }
     lastError = String(error?.message || t("error.generic"));
     if (sessionInvalidated) {
       ui.sessionBanner.textContent = lastError;
       ui.sessionBanner.hidden = false;
-      for (const control of root.querySelectorAll("button,input,select,textarea")) control.disabled = true;
+      for (const control of appRoot.querySelectorAll("button,input,select,textarea")) control.disabled = true;
     }
     notify(lastError,true);
     ui.empty.hidden = false;
@@ -612,7 +643,7 @@ export async function mount(root, { core }) {
   }
 
   function syncLocationButtons() {
-    root.querySelectorAll("[data-location]").forEach(button =>
+    appRoot.querySelectorAll("[data-location]").forEach(button =>
       button.classList.toggle("is-active",button.dataset.location===currentLocation));
   }
 
@@ -694,8 +725,8 @@ export async function mount(root, { core }) {
         code: designPermission?.status || "EACCES"
       });
     }
-    if (!core.design?.openDialog || typeof core.design.onEvent !== "function") {
-      throw Object.assign(new Error("Системный диалог недоступен: требуется ui.design"), { code: "ENOSYS" });
+    if (!core.ux?.openDialog || typeof core.ux.onEvent !== "function") {
+      throw Object.assign(new Error("Системный UX dialog service is unavailable"), { code: "ENOSYS" });
     }
     if (activeSystemDialog) throw Object.assign(new Error("Другой диалог уже открыт"), { code: "EBUSY" });
     let resolveResult;
@@ -709,7 +740,7 @@ export async function mount(root, { core }) {
       semanticButton(confirm, "files-dialog-ok", "filled")
     ]));
     try {
-      pending.popup = await core.design.openDialog(
+      pending.popup = await core.ux.openDialog(
         semanticDialog(title, message, children, true),
         { dismissOnEscape: true, dismissOnOutside: false }
       );
@@ -758,24 +789,40 @@ export async function mount(root, { core }) {
     return null;
   }
 
-  async function mountEmbeddedEditor(item, stat, body, { binary = false } = {}) {
-    if (typeof core.activities?.embedActivity !== "function") {
-      throw Object.assign(new Error("Embedded editor Activity API is unavailable"), { code:"ENOSYS" });
+  async function mountEmbeddedEditor(item, stat, { binary = false } = {}) {
+    if (!uxLayout || !editorSlot || typeof uxLayout.embedActivity !== "function") {
+      throw Object.assign(new Error("UX Activity slot is unavailable"), { code:"ENOSYS" });
     }
-    const host = document.createElement("div");
-    host.className = "files-editor-host";
-    host.dataset.editorActivity = "pending";
-    body.replaceChildren(host);
-    activeEditorActivity = await core.activities.embedActivity({
-      appId: FILE_MANAGER_APP_ID,
-      activityId: "editor",
-      data: {
-        path: item.path, name: item.name, size: stat.size,
-        ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}),
-        ...(binary ? { binary:true } : {})
+    const target = await core.defaults?.get?.("text-editor");
+    if (!target?.appId || !target?.activityId) {
+      throw Object.assign(new Error("Не выбрано приложение по умолчанию для роли text-editor"), { code:"ENOENT" });
+    }
+    if (target.appId !== FILE_MANAGER_APP_ID) {
+      const grant = await core.policy.ensure("application.screen.embed", {
+        targetAppId: target.appId,
+        targetDistribution: target.distribution,
+        targetOwnerUid: target.ownerUid,
+        activityId: target.activityId
+      }, { timeoutMs: 300000, pollMs: 250 });
+      if (grant?.status !== "granted") {
+        throw Object.assign(new Error("Не предоставлено разрешение на встраивание выбранного редактора"), { code:grant?.status || "EACCES" });
       }
-    }, host);
-    if (host.isConnected) host.dataset.editorActivity = "mounted";
+    }
+    editorSlot.replaceChildren();
+    try {
+      activeEditorActivity = await uxLayout.embedActivity("end", {
+        appId: target.appId,
+        activityId: target.activityId,
+        data: {
+          path: item.path, name: item.name, size: stat.size,
+          ...(currentLocation === "system" && !systemRootWritable() ? { readOnly:true } : {}),
+          ...(binary ? { binary:true } : {})
+        }
+      });
+    } catch (error) {
+      renderEditorSlotPlaceholder();
+      throw error;
+    }
   }
 
   async function openBinaryEditor(item, stat, body, controls) {
@@ -785,7 +832,7 @@ export async function mount(root, { core }) {
     releasePreviewObjectUrl();
     try {
       await authorize(item.path, "read");
-      await mountEmbeddedEditor(item, stat, body, { binary:true });
+      await mountEmbeddedEditor(item, stat, { binary:true });
       const close=document.createElement("button"); close.type="button"; close.className="files-button";
       close.textContent=t("editor.close");
       close.addEventListener("click",()=>void confirmEmbeddedEditorClose().then(ok=>{if(ok)drawPreviewPlaceholder();}).catch(showError));
@@ -846,7 +893,10 @@ export async function mount(root, { core }) {
         editorHost=document.createElement("div");
         editorHost.className="files-editor-host";
         editorHost.dataset.editorActivity="pending";
-        body.append(editorHost);
+        const editorMessage=document.createElement("div");
+        editorMessage.className="files-preview-note";
+        editorMessage.textContent=t("editor.openedInPane");
+        body.append(editorMessage);
         const close=document.createElement("button"); close.type="button"; close.className="files-button";
         close.textContent=t("editor.close"); close.addEventListener("click",()=>void confirmEmbeddedEditorClose().then(ok=>{if(ok)drawPreviewPlaceholder();}).catch(showError));
         controls.append(close);
@@ -857,7 +907,7 @@ export async function mount(root, { core }) {
       ui.preview.dataset.binary="false";
       selectedItem=item; selectedPath=item.path; drawEntries(); updateActions();
 
-      if (editorHost) await mountEmbeddedEditor(item, stat, body);
+      if (editorHost) await mountEmbeddedEditor(item, stat);
     } catch(error){showError(error);} finally{setBusy(false);}
   }
 
@@ -869,7 +919,7 @@ export async function mount(root, { core }) {
     const url=URL.createObjectURL(blob);
     try {
       const anchor=document.createElement("a"); anchor.href=url; anchor.download=item.name;
-      anchor.style.display="none"; root.append(anchor); anchor.click(); anchor.remove();
+      anchor.style.display="none"; appRoot.append(anchor); anchor.click(); anchor.remove();
     } finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
   }
 
@@ -1033,7 +1083,7 @@ export async function mount(root, { core }) {
     }, { closeEditor });
   }
 
-  root.addEventListener("click",event=>{
+  appRoot.addEventListener("click",event=>{
     const location=event.target.closest("[data-location]");
     if(location){
       const value=location.dataset.location;
@@ -1132,25 +1182,25 @@ export async function mount(root, { core }) {
     if(files.length) void runOperation(()=>uploadFiles(files),{closeEditor:true});
   });
 
-  root.addEventListener("dragover",event=>{
+  appRoot.addEventListener("dragover",event=>{
     if (Array.from(event.dataTransfer?.types || []).includes("Files")) {
       event.preventDefault();
       event.dataTransfer.dropEffect="copy";
-      root.classList.add("is-drop-target");
+      appRoot.classList.add("is-drop-target");
     }
   });
-  root.addEventListener("dragleave",event=>{
-    if (!root.contains(event.relatedTarget)) root.classList.remove("is-drop-target");
+  appRoot.addEventListener("dragleave",event=>{
+    if (!appRoot.contains(event.relatedTarget)) appRoot.classList.remove("is-drop-target");
   });
-  root.addEventListener("drop",event=>{
+  appRoot.addEventListener("drop",event=>{
     if (!event.dataTransfer?.files?.length) return;
     event.preventDefault();
-    root.classList.remove("is-drop-target");
+    appRoot.classList.remove("is-drop-target");
     const files=[...event.dataTransfer.files];
     void runOperation(()=>uploadFiles(files),{closeEditor:true});
   });
 
-  root.addEventListener("keydown",event=>{
+  appRoot.addEventListener("keydown",event=>{
     const modifier=event.ctrlKey||event.metaKey;
     const editable=event.target?.closest?.("input,textarea,select,[contenteditable='true']");
     if(modifier&&event.key.toLowerCase()==="s"){
@@ -1185,8 +1235,9 @@ export async function mount(root, { core }) {
     }
   });
 
-  const unsubscribeDesign = core.design?.onEvent?.(handleDesignEvent) || (()=>{});
+  const unsubscribeDesign = core.ux?.onEvent?.(handleDesignEvent) || (()=>{});
   localize();
+  renderEditorSlotPlaceholder();
   localeUnsubscribe=core.i18n?.subscribe?.(localize)||(()=>{});
   // Mount the file UI before waiting for a user permission decision. The
   // policy prompt can remain open while the app window is already responsive;
@@ -1196,7 +1247,7 @@ export async function mount(root, { core }) {
   void refreshSystemWritePermission().then(() => {
     if (!disposed) void navigate(rootFilesystemAccess ? "/" : "home", true);
   }).catch(showError);
-  return ()=>{
+  return async ()=>{
     disposed=true;
     queuedNavigation = null;
     if (activeSystemDialog) finishSystemDialog(activeSystemDialog, false, { closePopup:false });
@@ -1207,6 +1258,7 @@ export async function mount(root, { core }) {
     activeEditorActivity = null;
     localeUnsubscribe();
     unsubscribeDesign();
+    if (uxLayout) await uxLayout.dispose().catch(() => {});
     root.replaceChildren();
   };
 }

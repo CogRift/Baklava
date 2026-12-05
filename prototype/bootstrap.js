@@ -1,6 +1,6 @@
 import { createCore } from "./core.js?v=0.8.13";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.39";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.40";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js?v=0.2.0";
 import { ChecksumCache } from "./modules/checksum-cache.js";
@@ -12,7 +12,7 @@ import { NetworkService } from "./modules/network.js?v=0.9.0";
 import { ScopedStore } from "./modules/scoped-store.js";
 import { RouterFilesystemApi } from "./modules/user-filesystem.js";
 import { ThreadgenCache } from "./modules/threadgen-cache.js";
-import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.6";
+import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.7";
 import { KernelModuleManager } from "./modules/kernel-module-manager.js";
 import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.1";
 import { KernelNucleus } from "./modules/kernel-nucleus.js";
@@ -28,7 +28,7 @@ export function createPrototypeEnvironment({
   platformAnchor = false, documentRef = globalThis.document,
   networkTransport = globalThis.fetch, cacheMaxBytes = 32 * 1024 * 1024,
   rtosWorkerCtor = globalThis.Worker, rtosWorkerFactory = null,
-  rtosWatchdogMs = 3000, rtosCallTimeoutMs = 15000,
+  rtosWatchdogMs = 15000, rtosCallTimeoutMs = 15000,
   processWorkerCtor = globalThis.Worker,
   kernelModuleTrustVerifier = async () => false,
   kernelModuleLoader = async () => {

@@ -5,9 +5,12 @@ import { ActivityManager } from "../modules/activity-manager.js";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 
-function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false } = {}) {
+function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false, parentActivityHost = false } = {}) {
   const registered = new Map();
   const launched = [];
+  const pushedActivities = [];
+  const closedWindows = [];
+  const focusedWindows = [];
   const childCleanups = new Map();
   const terminated = [];
   const processDescriptors = [];
@@ -38,9 +41,15 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
       launched.push({ id, options });
       return "window-" + launched.length;
     },
-    getActivityHost(processId) {
-      return processId === "consumer-process" ? { activityLayer } : null;
+    async pushActivity(windowId, id, options) {
+      pushedActivities.push({ windowId, id, options });
+      return { windowId, depth: pushedActivities.length + 1 };
     },
+    getActivityHost(processId) {
+      return processId === "consumer-process" ? { activityLayer, windowId: parentActivityHost ? "parent-window" : null } : null;
+    },
+    async close(windowId) { closedWindows.push(windowId); return true; },
+    focus(windowId) { focusedWindows.push(windowId); return true; },
     registerChildCleanup(processId, cleanup) {
       if (processId !== "consumer-process") return null;
       childCleanups.set(processId, cleanup);
@@ -144,7 +153,7 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   }
   manager.registerPackage(packageOptions);
   return {
-    manager, windows, registered, launched, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
+    manager, windows, registered, launched, pushedActivities, closedWindows, focusedWindows, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
     processDescriptors, targetSession,
     get lastWindowClosed() { return lastWindowClosed; },
     documentRef: activityLayer.ownerDocument,
@@ -173,6 +182,24 @@ test("explicit Activity launch validates typed data and passes origin plus argum
     origin: { appId: "com.consumer", uid: "local" }
   });
   assert.equal(env.launched[0].options.singleton, false);
+});
+
+test("standard Activity navigation pushes onto the existing Window Activity stack", async () => {
+  const env = fixture({ parentActivityHost: true });
+  const first = await env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "first" }
+  });
+  const second = await env.manager.startActivity(env.caller, {
+    appId: "com.target", activityId: "details", data: { itemId: "second" }
+  });
+  assert.equal(first.windowId, "parent-window");
+  assert.equal(second.windowId, "parent-window");
+  assert.equal(env.launched.length, 0, "navigation must not create another top-level window");
+  assert.equal(env.pushedActivities.length, 2);
+  assert.equal(env.pushedActivities[0].windowId, "parent-window");
+  assert.equal(env.pushedActivities[0].id, "com.target::activity::details");
+  assert.equal(env.pushedActivities[0].options.singleton, false);
+  assert.deepEqual(env.pushedActivities.map(item => item.options.args.intent.data.itemId), ["first", "second"]);
 });
 
 test("desktop-style appId launch starts the declared main Activity and honors singleTask", async () => {

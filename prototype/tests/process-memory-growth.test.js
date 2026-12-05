@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createDemoBap } from "../modules/system-installer.js";
 
 const MiB = 1024 * 1024;
 const baseLimits = {
@@ -13,6 +14,12 @@ const baseLimits = {
 async function createFullProcess(appId) {
   const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: null });
   await env.ready;
+  const file = await createDemoBap(env.systemServices, {
+    id: appId,
+    name: "Process Memory Growth Test",
+    requested: []
+  });
+  await env.core.installer.install(file, true);
   const session = env.kernel.createSession({
     appId,
     uid: "local",

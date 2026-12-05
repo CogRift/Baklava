@@ -44,9 +44,10 @@ try {
   const nonce = randomUUID().replaceAll("-", "");
   const expression = `(async()=>{
     const nonce=${JSON.stringify(nonce)};
-    const [{mount:mountFiles},{mount:mountEditor}]=await Promise.all([
+    const [{mount:mountFiles},{mount:mountEditor},{createUxLayoutSurface,normalizeUxLayout}]=await Promise.all([
       import('/test-apps/com.baklava.files/code/main.js?smoke='+nonce),
-      import('/test-apps/com.baklava.files/code/editor.js?smoke='+nonce)
+      import('/test-apps/com.baklava.files/code/editor.js?smoke='+nonce),
+      import('/modules/ux-layouts.js?smoke='+nonce)
     ]);
     const encoder=new TextEncoder();
     const decoder=new TextDecoder();
@@ -139,21 +140,58 @@ try {
     const editorModule={mount:mountEditor};
     let embeddedMounts=0;
     let embeddedDisposals=0;
-    fixture.core.activities={
-      async embedActivity(intent,container){
-        if(intent.appId!=='com.baklava.files'||intent.activityId!=='editor')throw new Error('Unexpected embedded activity intent');
-        if(Object.keys(intent.data||{}).sort().join(',')!=='name,path,size')throw new Error('Editor intent data shape is not bounded');
-        const childRoot=document.createElement('div');childRoot.className='files-editor-test-mount';container.append(childRoot);
-        let closed=false;let childDispose=()=>{};
-        const childCore={...fixture.core,process:{args:{intent:{data:intent.data}}},activities:{async finishActivity(){if(closed)return false;closed=true;await childDispose();childRoot.remove();embeddedDisposals++;return true;}}};
-        childDispose=await editorModule.mount(childRoot,{core:childCore});
-        embeddedMounts++;
-        return {surfaceId:'files-editor-'+embeddedMounts,async dispose(){if(closed)return false;closed=true;await childDispose();childRoot.remove();embeddedDisposals++;return true;}};
-      }
+    const attachUx=(fixture,root)=>{
+      const surfaces=new Map();
+      const activityBridge={
+        async embedActivity(_session,intent,slotId,bounds){
+          if(intent.appId!=='com.baklava.files'||intent.activityId!=='editor')throw new Error('Unexpected embedded activity intent');
+          if(Object.keys(intent.data||{}).sort().join(',')!=='name,path,size')throw new Error('Editor intent data shape is not bounded');
+          const slot=root.querySelector('[data-ux-slot="end"]');
+          if(!slot)throw new Error('UX editor slot was not created');
+          const childRoot=document.createElement('div');childRoot.className='files-editor-test-mount';
+          childRoot.style.cssText='position:absolute;inset:0;overflow:auto';slot.append(childRoot);
+          let closed=false;let childDispose=()=>{};
+          const childCore={...fixture.core,process:{args:{intent:{data:intent.data}}},activities:{async finishActivity(){if(closed)return false;closed=true;await childDispose();childRoot.remove();embeddedDisposals++;return true;}}};
+          childDispose=await editorModule.mount(childRoot,{core:childCore});
+          embeddedMounts++;
+          const surfaceId='files-editor-'+embeddedMounts;
+          surfaces.set(surfaceId,async()=>{if(closed)return false;closed=true;await childDispose();childRoot.remove();embeddedDisposals++;return true;});
+          return {surfaceId};
+        },
+        async updateEmbeddedSurface(){return {updated:true};},
+        async unembedActivity(_session,surfaceId){const dispose=surfaces.get(surfaceId);if(!dispose)return false;surfaces.delete(surfaceId);return dispose();}
+      };
+      const layout=createUxLayoutSurface({
+        root,
+        remoteUx:{resolveLayout:async descriptor=>normalizeUxLayout(descriptor)},
+        activities:activityBridge,
+        session:{appId:'com.baklava.files',uid:'local',processId:'files-parent'}
+      });
+      fixture.core.defaults={async get(role){return role==='text-editor'?{appId:'com.baklava.files',activityId:'editor'}:null;}};
+      fixture.core.ux=Object.freeze({...layout,
+        async openDialog(...args){return fixture.core.design.openDialog(...args);},
+        onEvent(listener){return fixture.core.design.onEvent(listener);}
+      });
+      return layout;
     };
     const root=document.createElement('div');root.id='baklava-files-browser-smoke';root.style.cssText='position:fixed;left:8px;top:8px;width:900px;height:680px;overflow:auto;z-index:999999;background:#111';document.body.append(root);
+    attachUx(fixture,root);
     const disposeFiles=await mountFiles(root,{core:fixture.core});
     await until(()=>root.querySelectorAll('.files-entry').length===3,'initial home directory listing');
+    const uxRoot=root.querySelector('.baklava-ux-layout[data-template="split.horizontal"]');
+    if(!uxRoot||uxRoot.dataset.adaptiveMode!=='horizontal')throw new Error('Desktop Files layout did not start as a horizontal UX split');
+    const divider=uxRoot.querySelector('.baklava-ux-divider');
+    const ratioBefore=Number(uxRoot.style.getPropertyValue('--ux-ratio'));
+    divider.setPointerCapture=()=>{};
+    divider.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:71,clientX:300,clientY:100}));
+    divider.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:71,clientX:690,clientY:100}));
+    divider.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:71}));
+    const ratioAfter=Number(uxRoot.style.getPropertyValue('--ux-ratio'));
+    if(!(ratioAfter>ratioBefore))throw new Error('UX split divider did not resize with pointer movement');
+    root.style.width='500px';window.dispatchEvent(new Event('resize'));await wait(35);
+    if(uxRoot.dataset.adaptiveMode!=='vertical')throw new Error('Narrow Files window did not switch the UX split to vertical');
+    root.style.width='900px';window.dispatchEvent(new Event('resize'));await wait(35);
+    if(uxRoot.dataset.adaptiveMode!=='horizontal')throw new Error('Wide Files window did not restore the horizontal UX split');
     const textRow=root.querySelector('[data-path="home/notes.txt"]');
     textRow.dispatchEvent(new MouseEvent('click',{bubbles:true}));
     textRow.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
@@ -241,14 +279,14 @@ try {
     // A separate fresh mount verifies the explicit stale-session UI state.
     const fs2=makeFileSystem();
     const fixture2=makeCore(fs2);
-    fixture2.core.activities=fixture.core.activities;
     const root2=document.createElement('div');root2.id='baklava-files-stale-smoke';root2.style.cssText='position:fixed;left:8px;top:8px;width:900px;height:680px;overflow:auto;z-index:999999;background:#111';document.body.append(root2);
+    attachUx(fixture2,root2);
     const disposeStale=await mountFiles(root2,{core:fixture2.core});
     await until(()=>root2.querySelectorAll('.files-entry').length===3,'second mount initial listing');
     fs2.staleNextList=true;
     root2.querySelector('[data-action="refresh"]').click();
     await until(()=>!root2.querySelector('[data-ui="sessionBanner"]').hidden,'stale-session banner');
-    if(!root2.classList.contains('is-session-invalid'))throw new Error('Stale Kernel session did not disable the application UI');
+    if(!root2.querySelector('[data-ux-slot="start"]')?.classList.contains('is-session-invalid'))throw new Error('Stale Kernel session did not disable the navigation Activity UI');
     await disposeStale();
     root2.remove();
     return {ok:true,embeddedMounts,embeddedDisposals,normalPopupCloses:fixture.popupCloseCalls,

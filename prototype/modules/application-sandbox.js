@@ -1,5 +1,6 @@
 import { APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT } from "./application-capability-lockdown.js";
 import { createInputApi } from "./input-api.js?v=0.1.0";
+import { createUxLayoutSurface } from "./ux-layouts.js?v=0.1.1";
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PACKAGE_MODULES = 128;
@@ -10,14 +11,14 @@ const MAX_RPC_CALLS_PER_SECOND = 120;
 
 const ALLOWED_APPLICATION_MODULES = new Set([
   "process", "layout", "animation", "vdom", "cache", "router", "apps", "policy",
-  "network", "scopedStore", "fs", "activities", "design"
+  "network", "scopedStore", "fs", "activities", "design", "ux", "defaults"
 ]);
 const APPLICATION_API_SURFACE_BINDER = Symbol.for("baklava.application.surface-binder");
 import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.9.9";
+} from "./application-rpc-schema.js?v=0.10.0";
 
 function errorRecord(error) {
   return {
@@ -221,6 +222,7 @@ body{box-sizing:border-box}
 <div id="baklava-app-root"></div>
 <script>${APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT}</script>
 <script>${createInputApi.toString()}</script>
+<script>${createUxLayoutSurface.toString()}</script>
 <script>
 let activePort=null;
 let moduleUrls=[];
@@ -586,11 +588,29 @@ function makeApi(shape,session,version,localeConfiguration){
   const localizer=createAppLocalizer(localeConfiguration);
   api.i18n=localizer.api;
   api.input=createInputApi(window,()=>api.policy?.check?.("input.events").then(Boolean));
+  const remoteActivities=api.activities;
   if(api.activities)api.activities=createActivityDomFacade(api.activities);
   if(api.design){
     const facade=createApplicationDesignFacade(api.design);
     api.design=facade.api;
     dispatchDesignEvent=facade.dispatchDesignEvent;
+  }
+  if(api.ux && remoteActivities){
+    const layoutApi=createUxLayoutSurface({
+      root:document.getElementById("baklava-app-root"),
+      remoteUx:api.ux, activities:remoteActivities, session
+    });
+    api.ux=Object.freeze({
+      ...layoutApi,
+      ...(api.design?{
+        openPopup:(...args)=>api.design.openPopup(...args),
+        openDialog:(...args)=>api.design.openDialog(...args),
+        updatePopup:(...args)=>api.design.updatePopup(...args),
+        closePopup:(...args)=>api.design.closePopup(...args),
+        onEvent:(...args)=>api.design.onEvent(...args),
+        editorField:(...args)=>api.design.editorField(...args)
+      }: {})
+    });
   }
   updateAppLocale=localizer.update;
   return Object.freeze({api:Object.freeze(api),dispatchDesignEvent});

@@ -425,6 +425,30 @@ export async function mountInstaller(root, { core, session, activity = null, int
     ])]);
   }
 
+  function pendingActionDialog() {
+    if (!pendingAction) return null;
+    return AnchoredDialog({
+      anchorId: pendingAction.anchorId,
+      title: t(["privileged-install", "privileged-update"].includes(pendingAction.type) ? "privilegedInstallTitle" : "confirmActionTitle"),
+      body: pendingAction.type === "store-install"
+        ? t("storeInstallWarning", { name: pendingAction.name, version: pendingAction.version,
+            destination: t(pendingAction.systemPackage ? "systemDistribution" : "userDistribution") })
+        : pendingAction.type === "privileged-install"
+          ? t("privilegedInstallWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)) })
+        : pendingAction.type === "privileged-update"
+          ? t("privilegedProfileChangeWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)), privilege: t("privilege" + privilegeLevel[0].toUpperCase() + privilegeLevel.slice(1)) })
+        : pendingAction.type === "move"
+          ? (pendingAction.targetDistribution === "system"
+            ? t("moveToSystemWarning", { name: pendingAction.name })
+            : t("moveToUserWarning", { name: pendingAction.name }))
+          : t("updateWarning", { name: pendingAction.name, version: pendingAction.version }),
+      placement: "auto"
+    }, [Row([
+      Button(t("cancel"), "cancel-action", "", "text"),
+      Button(t("confirmAction"), "confirm-action", pendingAction.appRef || "", "filled", busy)
+    ])]);
+  }
+
   async function renderSurface(children) {
     const activeElement = documentRef.activeElement;
     const activeField = activeElement?.dataset?.graphField;
@@ -457,6 +481,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
       node("TopAppBar", { title: t("storeTitle") }),
       Row([Button(repositoryBusy ? t("checkingUpdates") : t("refreshStore"), "refresh-store", "", "tonal", repositoryBusy || busy)]),
       ...(message && message !== t("noSelection") ? [Card("", "", message)] : []),
+      ...(pendingAction ? [pendingActionDialog()] : []),
       node("TextField", { label: t("storeSearch"), value: storeSearchQuery, fieldKey: "store-search" }),
       node("SegmentedControl", {
         label: t("storeCategory"), value: storeCategoryFilter, fieldKey: "store-category-filter",
@@ -478,6 +503,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
     const children = [
       node("TopAppBar", { title: t("storeDetailsTitle") }),
       ...(message && message !== t("noSelection") ? [Card("", "", message)] : []),
+      ...(pendingAction ? [pendingActionDialog()] : []),
       ...(item ? [makeStoreCard(item, true),
         Card(t("storeAboutPackage"), item.id, t("storeVersion") + ": " + item.version + " · " +
           t(categoryLabels[item.category] || "categoryOther") + " · " +

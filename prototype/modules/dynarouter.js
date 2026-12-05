@@ -1,6 +1,6 @@
 import { KernelError } from "./contracts.js";
 import { UserFilesystemApi, createKernelFilesystemRouterHandler } from "./user-filesystem.js";
-import { graphSchema, mergeMissingRoutes } from "./graph-model.js?v=0.1.1";
+import { graphSchema, mergeMissingRoutes } from "./graph-model.js?v=0.1.2";
 import { compileVisualGraph } from "./visual-graph-runtime.js";
 import { compileVisualGraphBundle } from "./graph-compiler-client.js?v=0.1.0";
 import { GraphExecutionEngine } from "./graph-runtime.js?v=0.1.4";
@@ -72,6 +72,13 @@ const PATHS = new Map([
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
     delegatedAuthorization: true,
     systemProviders: ["com.system.desktop"]
+  })],
+  ["system.ux", Object.freeze({
+    id: "system.ux", kind: "line", mode: "system-service",
+    transport: "connection", frame: "UxLayoutRequest",
+    schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
+    delegatedAuthorization: true,
+    systemProviders: ["com.system.ux"]
   })],
   ["system.default-apps", Object.freeze({
     id: "system.default-apps", kind: "line", mode: "system-service",

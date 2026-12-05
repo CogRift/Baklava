@@ -28,7 +28,7 @@ test("Baklava Files requests explicit home, app-data, system browse/write and ap
   assert.equal(manifest.system, null);
   assert.equal(sourceManifest.privApp, undefined);
   assert.deepEqual([...manifest.requested].sort(), [
-    "files.app.read", "files.app.write", "files.home.read", "files.home.write",
+    "application.screen.embed", "files.app.read", "files.app.write", "files.home.read", "files.home.write",
     "files.system.read", "files.system.write", "system.app-inventory.read", "ui.design"
   ]);
   assert.equal(manifest.requested.some(capability => capability === "files.fs.read" || capability === "files.fs.write"), false);
@@ -48,7 +48,9 @@ test("Baklava Files requests explicit home, app-data, system browse/write and ap
   assert.deepEqual(editorActivity.inputSchema.required, ["path", "name", "size"]);
   assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
   assert.equal(editorActivity.inputSchema.properties.binary.type, "boolean");
-  assert.equal(sourceManifest.version, "1.0.11");
+  assert.equal(sourceManifest.version, "1.0.13");
+  assert.deepEqual(sourceManifest.defaultRoles, ["text-editor"]);
+  assert.deepEqual(editorActivity.defaultRoles, ["text-editor"]);
 });
 
 test("Baklava Files asks for one exact other-app target and leaves own app-data implicit", async () => {
@@ -75,8 +77,13 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(source, /queuedNavigation/);
   assert.match(source, /closePopup:false/);
   assert.match(source, /function mediaDescriptor\(/);
-  assert.match(source, /core\.activities\.embedActivity/);
-  assert.match(source, /activityId: "editor"/);
+  assert.match(source, /core\.ux\?\.createLayout/);
+  assert.match(source, /template: "split\.horizontal"/);
+  assert.match(source, /core\.defaults\?\.get\?\.\("text-editor"\)/);
+  assert.match(source, /core\.policy\.ensure\("application\.screen\.embed"/);
+  assert.match(source, /uxLayout\.embedActivity\("end"/);
+  assert.match(source, /editorSlot\.replaceChildren\(\)/);
+  assert.doesNotMatch(source, /core\.activities\.embedActivity/);
   assert.match(source, /is-drop-target/);
   assert.doesNotMatch(source, /core\.fs\.(readFile|writeFile)\(/,
     "large file bodies must use the bounded transfer-handle API");
@@ -99,8 +106,8 @@ test("Baklava Files asks for one exact other-app target and leaves own app-data 
   assert.match(editorSource, /if \(!isStale\(error\)\) await core\.fs\.abortWrite/);
   assert.match(source, /core\.fs\.rename\(selectedItem\.path,destination\)/);
   assert.doesNotMatch(source, /files\.user\.(read|write)/);
-  assert.match(source, /core\.design\.openDialog/);
-  assert.match(source, /core\.design\.onEvent/);
+  assert.match(source, /core\.ux\.openDialog/);
+  assert.match(source, /core\.ux\.onEvent/);
   assert.match(source, /core\.policy\.ensure\("ui\.design"/);
   assert.doesNotMatch(source, /<dialog\b|showModal\(/i,
     "all app confirmation dialogs must be rendered by the system Design API");
@@ -131,7 +138,7 @@ test("ordinary repository catalogue contains signed Baklava Files release", asyn
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.11");
+  assert.equal(item.version, "1.0.13");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.files-1.0.11.bap");
+  assert.equal(item.url, "/releases/com.baklava.files-1.0.13.bap");
 });

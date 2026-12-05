@@ -322,3 +322,15 @@ An unconnected data input is not a graph compilation or execution error. The exe
 - Required UX features: declarative and nestable templates; horizontal and vertical split layouts with adjustable dividers; responsive constraint/breakpoint adaptation; focus/Back/Escape/accessibility lifecycle; migration of popup/dialog orchestration behind UX while UI remains the visual renderer.
 - Default text-editor workflow must resolve the selected `text-editor` handler, request exact-scope embedding permission, embed its Activity into a UX slot and broker either authorized source-file access or an isolated, unguessable, session-bound working document with realtime edits and atomic authorized commit.
 - Current UI popup/dialog facilities and Activity embedding are partial foundations only. `core.defaults.get("text-editor")`, UX template runtime, Document Broker and live working-copy sessions are not implemented/verified. Do not mark this requirement complete until integration tests cover nested layouts, resizing/orientation changes, split behavior, permission denial, path/object substitution attempts, realtime updates, atomic commit/conflict and cleanup.
+
+
+### UX Service implementation update — partially implemented
+
+- **Implemented:** signed `com.system.ux` package and `system.ux` route; validated nested templates; `core.ux.getTemplates()` / `createLayout()`; horizontal and vertical split, adjustable pointer/keyboard divider, responsive container-size mode changes; `core.defaults.get(role)`; `text-editor` default role; Files navigation Activity with the default editor embedded in a separate UX slot; exact-scope cross-app embedding grant remains enforced by ActivityManager.
+- **Compatibility boundary:** `core.ux` exposes popup/dialog facade methods, but rendering and popup ownership still delegate to Design Service. This is not yet a full migration of UX orchestration.
+- **Still pending:** system-owned popup/menu/dialog lifecycle, focus and Back/Escape dispatcher, reduced-motion/accessibility integration, overflow and orientation persistence, Document Broker isolated working copies, realtime document sessions, conflict detection and atomic commit.
+- **Regression evidence:** `prototype/tests/ux-layouts.test.js`, `prototype/tests/ux-service.test.js`, ActivityManager and default-app tests pass in the focused suite.
+
+
+## 2026-12-06 — Router WASM startup watchdog
+- Increased the default boot-only watchdog to 15 seconds to tolerate cold Worker startup and WASM compilation on slower/mobile clients. The per-call execution timeout remains independently configured at 15 seconds.

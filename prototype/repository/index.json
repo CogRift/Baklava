@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T21:23:13.196Z",
+  "generatedAt": "2026-12-05T22:18:51.331Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -17,9 +17,9 @@
       "name": "Baklava Files",
       "description": "Secure user file manager for Baklava OS.",
       "category": "productivity",
-      "version": "1.0.11",
-      "filename": "com.baklava.files-1.0.11.bap",
-      "url": "/releases/com.baklava.files-1.0.11.bap",
+      "version": "1.0.13",
+      "filename": "com.baklava.files-1.0.13.bap",
+      "url": "/releases/com.baklava.files-1.0.13.bap",
       "systemPackage": false
     },
     {
@@ -107,7 +107,7 @@
       "name": "Default Applications Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "com.system.defaults.bap",
       "url": "/system-packages/com.system.defaults.bap",
       "systemPackage": true
@@ -147,7 +147,7 @@
       "name": "Graph Editor",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.3.17",
+      "version": "0.3.18",
       "filename": "com.system.dynarouter.ui.bap",
       "url": "/system-packages/com.system.dynarouter.ui.bap",
       "systemPackage": true
@@ -220,6 +220,16 @@
       "version": "0.1.6",
       "filename": "com.system.settings.bap",
       "url": "/system-packages/com.system.settings.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.ux",
+      "name": "UX Service",
+      "description": "Подписанный системный компонент Baklava",
+      "category": "system",
+      "version": "0.1.1",
+      "filename": "com.system.ux.bap",
+      "url": "/system-packages/com.system.ux.bap",
       "systemPackage": true
     },
     {

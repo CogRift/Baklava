@@ -6,7 +6,7 @@ import { KernelError, toBytes } from "./contracts.js";
 // are available only through the corresponding Router service/capability.
 const APPLICATION_METHODS = Object.freeze([
   "process", "layout", "animation", "vdom", "cache", "router", "apps",
-  "policy", "network", "scopedStore", "fs", "activities", "design"
+  "policy", "network", "scopedStore", "fs", "activities", "design", "ux", "defaults"
 ]);
 
 // A non-enumerable supervisor-only hook. The opaque app iframe never receives
@@ -192,6 +192,24 @@ export function createApplicationApi(core, {
     scopedStore: core.scopedStore,
     fs: core.fs
   };
+  if (core.kernel?.router?.process) {
+    api.defaults = Object.freeze({
+      async get(session, role) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.defaults");
+        return core.kernel.router.process(session, "system.default-apps", { action: "resolve", role });
+      }
+    });
+    api.ux = Object.freeze({
+      async getTemplates(session) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+        return core.kernel.router.process(session, "system.ux", { action: "templates" });
+      },
+      async resolveLayout(session, layout) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+        return core.kernel.router.process(session, "system.ux", { action: "resolve-layout", layout });
+      }
+    });
+  }
   if (activities) {
     api.activities = Object.freeze({
       startActivity: (session, intent) => activities.startActivity(session, intent),

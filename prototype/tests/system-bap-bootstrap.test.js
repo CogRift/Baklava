@@ -72,11 +72,11 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.ok(progressEvents.some(event => event.percent >= 84));
   assert.ok(progressEvents.every((event, index) => index === 0 || event.percent >= progressEvents[index - 1].percent),
     "boot progress is monotonic across package install stages");
-  assert.equal(firstFetch.calls, 18,
-    "one repository request plus one download for each of the 17 system packages");
+  assert.equal(firstFetch.calls, 19,
+    "one repository request plus one download for each of the 18 system packages");
 
   const packages = env.core.installer.listPackages().filter(item => item.systemPackage === true);
-  assert.equal(packages.length, 17);
+  assert.equal(packages.length, 18);
   assert.ok(packages.every(item => item.baseImage === true && item.distribution === "system" &&
     item.ownerUid === "system" && item.distribution === "system"));
   assert.ok(packages.some(item => item.id === "com.system.process-monitor" &&
@@ -133,7 +133,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   "desktop providers must never become ordinary app shortcuts");
 
   const graphEditorPackage = packages.find(item => item.id === "com.system.dynarouter.ui");
-  assert.equal(graphEditorPackage?.version, "0.3.16");
+  assert.equal(graphEditorPackage?.version, "0.3.18");
   const processMonitorPackage = packages.find(item => item.id === "com.system.process-monitor");
   assert.equal(processMonitorPackage?.version, "0.2.4");
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
@@ -213,7 +213,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
 
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 17);
+  assert.equal(marker.packages.length, 18);
 
   const restored = createPrototypeEnvironment({
     documentRef: null,
@@ -285,7 +285,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(volatileBoot.cachedArchives, true);
   assert.equal(volatileFetch.calls, 1,
     "a volatile store has no committed bootstrap marker and therefore performs initial provisioning");
-  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 17);
+  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 18);
 
   const restoredManager = restored.core.installer.listPackages()
     .find(item => item.id === "com.system.app-manager");
@@ -393,7 +393,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     fetcher,
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.length, 17);
+  assert.equal(result.packages.length, 18);
   assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.6"));
   assert.deepEqual(requests, [
     "/repository/index.json",
@@ -401,7 +401,47 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   ], "existing signed packages are reused; only the new system package is downloaded");
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 17);
+  assert.equal(marker.packages.length, 18);
+});
+
+test("an existing signed system image is incrementally migrated when a new UX service is added", async () => {
+  const durableStore = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({
+    documentRef: null, durableStateStore: durableStore, privilegedAppManifests: []
+  });
+  await env.ready;
+  const catalogue = JSON.parse(await readFile(resolve(prototypeRoot, "system-packages/index.json"), "utf8"));
+  const previousPackages = catalogue.packages.filter(item => item.id !== "com.system.ux");
+  for (const descriptor of previousPackages) {
+    const bytes = await readFile(resolve(prototypeRoot, "system-packages", descriptor.filename));
+    await env.core.installer.installSystemPackage(new File([bytes], descriptor.filename));
+  }
+  await durableStore.commit([{
+    type: "put", key: "system/packages/bootstrap-v9", value: {
+      schema: "baklava-system-package-bootstrap-v9",
+      packages: previousPackages.map(({ id, version }) => ({ id, version })),
+      completedAt: Date.now()
+    }
+  }]);
+  const requests = [];
+  const fetcher = async input => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    const path = url.pathname === "/repository/index.json"
+      ? resolve(prototypeRoot, "repository/index.json")
+      : resolve(prototypeRoot, "." + url.pathname);
+    try { return new Response(await readFile(path), { status: 200 }); }
+    catch { return new Response("Not found", { status: 404 }); }
+  };
+  const result = await provisionSystemPackages({
+    durableStore, installer: env.core.installer, appRegistry: env.modules.apps,
+    systemServices: env.systemServices, archiveCache: memoryArchiveCache(), fetcher,
+    baseUrl: "http://localhost/"
+  });
+  assert.equal(result.packages.length, 18);
+  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.1"));
+  assert.deepEqual(requests, ["/repository/index.json", "/system-packages/com.system.ux.bap"],
+    "an old image downloads only the missing UX service and reuses every existing signed package");
 });
 
 test("completed system images boot offline and never download packages implicitly", async () => {
@@ -466,9 +506,9 @@ test("completed system images boot offline and never download packages implicitl
   }]);
 
   const installedInstaller = records.find(item => item.id === "com.system.installer");
-  installedInstaller.version = "0.2.4";
+  installedInstaller.version = "0.2.10";
   await archiveCache.put("package:com.system.installer", {
-    version: "0.2.4", filename: "com.system.installer.bap",
+    version: "0.2.10", filename: "com.system.installer.bap",
     bytes: packageBytes.get("com.system.installer")
   });
   await durableStore.commit([{
@@ -480,14 +520,14 @@ test("completed system images boot offline and never download packages implicitl
   }]);
 
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
-  installerDescriptor.version = "0.2.6";
-  installerDescriptor.filename = "com.system.installer-0.2.6.bap";
-  installerDescriptor.url = "/system-packages/com.system.installer-0.2.6.bap";
+  installerDescriptor.version = "0.2.12";
+  installerDescriptor.filename = "com.system.installer-0.2.12.bap";
+  installerDescriptor.url = "/system-packages/com.system.installer-0.2.12.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
   const updatedManifest = JSON.parse(new TextDecoder().decode(updatedEntries.get("manifest.json")));
-  updatedManifest.version = "0.2.6";
+  updatedManifest.version = "0.2.12";
   updatedEntries.set("manifest.json", JSON.stringify(updatedManifest, null, 2) + "\n");
   updatedEntries.set("signature.sig", JSON.stringify({
     algorithm: "Ed25519", publisher: "com.baklava.dev", key_id: "baklava-dev-local", signature: "fixture"
@@ -517,9 +557,9 @@ test("completed system images boot offline and never download packages implicitl
   });
 
   assert.equal(result.offline, true);
-  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.4",
+  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.10",
     "a newer repository version is not applied during normal boot");
   assert.deepEqual(requests, [], "a completed image makes zero network requests during boot");
-  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.4",
+  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.10",
     "the locally installed package remains unchanged until an explicit update");
 });

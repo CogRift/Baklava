@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../bootstrap.js";
 import { createApplicationApi } from "../modules/application-api.js";
 import { createApplicationApiShape } from "../modules/application-sandbox.js";
+import { createDemoBap } from "../modules/system-installer.js";
 
 class FakeProcessWorker {
   static instances = [];
@@ -67,6 +68,22 @@ const descriptor = index => ({
   entryUrl: "https://baklava.test/processes/independent.js",
   args: { index }
 });
+const packageDescriptor = index => ({
+  name: "independent-" + index,
+  entryPath: "code/worker.js",
+  args: { index }
+});
+
+async function createInstalledLauncher(env, appId, uid = "alice") {
+  const file = await createDemoBap(env.systemServices, {
+    id: appId,
+    name: "Independent Process Test",
+    requested: [],
+    workerEntry: "export async function run() { return null; }\n"
+  });
+  await env.core.installer.install(file, true, { ownerUid: uid });
+  return env.kernel.createSession({ appId, uid, sandboxMode: "strict" });
+}
 
 async function createEnv(permissionClock = () => Date.now()) {
   FakeProcessWorker.instances = [];
@@ -119,14 +136,19 @@ function findWorker(processId) {
 
 test("independent process survives launcher exit and remains owned by the app identity", async () => {
   const env = await createEnv();
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.lifecycle", uid: "alice", sandboxMode: "strict"
+  const launcher = await createInstalledLauncher(env, "test.detached.lifecycle");
+  const appApi = createApplicationApi(env.core, {
+    appId: launcher.appId,
+    resolveProcessEntry: async (session, entryPath) => {
+      assert.equal(session, launcher);
+      assert.equal(entryPath, "code/worker.js");
+      return "blob:https://baklava.test/independent-test-entry";
+    }
   });
-  const appApi = createApplicationApi(env.core, { appId: launcher.appId });
   const apiShape = createApplicationApiShape(appApi);
   assert.ok(apiShape.process.includes("startIndependent"),
     "the signed application facade exposes the dedicated independent-process method");
-  const started = await appApi.process.startIndependent(launcher, descriptor(1));
+  const started = await appApi.process.startIndependent(launcher, packageDescriptor(1));
   assert.equal(started.parentProcessId, null);
   assert.equal(started.independent, true);
   assert.equal(started.kind, "independent-worker");
@@ -152,9 +174,7 @@ test("independent process survives launcher exit and remains owned by the app id
 
 test("the first independent process is free and the next one waits for a system permission decision", async () => {
   const env = await createEnv();
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.permission", uid: "alice", sandboxMode: "strict"
-  });
+  const launcher = await createInstalledLauncher(env, "test.detached.permission");
   const first = await env.systemServices.processStartIndependent(launcher, descriptor(1));
   assert.equal(first.independent, true);
 
@@ -178,9 +198,7 @@ test("the first independent process is free and the next one waits for a system 
 
 test("concurrent independent starts are reserved before the shared permission prompt resolves", async () => {
   const env = await createEnv();
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.race", uid: "alice", sandboxMode: "strict"
-  });
+  const launcher = await createInstalledLauncher(env, "test.detached.race");
   const first = await env.systemServices.processStartIndependent(launcher, descriptor(1));
   const secondPromise = env.systemServices.processStartIndependent(launcher, descriptor(2));
   const thirdPromise = env.systemServices.processStartIndependent(launcher, descriptor(3));
@@ -199,9 +217,7 @@ test("concurrent independent starts are reserved before the shared permission pr
 
 test("independent process admission caps active and pending roots at eight per app/user", async () => {
   const env = await createEnv();
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.capacity", uid: "alice", sandboxMode: "strict"
-  });
+  const launcher = await createInstalledLauncher(env, "test.detached.capacity");
   const roots = [await env.systemServices.processStartIndependent(launcher, descriptor(1))];
   const pending = [];
   for (let index = 2; index <= 8; index += 1) {
@@ -226,9 +242,7 @@ test("independent process admission caps active and pending roots at eight per a
 
 test("independent launch depth follows ordinary descendant Workers and stops at eight", async () => {
   const env = await createEnv();
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.recursion", uid: "alice", sandboxMode: "strict"
-  });
+  const launcher = await createInstalledLauncher(env, "test.detached.recursion");
   const roots = [await env.systemServices.processStartIndependent(launcher, descriptor(1))];
   // Closing the original launcher must not break the independent chain.
   await env.systemServices.processTerminate(launcher, "launcher_closed");
@@ -238,9 +252,9 @@ test("independent launch depth follows ordinary descendant Workers and stops at 
     const parentWorker = findWorker(parent.processId);
     // Insert a normal descendant between independent roots. It remains a true
     // child of its parent, but must inherit that parent's detached launch lineage.
-    const ordinaryChild = await parentWorker.request("process.spawn", [descriptor("descendant-" + depth)]);
+    const ordinaryChild = await parentWorker.request("process.spawn", [packageDescriptor("descendant-" + depth)]);
     const ordinaryChildWorker = findWorker(ordinaryChild.processId);
-    const startPromise = ordinaryChildWorker.request("process.startIndependent", [descriptor(depth)]);
+    const startPromise = ordinaryChildWorker.request("process.startIndependent", [packageDescriptor(depth)]);
     if (depth === 2) await approveIndependentStarts(env);
     const next = await startPromise;
     assert.equal(next.parentProcessId, null);
@@ -249,21 +263,45 @@ test("independent launch depth follows ordinary descendant Workers and stops at 
   }
 
   const deepestWorker = findWorker(parent.processId);
-  const finalDescendant = await deepestWorker.request("process.spawn", [descriptor("deepest-descendant")]);
+  const finalDescendant = await deepestWorker.request("process.spawn", [packageDescriptor("deepest-descendant")]);
   const finalDescendantWorker = findWorker(finalDescendant.processId);
   await assert.rejects(
-    finalDescendantWorker.request("process.startIndependent", [descriptor(9)]),
+    finalDescendantWorker.request("process.startIndependent", [packageDescriptor(9)]),
     error => error.code === "ELOOP"
   );
   await stopIndependentProcesses(env, "test.detached.recursion", "alice", roots);
 });
 
+test("Worker child launches reject external URLs and entries outside the installed BAP", async () => {
+  const env = await createEnv();
+  const launcher = await createInstalledLauncher(env, "test.detached.entry-boundary");
+  const root = await env.systemServices.processStartIndependent(launcher, descriptor(1));
+  const worker = findWorker(root.processId);
+
+  await assert.rejects(
+    worker.request("process.spawn", [{
+      name: "external-entry",
+      entryUrl: "https://baklava.test/kernel-mock.js"
+    }]),
+    error => error.code === "EINVAL"
+  );
+  await assert.rejects(
+    worker.request("process.spawn", [{
+      name: "missing-entry",
+      entryPath: "code/not-installed.js"
+    }]),
+    error => error.code === "ENOENT"
+  );
+  assert.equal(FakeProcessWorker.instances.length, 1,
+    "rejected entrypoints must not create additional Worker processes");
+  await stopIndependentProcesses(env, launcher.appId, launcher.uid, [root]);
+  await env.systemServices.processTerminate(launcher, "test_complete").catch(() => {});
+});
+
 test("independent starts have a rolling rate ceiling even when each process exits immediately", async () => {
   let now = 1000;
   const env = await createEnv(() => now);
-  const launcher = env.kernel.createSession({
-    appId: "test.detached.rate", uid: "alice", sandboxMode: "strict"
-  });
+  const launcher = await createInstalledLauncher(env, "test.detached.rate");
 
   const first = await env.systemServices.processStartIndependent(launcher, descriptor(1));
   const secondPromise = env.systemServices.processStartIndependent(launcher, descriptor(2));

@@ -1,4 +1,5 @@
 import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.2";
+import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js";
 import { readBapArchive } from "./bap-archive.js";
 
 const BOOTSTRAP_KEY = "system/packages/bootstrap-v9";
@@ -56,6 +57,16 @@ async function hasCompleteBootstrap(marker, installedPackages, isSuppressed) {
   const byIdentity = new Map(installedPackages
     .filter(record => record.systemPackage === true && record.distribution === "system" && record.ownerUid === "system")
     .map(record => [record.distribution + "|" + record.ownerUid + "|" + record.id, record]));
+  const markerById = new Map(marker.packages.map(item => [item.id, item]));
+  // The committed marker must cover the current trusted package catalogue, not
+  // merely validate the subset that happened to be present when it was written.
+  // This makes adding a new signed base-image service an incremental migration:
+  // unchanged installed BAPs remain untouched and only missing/newer packages download.
+  for (const expected of SYSTEM_PACKAGE_MANIFESTS) {
+    if (await isSuppressed(expected.id)) continue;
+    const committed = markerById.get(expected.id);
+    if (!committed || compareBapVersions(committed.version, expected.version) < 0) return false;
+  }
   for (const item of marker.packages) {
     if (await isSuppressed(item.id)) continue;
     const record = byIdentity.get("system|system|" + item.id);

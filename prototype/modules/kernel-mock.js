@@ -1,6 +1,7 @@
 import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry-authority.js";
+import { createApplicationWorkerEntry } from "./application-worker-entry.js";
 import { hasDesktopIcon, hasMainActivity } from "./activity-eligibility.js?v=0.1.2";
-import { KernelRouter } from "./dynarouter.js?v=0.9.18";
+import { KernelRouter } from "./dynarouter.js?v=0.9.19";
 import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.1";
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
@@ -361,6 +362,7 @@ export class MockKernel {
   #sessionsByProcess = new Map();
   #processSignalHandlers = new Map();
   #processWorkers = new Map();
+  #processEntryBundles = new Map();
   #processPorts = new Map();
   #processExecutionWatchdogs = new Map();
   #processExecutors = new Map();
@@ -945,6 +947,7 @@ export class MockKernel {
           role === "desktop" && item.system?.desktopDefault === true
         );
         if (markedDefault) selectedApps[role] = markedDefault.id;
+        else if (role === "text-editor" && candidates.length) selectedApps[role] = candidates[0].id;
       }
     }
     return Object.freeze({
@@ -956,7 +959,7 @@ export class MockKernel {
         choices: Object.freeze(candidates.map(item => Object.freeze({
           id: item.id, name: item.name, version: item.version,
           icon: item.icon || null,
-          ...(role === "desktop" ? { activityId: this.#recordDefaultRoleActivity(item, role)?.id || null } : {}),
+          activityId: this.#recordDefaultRoleActivity(item, role)?.id || null,
           isDefault: role === "desktop" && item.system?.desktopDefault === true
         })))
       }))),
@@ -2864,6 +2867,9 @@ export class MockKernel {
       }
       this.#processExecutionWatchdogs.delete(record.processId);
       this.#processWorkers.delete(record.processId);
+      const entryBundle = this.#processEntryBundles.get(record.processId);
+      this.#processEntryBundles.delete(record.processId);
+      try { entryBundle?.release?.(); } catch {}
       this.#processPorts.delete(record.processId);
       this.#processExecutors.delete(record.processId);
       this.#processSignalHandlers.delete(record.processId);
@@ -2973,6 +2979,42 @@ export class MockKernel {
       exitCode: signal === "SIGINT" ? 130 : signal === "SIGHUP" ? 129 : 143
     });
     return Object.freeze({ processId, signal, delivered: true, terminated: true });
+  }
+
+  async #resolveProcessRpcDescriptor(session, descriptor) {
+    if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+      throw new KernelError("EINVAL", "Process descriptor must be an object");
+    }
+    const allowed = new Set(["name", "entryPath", "args", "resourceLimits"]);
+    if (Object.keys(descriptor).some(key => !allowed.has(key)) ||
+        typeof descriptor.entryPath !== "string" ||
+        !/^code\/[a-zA-Z0-9._/-]+\.js$/.test(descriptor.entryPath) ||
+        descriptor.entryPath.includes("..") || descriptor.entryPath.includes("//")) {
+      throw new KernelError("EINVAL", "Application Worker must use an app-relative code/*.js entryPath");
+    }
+    const uid = session.packageOwnerUid || session.uid;
+    const distribution = session.packageDistribution || "user";
+    const paths = this._listInstalledBapModules(SYSTEM_AUTHORITY, session.appId, uid, distribution);
+    if (!paths.includes(descriptor.entryPath)) {
+      throw new KernelError("ENOENT", "Application Worker entry is not present in the installed package");
+    }
+    const modules = Object.create(null);
+    for (const path of paths) {
+      modules[path] = await this._readInstalledBapModule(
+        SYSTEM_AUTHORITY, session.appId, path, uid, distribution
+      );
+    }
+    const bundle = createApplicationWorkerEntry(modules, descriptor.entryPath);
+    const workerOptions = {
+      name: descriptor.name,
+      args: descriptor.args ?? null,
+      ...(descriptor.resourceLimits ? { resourceLimits: descriptor.resourceLimits } : {}),
+      entryUrl: bundle.entryUrl
+    };
+    Object.defineProperty(workerOptions, APPLICATION_PROCESS_ENTRY_AUTHORITY, {
+      value: true, enumerable: false, configurable: false, writable: false
+    });
+    return { descriptor: workerOptions, bundle };
   }
 
   #handleProcessWorkerMessage(session, port, message) {
@@ -3104,12 +3146,28 @@ export class MockKernel {
             case "heap.release":
               value = this.#processManager.heapRelease(session.processId, args[0]);
               break;
-            case "process.spawn":
-              value = this.#spawnProcess(session, args[0] || {});
+            case "process.spawn": {
+              const resolved = await this.#resolveProcessRpcDescriptor(session, args[0] || {});
+              try {
+                value = this.#spawnProcess(session, resolved.descriptor);
+                this.#processEntryBundles.set(value.processId, resolved.bundle);
+              } catch (error) {
+                resolved.bundle.release();
+                throw error;
+              }
               break;
-            case "process.startIndependent":
-              value = await this.#spawnIndependentProcess(session, args[0] || {});
+            }
+            case "process.startIndependent": {
+              const resolved = await this.#resolveProcessRpcDescriptor(session, args[0] || {});
+              try {
+                value = await this.#spawnIndependentProcess(session, resolved.descriptor);
+                this.#processEntryBundles.set(value.processId, resolved.bundle);
+              } catch (error) {
+                resolved.bundle.release();
+                throw error;
+              }
               break;
+            }
             case "process.signal":
               value = this.#sendProcessSignal(session, args[0], args[1]);
               break;

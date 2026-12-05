@@ -411,7 +411,7 @@ process.ui.onEvent(event => {
 
 ### Starting a process with parameters
 
-The application Core facade exposes process.spawn(descriptor) and process.startIndependent(descriptor). The descriptor requires name and an app-relative entryPath such as code/workers/indexer.js; args and resourceLimits are optional. The Kernel resolves the entry exclusively from that application's installed BAP, rewrites every relative static/literal dynamic import to a package-owned Blob module, and rejects arbitrary URLs, bare/external imports and computed dynamic imports. The Worker receives the same native-capability lockdown as the UI iframe before any application code is imported.
+The application Core facade exposes process.spawn(descriptor) and process.startIndependent(descriptor). The descriptor requires name and an app-relative entryPath such as code/workers/indexer.js; args and resourceLimits are optional. The Kernel resolves the entry exclusively from that application's installed BAP, rewrites every relative static/literal dynamic import to a package-owned Blob module, and rejects arbitrary URLs, bare/external imports and computed dynamic imports. The Worker receives the same native-capability lockdown as the UI iframe before any application code is imported. The Worker runtime exposes the same two operations on its `process` object, so a Worker can create ordinary descendants or independent roots. Those RPC calls also accept only package-relative `entryPath` values; the Kernel resolves them against the caller's installed BAP, applies the same import rewriting and capability lockdown, and revokes each generated module graph when its process exits.
 
 ```js
 const child = await core.process.spawn({
@@ -646,3 +646,11 @@ The viewport grid remains aligned to graph coordinates and increases its world-s
 ## Input API
 
 Every application window receives `core.input`. It normalizes mouse, pen and touch through Pointer Events and exposes immutable pointer snapshots keyed by pointer ID. `await core.input.ready` verifies the `input.events` capability; `core.input.subscribe(handler)` returns an unsubscribe function. Event types include `pointerdown`, `pointermove`, `pointerup`, `pointercancel`, `swipe`, `wheel`, `gesturestart`, `gesturechange`, `gestureend`, `pinch` and `rotate`. Two-pointer transform events include the live center, cumulative scale and rotation; `getState()` returns the active pointers object. All non-quarantine install profiles grant `input.events` by default; quarantine installation requests explicit consent.
+
+### UX Service API
+
+`core.ux.getTemplates()` returns the system's declarative layout-template catalogue. `core.ux.createLayout({ template, ratio, minPaneSize, gap, breakpoint, slots })` creates a responsive composition in the current Activity. The built-ins are `split.horizontal` (`start`, `end`), `split.vertical` (`top`, `bottom`), `stack.tabs` (`first`, `second`) and `single` (`content`). Layout handles expose `slot(name)`, `child(name)`, `setSlot(name, content)`, `setRatio(value)`, `update(patch)`, `getMode()`, `selectTab(name)`, `embedActivity(name, intent)`, `resize()` and `dispose()`. Split handles provide pointer and keyboard dividers. Embedded Activity geometry is measured from the actual slot and updated when the slot/window changes size. Horizontal split automatically becomes vertical below its configured width breakpoint; vertical split adapts when the available height is constrained. Nested layout descriptors are supported and bounded by the system service.
+
+Popup/dialog orchestration is exposed through `core.ux.openPopup`, `core.ux.openDialog`, `core.ux.updatePopup`, `core.ux.closePopup` and `core.ux.onEvent`; these currently delegate to the existing Design renderer for visual output. `core.design` remains as a compatibility facade.
+
+`core.defaults.get("text-editor")` resolves the selected default text-editor app and its declared screen Activity. A default selection is not an embedding grant: cross-app embedding still requires the exact `application.screen.embed` scope and target Activity publisher opt-in.

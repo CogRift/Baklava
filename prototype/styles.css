@@ -2742,7 +2742,7 @@ svg {
 .app-window[hidden]{display:none}
 .app-window.is-active{border-color:var(--md-sys-color-primary);box-shadow:0 16px 48px #0005}
 .window-titlebar{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px 0 20px;background:var(--md-sys-color-surface-container);cursor:grab;touch-action:none}
-.window-titlebar strong{font-size:14px}
+.window-titlebar strong{font-size:14px}.window-back{width:32px;height:32px;flex:none;border:0;border-radius:50%;background:transparent;color:inherit;font-size:20px;cursor:pointer}.window-back:hover{background:var(--md-sys-color-surface-container-highest)}.window-back[hidden]{display:none}
 .window-controls{display:flex;gap:4px;margin-left:auto}
 .window-controls button,.md-icon-button{width:36px;height:36px;border:0;border-radius:50%;background:transparent;color:inherit;font-size:19px;cursor:pointer}
 .window-controls button:hover,.md-icon-button:hover{background:var(--md-sys-color-surface-container-highest)}

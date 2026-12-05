@@ -26,6 +26,9 @@ const scope = obj({
   path: optional(str(256)),
   mode: optional(str(48)),
   targetAppId: optional(str(64, 1, "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")),
+  targetDistribution: optional(str(8, 4, "^(system|user)$")),
+  targetOwnerUid: optional(str(64, 1)),
+  activityId: optional(str(64, 1, "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")),
   io: optional(obj({
     in: optional(array(str(128), 32)),
     out: optional(array(str(128), 32))
@@ -151,6 +154,9 @@ const schemas = {
   "cache.status": [],
 
   "apps.list": [optional(appInventoryOptions)],
+  "defaults.get": [str(32, 1, "^[a-z][a-z0-9._-]{0,31}$")],
+  "ux.getTemplates": [],
+  "ux.resolveLayout": [cloneable],
 
   "router.list": [],
   "router.status": [],
@@ -251,7 +257,7 @@ export const APPLICATION_RPC_SCHEMAS = Object.freeze(
 );
 
 export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
-  "apps.list",
+  "apps.list", "defaults.get", "ux.getTemplates", "ux.resolveLayout",
   "process.status", "process.reserveMemory", "process.releaseMemory",
   "process.storeRenderObject", "process.readRenderObject", "process.releaseRenderObject",
   "process.spawn", "process.startIndependent", "process.signal", "process.exit",

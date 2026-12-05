@@ -68,7 +68,10 @@
     "overLimit": "File exceeds the 16 MiB VFS limit.",
     "discard": "Discard changes",
     "invalidHex": "Invalid HEX data: use pairs of hexadecimal digits separated by whitespace.",
-    "editHex": "Edit bytes (HEX)"
+    "editHex": "Edit bytes (HEX)",
+    "openedInPane": "The editor is open in the adjacent pane.",
+    "slotTitle": "Editor",
+    "slotHint": "Select a file to open it in the editor."
   },
   "dialog": {
     "createFolder": "New folder",
@@ -80,7 +83,7 @@
     "cancel": "Cancel",
     "name": "Name",
     "closeEditor": "Close editor",
-    "unsavedEditor": "The editor may contain unsaved changes. Close it and discard them?",
+    "unsavedEditor": "The editor may contain unsaved changes. Close it?",
     "unsaved": "There are unsaved changes"
   },
   "toast": {

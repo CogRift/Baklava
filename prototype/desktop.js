@@ -1,10 +1,10 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.41";
-import { createApplicationApi } from "./modules/application-api.js?v=0.8.15";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.42";
+import { createApplicationApi } from "./modules/application-api.js?v=0.8.16";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.18";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.15";
+} from "./modules/application-sandbox.js?v=0.9.19";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.16";
 import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";

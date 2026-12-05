@@ -532,6 +532,7 @@ export const graphSchema = createVisualGraph([
   { id: "network.egress", kind: "pipeline", mode: "request-response", frame: "NetworkRequest -> NetworkResponse" },
   { id: "system.localization", kind: "line", mode: "system-service", frame: "LocalizationRequest", systemProviders: ["com.system.localization"] },
   { id: "system.ui-design", kind: "line", mode: "system-service", frame: "DesignConfiguration", systemProviders: ["com.system.design"] },
+  { id: "system.ux", kind: "line", mode: "system-service", frame: "UxLayoutRequest", systemProviders: ["com.system.ux"] },
   { id: "system.default-apps", kind: "line", mode: "system-service", frame: "DefaultApplicationRequest", systemProviders: ["com.system.defaults"] },
   { id: "system.window-manager", kind: "line", mode: "system-service", frame: "WindowRequest", systemProviders: ["com.system.window-manager"] },
   { id: "system.app-manager", kind: "line", mode: "system-service", frame: "AppManagerRequest", systemProviders: ["com.system.app-manager"] },

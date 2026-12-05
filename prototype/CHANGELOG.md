@@ -1,4 +1,7 @@
 ## Unreleased
+- Increase the default Router WASM Worker boot watchdog from 3s to 15s for cold/mobile Worker startup; keep the per-call execution watchdog independent.
+
+## Unreleased
 - Stop seeding phantom system-package records in the Kernel constructor. Trusted manifests remain an authorization catalogue; signed BAPs must be installed before a package is considered present in the base image.
 - Preserve package name/category in the validated repository descriptors so cached BAP metadata can be checked against the catalogue.
 - Bump the Kernel, package-boot and desktop module cache keys for the corrected first-boot path.
@@ -1069,3 +1072,10 @@
 - Specified a dedicated UX Service separate from the existing UI/Design renderer, including migration of popup/dialog orchestration, declarative nested adaptive layouts and mandatory horizontal/vertical split templates.
 - Specified default `text-editor` resolution and Activity-based editor embedding into a UX layout, including exact-scope embedding consent and a Kernel-brokered isolated live working-document option with atomic authorized commit.
 - These are normative implementation requirements; the spec and compliance matrix explicitly mark the new UX runtime and Document Broker as pending.
+
+## Unreleased — UX Service implementation slice
+
+- Added the signed `com.system.ux` system service and `system.ux` route for a validated, bounded, nestable layout-template catalogue.
+- Added app-facing `core.ux` layout composition with named slots, split dividers, keyboard adjustment, resize observation and adaptive horizontal/vertical modes. UX popup/dialog calls are now available through `core.ux` while rendering continues through Design Service.
+- Added `core.defaults.get(role)` and a `text-editor` default role on Baklava Files' editor Activity. Files now mounts its navigation Activity in one pane and embeds the selected default editor Activity in the adjacent pane.
+- Cross-app default editors still require exact-scope embedding consent and target manifest opt-in; same-app editor embedding remains within the app's Activity policy.

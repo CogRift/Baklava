@@ -75,8 +75,13 @@ export class WindowManager {
     });
     this.#root.addEventListener("pointerdown", event => this.#beginGesture(event));
     this.#taskbar.addEventListener("click", event => {
-      const item = event.target.closest?.("[data-window-ref]");
-      if (item) this.focus(item.dataset.windowRef);
+      const item = event.target.closest?.("[data-app-ref]");
+      if (!item) return;
+      const appWindows = [...this.#windows.values()].filter(record => record.taskbarId === item.dataset.appRef);
+      const target = appWindows.find(record => record.id === this.#active && !record.element.hidden)
+        || [...appWindows].reverse().find(record => !record.element.hidden)
+        || appWindows.at(-1);
+      if (target) this.focus(target.id);
     });
   }
 
@@ -165,7 +170,12 @@ export class WindowManager {
     const node = target?.nodeType ? target : target?.currentTarget;
     const element = node?.closest?.("[data-window-id]");
     if (!element) return this.#accountingActive;
-    return this.#windows.get(element.dataset.windowId) || this.#accountingActive;
+    const record = this.#windows.get(element.dataset.windowId);
+    if (!record) return this.#accountingActive;
+    const entry = [...(record.activityStack || [])].reverse().find(item =>
+      item.root && (item.root === node || item.root.contains?.(node))
+    );
+    return entry || record;
   }
 
   registerApp(manifest, mount) {
@@ -176,7 +186,9 @@ export class WindowManager {
   unregisterApp(appId) {
     if (!this.#apps.has(appId)) return false;
     for (const record of [...this.#windows.values()]) {
-      if (record.appId === appId) this.close(record.id);
+      if (record.appId === appId || record.activityStack?.some(entry => entry.appId === appId)) {
+        void this.close(record.id);
+      }
     }
     return this.#apps.delete(appId);
   }
@@ -184,7 +196,9 @@ export class WindowManager {
   launch(appId, options = {}) {
     const app = this.#apps.get(appId);
     if (!app) throw new Error("Application is not registered: " + appId);
-    const existing = [...this.#windows.values()].find(item => item.appId === appId && item.singleton);
+    const existing = options.singleton === true
+      ? [...this.#windows.values()].find(item => item.appId === appId && item.singleton)
+      : null;
     if (existing && !existing.failed) { this.focus(existing.id); return existing.id; }
     if (existing?.failed) {
       // Do not create a replacement child under a parent that is being revoked.
@@ -220,11 +234,20 @@ export class WindowManager {
     element.style.left = geometry.left + "px";
     element.style.top = geometry.top + "px";
     element.querySelector("[data-window-title]").textContent = app.manifest.name;
+    const backButton = element.querySelector("[data-window-action=\"back\"]");
+    if (backButton) {
+      backButton.hidden = typeof options.onBack !== "function";
+      backButton.disabled = typeof options.onBack !== "function";
+    }
     this.#root.append(element);
 
     const content = element.querySelector("[data-window-content]");
+    const activityRoot = this.document.createElement("div");
+    activityRoot.className = "window-activity-surface";
+    activityRoot.style.cssText = "position:absolute;inset:0;overflow:auto";
+    content.append(activityRoot);
     const record = {
-      id, appId, element, content, dispose: null,
+      id, appId, taskbarId: app.manifest.packageKey || app.manifest.packageId || app.manifest.id, element, content, dispose: null,
       processSession,
       terminateProcess: options.terminateProcess,
       closing: false,
@@ -234,8 +257,13 @@ export class WindowManager {
       terminationStarted: false,
       terminatingFromKernel: false,
       childCleanups: new Set(),
-      options: { ...options }, singleton: options.singleton !== false, failed: false
+      activityStack: [{ appId, activityId: options.args?.activityId || "main", root: activityRoot,
+        processSession, options: { ...options }, dispose: null,
+        terminateProcess: options.terminateProcess, accountExecution: null,
+        registerProcessRuntime: options.registerProcessRuntime, childCleanups: null }],
+      options: { ...options }, singleton: options.singleton === true, failed: false
     };
+    record.activityStack[0].accountExecution = record.accountExecution;
     this.#windows.set(id, record);
     const attachRuntime = executor => {
       if (!processSession || typeof options.registerProcessRuntime !== "function") return false;
@@ -271,10 +299,10 @@ export class WindowManager {
     try {
       const previousAccounting = this.#accountingActive;
       const mountStarted = this.#windowRef?.performance?.now?.() ?? Date.now();
-      this.#accountingActive = record.accountExecution ? record : previousAccounting;
+      this.#accountingActive = record.accountExecution ? record.activityStack[0] : previousAccounting;
       let result;
       try {
-        result = app.mount(content, {
+        result = app.mount(activityRoot, {
           core: options.core, session: processSession, windowId: id, windowManager: this,
           registerProcessRuntime: executor => attachRuntime(executor),
           accountExecution: record.accountExecution,
@@ -290,10 +318,14 @@ export class WindowManager {
       }
       if (result && typeof result.then === "function") {
         result.then(dispose => {
-          if (typeof dispose === "function" && this.#windows.has(id) && !record.failed) record.dispose = dispose;
+          if (typeof dispose === "function" && this.#windows.has(id) && !record.failed) {
+            record.dispose = dispose;
+            if (record.activityStack?.[0]) record.activityStack[0].dispose = dispose;
+          }
         }).catch(error => this.#failWindow(id, error));
       } else if (typeof result === "function") {
         record.dispose = result;
+        if (record.activityStack?.[0]) record.activityStack[0].dispose = result;
       }
     } catch (error) {
       this.#failWindow(id, error);
@@ -303,36 +335,146 @@ export class WindowManager {
 
   getActivityHost(processId) {
     const record = [...this.#windows.values()].find(item =>
-      item.processSession?.processId === processId && !item.closing && !item.failed
+      item.activityStack?.some(entry => entry.processSession?.processId === processId) &&
+      !item.closing && !item.failed
     );
     if (!record) return null;
-    const activityLayer = record.content.querySelector("[data-baklava-activity-layer]");
-    return activityLayer ? Object.freeze({
-      windowId: record.id, appId: record.appId,
-      content: record.content, activityLayer
-    }) : null;
+    const entry = [...record.activityStack].reverse().find(item => item.processSession?.processId === processId);
+    const activityLayer = entry?.root?.querySelector?.("[data-baklava-activity-layer]") || null;
+    return Object.freeze({ windowId: record.id, appId: entry?.appId || record.appId,
+      content: record.content, activityLayer, activityId: entry?.activityId || null });
+  }
+
+  async pushActivity(windowId, appId, options = {}) {
+    const record = this.#windows.get(windowId);
+    const app = this.#apps.get(appId);
+    if (!record || record.closing || record.failed) throw new Error("Activity host window is unavailable");
+    if (!app) throw new Error("Activity is not registered: " + appId);
+    let processSession = options.session || null;
+    if (typeof options.createProcess === "function" && options.session) {
+      processSession = options.createProcess(options.session, {
+        appId, windowId, name: app.manifest.name + " · " + windowId,
+        args: options.args ?? null
+      });
+    }
+    const root = this.document.createElement("div");
+    root.className = "window-activity-surface";
+    root.dataset.activityAppId = appId;
+    root.style.cssText = "position:absolute;inset:0;overflow:auto";
+    const entry = { appId, activityId: options.args?.activityId || null, root, processSession,
+      options: { ...options }, dispose: null, terminateProcess: options.terminateProcess,
+      accountExecution: typeof options.accountExecution === "function"
+        ? duration => options.accountExecution(processSession, duration) : null,
+      registerProcessRuntime: options.registerProcessRuntime, childCleanups: new Set(), closing: false };
+    const previous = record.activityStack.at(-1);
+    if (previous?.root) previous.root.hidden = true;
+    record.content.append(root);
+    record.activityStack.push(entry);
+    record.accountExecution = entry.accountExecution;
+    const attachRuntime = executor => {
+      if (!processSession || typeof options.registerProcessRuntime !== "function") return false;
+      return options.registerProcessRuntime(processSession, {
+        signal: executor?.signal || ((signal, detail) => {
+          if (signal === "SIGCHLD") return;
+          const EventCtor = this.#windowRef?.CustomEvent || globalThis.CustomEvent;
+          const event = new EventCtor("baklava-process-signal", {
+            detail: { signal, ...detail }, cancelable: true, bubbles: true
+          });
+          const handled = !root.dispatchEvent(event);
+          if (!handled) void this.popActivity(windowId);
+        }),
+        terminate: async reason => {
+          try { await executor?.terminate?.(reason); }
+          finally { if (reason !== "window_crashed") await this.popActivity(windowId); }
+        }
+      });
+    };
+    try {
+      const previousAccounting = this.#accountingActive;
+      const started = this.#windowRef?.performance?.now?.() ?? Date.now();
+      this.#accountingActive = entry.accountExecution ? entry : previousAccounting;
+      let result;
+      const elapsedAtMountEnd = () => Math.max(0, (this.#windowRef?.performance?.now?.() ?? Date.now()) - started);
+      try {
+        result = app.mount(root, { core: options.core, session: processSession, windowId,
+          windowManager: this, registerProcessRuntime: attachRuntime,
+          accountExecution: entry.accountExecution,
+          onError: error => this.#failWindow(windowId, error) });
+      } finally {
+        const elapsed = elapsedAtMountEnd();
+        this.#accountingActive = previousAccounting;
+        if (elapsed && entry.accountExecution) await entry.accountExecution(elapsed);
+      }
+      const dispose = await result;
+      if (typeof dispose === "function") entry.dispose = dispose;
+      const title = record.element.querySelector("[data-window-title]");
+      if (title) title.textContent = app.manifest.name;
+      const back = record.element.querySelector('[data-window-action="back"]');
+      if (back) { back.hidden = false; back.disabled = false; }
+      this.focus(windowId);
+      return { windowId, depth: record.activityStack.length };
+    } catch (error) {
+      await this.popActivity(windowId);
+      throw error;
+    }
+  }
+
+  async popActivity(windowId) {
+    const record = this.#windows.get(windowId);
+    if (!record || record.closing || record.activityStack.length <= 1) return false;
+    const entry = record.activityStack.pop();
+    if (entry.closing) return false;
+    entry.closing = true;
+    for (const cleanup of [...(entry.childCleanups || [])]) {
+      try { await cleanup(); } catch (error) { console.error("Activity child cleanup failed", entry.appId, error); }
+    }
+    entry.childCleanups?.clear();
+    try { await entry.dispose?.(); } catch (error) { console.error("Activity dispose failed", entry.appId, error); }
+    try { entry.options?.core?.design?.releaseSession?.(entry.processSession); } catch {}
+    try { await entry.terminateProcess?.(entry.processSession, "activity_finished"); }
+    catch (error) { if (error?.code !== "ESTALE" && error?.code !== "ESRCH") console.error("Activity process termination failed", entry.appId, error); }
+    entry.root?.remove();
+    try { await entry.options?.onActivityClosed?.({ windowId, appId: entry.appId, activityId: entry.activityId }); }
+    catch (error) { console.error("Activity close callback failed", entry.appId, error); }
+    const previous = record.activityStack.at(-1);
+    record.accountExecution = previous?.accountExecution || null;
+    if (previous?.root) previous.root.hidden = false;
+    const app = this.#apps.get(previous?.appId || record.appId);
+    const title = record.element.querySelector("[data-window-title]");
+    if (title) title.textContent = app?.manifest?.name || "Приложение";
+    const back = record.element.querySelector('[data-window-action="back"]');
+    if (back) { const canBack = record.activityStack.length > 1 || typeof record.options?.onBack === "function";
+      back.hidden = !canBack; back.disabled = !canBack; }
+    this.focus(windowId);
+    return true;
   }
 
   registerChildCleanup(processId, cleanup) {
     if (typeof cleanup !== "function") throw new TypeError("Child cleanup must be a function");
     const record = [...this.#windows.values()].find(item =>
-      item.processSession?.processId === processId && !item.closing
+      item.activityStack?.some(entry => entry.processSession?.processId === processId) && !item.closing
     );
     if (!record) return null;
-    record.childCleanups.add(cleanup);
+    const entry = record.activityStack.find(item => item.processSession?.processId === processId);
+    const cleanups = entry === record.activityStack[0] ? record.childCleanups : entry.childCleanups;
+    if (!cleanups) return null;
+    cleanups.add(cleanup);
     let active = true;
     return () => {
       if (!active) return;
       active = false;
-      record.childCleanups.delete(cleanup);
+      cleanups.delete(cleanup);
     };
   }
 
   async closeProcess(processId) {
     const record = [...this.#windows.values()].find(item =>
-      item.processSession?.processId === processId
+      item.activityStack?.some(entry => entry.processSession?.processId === processId)
     );
-    return record ? this.close(record.id) : false;
+    if (!record) return false;
+    const index = record.activityStack.findIndex(entry => entry.processSession?.processId === processId);
+    if (index > 0 && index === record.activityStack.length - 1) return this.popActivity(record.id);
+    return this.close(record.id);
   }
 
   focus(id) {
@@ -342,8 +484,8 @@ export class WindowManager {
     record.element.style.zIndex = String(++this.#z);
     record.element.classList.add("is-active");
     for (const [otherId, other] of this.#windows) if (otherId !== id) other.element.classList.remove("is-active");
-    this.#taskbar.querySelectorAll("[data-window-ref]").forEach(item =>
-      item.setAttribute("aria-current", String(item.dataset.windowRef === id))
+    this.#taskbar.querySelectorAll("[data-app-ref]").forEach(item =>
+      item.setAttribute("aria-current", String(item.dataset.appRef === record.taskbarId))
     );
     return true;
   }
@@ -357,6 +499,20 @@ export class WindowManager {
       catch (error) { console.error("Child activity cleanup failed", record.appId, error); }
     }
     record.childCleanups.clear();
+    for (const entry of [...(record.activityStack || [])].slice(1).reverse()) {
+      for (const cleanup of [...(entry.childCleanups || [])]) {
+        try { await cleanup(); } catch (error) { console.error("Activity child cleanup failed", entry.appId, error); }
+      }
+      entry.childCleanups?.clear();
+      try { await entry.dispose?.(); } catch (error) { console.error("Activity dispose failed", entry.appId, error); }
+      try { entry.options?.core?.design?.releaseSession?.(entry.processSession); } catch {}
+      try { await entry.terminateProcess?.(entry.processSession, "window_closed"); }
+      catch (error) { if (error?.code !== "ESTALE" && error?.code !== "ESRCH") console.error("Activity process termination failed", entry.appId, error); }
+      try { await entry.options?.onActivityClosed?.({ windowId: id, appId: entry.appId, activityId: entry.activityId }); }
+      catch (error) { console.error("Activity close callback failed", entry.appId, error); }
+      entry.root?.remove();
+    }
+    if (record.activityStack) record.activityStack.length = 1;
     try { await record.dispose?.(); }
     catch (error) { console.error("App dispose failed", record.appId, error); }
     record.dispose = null;
@@ -383,10 +539,12 @@ export class WindowManager {
       }
     }
     record.element.remove();
-    this.#taskbar.querySelector('[data-window-ref="' + id + '"]')?.remove();
     this.#windows.delete(id);
     const hasRemainingAppWindows = [...this.#windows.values()]
-      .some(item => item.appId === record.appId);
+      .some(item => item.taskbarId === record.taskbarId);
+    if (!hasRemainingAppWindows) {
+      this.#taskbar.querySelector('[data-app-ref="' + record.taskbarId + '"]')?.remove();
+    }
     if (!hasRemainingAppWindows && typeof record.options?.onLastWindowClosed === "function") {
       try { await record.options.onLastWindowClosed(); }
       catch (error) { console.error("App container shutdown failed", record.appId, error); }
@@ -400,7 +558,10 @@ export class WindowManager {
   }
 
   list() {
-    return [...this.#windows.values()].map(({ id, appId, failed }) => ({ id, appId, active: id === this.#active, failed }));
+    return [...this.#windows.values()].map(({ id, appId, failed, activityStack }) => ({
+      id, appId, active: id === this.#active, failed,
+      activities: (activityStack || []).map(entry => entry.appId)
+    }));
   }
 
   async dispose() {
@@ -497,14 +658,29 @@ export class WindowManager {
   }
 
   #taskItem(id, manifest) {
+    // The taskbar represents application tasks, not individual Activity stack
+    // entries. Keep one task item for all independent windows of a package.
+    const packageId = manifest.packageKey || manifest.packageId || manifest.id;
+    if (this.#taskbar.querySelector('[data-app-ref="' + packageId + '"]')) return;
     const button = this.document.createElement("button");
-    button.className = "taskbar-window-item"; button.type = "button"; button.dataset.windowRef = id;
-    button.textContent = manifest.name; this.#taskbar.append(button);
+    button.className = "taskbar-window-item"; button.type = "button";
+    button.dataset.appRef = packageId;
+    button.textContent = manifest.packageName || manifest.name;
+    this.#taskbar.append(button);
   }
 
   #control(id, action) {
     const record = this.#windows.get(id); if (!record) return;
     if (action === "close") return this.close(id);
+    if (action === "back") {
+      if (record.activityStack?.length > 1) return this.popActivity(id);
+      if (typeof record.options?.onBack === "function") {
+        return Promise.resolve(record.options.onBack()).catch(error =>
+          console.error("Window Back navigation failed", record.appId, error)
+        );
+      }
+      return;
+    }
     if (action === "minimize") {
       record.element.hidden = true; record.element.classList.remove("is-active");
       if (this.#active === id) {

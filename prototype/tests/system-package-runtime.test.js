@@ -113,7 +113,7 @@ test("signed Graph Editor BAP consumes the System Design EditorField API without
   const css = new TextDecoder().decode(archive.entries.get(cssPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.dynarouter.ui");
-  assert.equal(manifest.version, "0.3.16");
+  assert.equal(manifest.version, "0.3.18");
   assert.ok(archive.entries.has(cssPath), "Graph Editor skin remains in the signed package");
   assert.ok(entry.includes("core.design.createEditorField(options, session)"));
   assert.ok(entry.includes("core.design.attachEditorField(created?.element || created, options, session)"));

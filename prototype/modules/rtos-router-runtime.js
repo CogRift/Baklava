@@ -64,7 +64,7 @@ export class RtosRouterRuntime {
     dispatcher,
     WorkerCtor = globalThis.Worker,
     workerFactory = null,
-    watchdogMs = 3000,
+    watchdogMs = 15000,
     callTimeoutMs = 5000,
     maxPayloadBytes = 32 * 1024,
     setTimeoutFn = globalThis.setTimeout,
@@ -181,7 +181,7 @@ export class RtosRouterRuntime {
     try {
       worker = this.#workerFactory
         ? this.#workerFactory(descriptor)
-        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js?v=0.9.0", import.meta.url), {
+        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js?v=0.9.1", import.meta.url), {
           type: "module",
           name: "baklava-rtos-" + routePath
         });

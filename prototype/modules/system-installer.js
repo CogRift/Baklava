@@ -125,7 +125,8 @@ export async function createDemoBap(systemServices, {
   activities = undefined,
   desktop = undefined,
   category = "other",
-  system = undefined
+  system = undefined,
+  workerEntry = null
 } = {}) {
   const entries = new Map([
     ["manifest.json", JSON.stringify({
@@ -147,6 +148,7 @@ export async function createDemoBap(systemServices, {
     ["assets/icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#6278bd"/><path d="M25 18v28l23-14z" fill="#fff"/></svg>'],
     ["assets/style.css", ".demo-app{display:block;color:inherit}"]
   ]);
+  if (typeof workerEntry === "string") entries.set("code/worker.js", workerEntry);
   const signature = await systemServices.signDemoPackage(entries);
   entries.set("signature.sig", signature + "\n");
   const blob = createStoredZip(entries);
