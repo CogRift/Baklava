@@ -112,7 +112,7 @@ test("signed UX service and Files release publish the implemented UX and text-ed
   assert.equal(uxManifest.system.serviceExport, "startUxService");
   assert.ok([...uxArchive.entries.keys()].some(path => path.endsWith("/modules/ux-layouts.js")));
 
-  const filesArchive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.files-1.0.15.bap", import.meta.url))]));
+  const filesArchive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.files-1.0.18.bap", import.meta.url))]));
   const filesManifest = JSON.parse(new TextDecoder().decode(filesArchive.entries.get("manifest.json")));
   const editor = filesManifest.activities.find(item => item.id === "editor");
   assert.ok(filesManifest.defaultRoles.includes("text-editor"));

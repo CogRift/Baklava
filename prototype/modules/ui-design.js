@@ -2,8 +2,10 @@ import { applyDisplayEffects } from "./display-effects.js";
 import { captureSharedElement, transitionSharedElement } from "./animation.js?v=0.2.1";
 import { createEditorFieldElement, EditorFieldCamera, getEditorFieldParts } from "./editor-field.js?v=0.1.1";
 import { KernelError } from "./contracts.js";
+import { optimizeSemanticRenderPayload } from "./render-payload-optimizer.js";
+import { rasterizeOversizedRenderSurface, disposeRasterizedRenderSurfaces } from "./render-surface-rasterizer.js";
 
-function renderNode(node, documentRef, raw = false) {
+function renderNode(node, documentRef, raw = false, nodePath = "0") {
   if (!node || node.kind !== "component") throw new KernelError("EINVAL", "Expected a semantic component node");
   const props = node.props || {};
   const children = node.children || [];
@@ -213,6 +215,10 @@ function renderNode(node, documentRef, raw = false) {
       const select = documentRef.createElement("select");
       select.className = "md3-select";
       if (props.fieldKey) select.dataset.graphField = props.fieldKey;
+      if (typeof props.anchorId === "string" && props.anchorId) {
+        select.dataset.designAnchor = props.anchorId;
+        select.dataset.sharedElement = "design-anchor";
+      }
       select.disabled = props.disabled === true;
       for (const item of props.options || []) {
         const option = documentRef.createElement("option");
@@ -377,9 +383,12 @@ function renderNode(node, documentRef, raw = false) {
       throw new KernelError("EINVAL", "Unsupported semantic component: " + node.component);
   }
   element.dataset.designComponent = node.component;
+  element.dataset.renderNodePath = nodePath;
   // Color tokens are applied once through the root CSS theme, not repeated on every DOM node.
   const destination = childHost || element;
-  for (const child of children) destination.appendChild(renderNode(child, documentRef, raw));
+  for (let index = 0; index < children.length; index++) {
+    destination.appendChild(renderNode(children[index], documentRef, raw, nodePath + "." + index));
+  }
   return element;
 }
 
@@ -387,6 +396,47 @@ function applyTheme(target, theme) {
   for (const [name, value] of Object.entries(theme || {})) {
     if (name.startsWith("--md-sys-")) target.style.setProperty(name, value);
   }
+}
+
+/**
+ * Allow the browser to skip painting/layout work for distant items in very
+ * large semantic lists without removing them from the DOM or accessibility
+ * tree. We measure each item's current block size first and pin that intrinsic
+ * placeholder, so the scroll geometry is unchanged while the item is skipped.
+ */
+export function applyViewportRenderOptimization(mount, documentRef = mount?.ownerDocument) {
+  const view = documentRef?.defaultView;
+  const css = view?.CSS || globalThis.CSS;
+  if (typeof css?.supports !== "function" ||
+      !css.supports("content-visibility", "auto") ||
+      !css.supports("contain-intrinsic-size", "auto 1px")) return 0;
+  const parents = [
+    ...(mount?.matches?.(".design-column,.design-row") ? [mount] : []),
+    ...Array.from(mount?.querySelectorAll?.(".design-column,.design-row") || [])
+  ];
+  let optimized = 0;
+  for (const parent of parents) {
+    const children = Array.from(parent.children || []);
+    if (children.length < 24) continue;
+    for (const child of children) {
+      if (!child?.style || child.dataset?.designViewportOptimized === "true" ||
+          child.querySelector?.('[data-system-ui-component="EditorField"], [data-design-anchored-dialog], canvas, video')) {
+        continue;
+      }
+      const rect = child.getBoundingClientRect?.();
+      if (!rect || !Number.isFinite(rect.height) || rect.height <= 0) continue;
+      const height = Math.max(1, Math.ceil(rect.height));
+      child.style.contentVisibility = "auto";
+      if (typeof child.style.setProperty === "function") {
+        child.style.setProperty("contain-intrinsic-size", `auto ${height}px`);
+      } else {
+        child.style.containIntrinsicSize = `auto ${height}px`;
+      }
+      if (child.dataset) child.dataset.designViewportOptimized = "true";
+      optimized++;
+    }
+  }
+  return optimized;
 }
 function normalizeTarget(target, documentRef) {
   if (typeof target === "string") {
@@ -416,6 +466,7 @@ export class UiDesignPipeline {
   #unsubscribeGraph = null;
   #renderSequence = 0;
   #renderSequences = new WeakMap();
+  #lastOptimization = null;
   #surfaces = new Map();
   #popups = new Map();
   #popupHandles = new WeakMap();
@@ -424,6 +475,7 @@ export class UiDesignPipeline {
   #documentClickListener;
   #documentChangeListener;
   #documentKeyDownListener;
+  #backStateListener = null;
 
   constructor({ router, session, documentRef = globalThis.document, authorize = null }) {
     if (!router || typeof router.process !== "function" || !session) {
@@ -444,6 +496,19 @@ export class UiDesignPipeline {
       Promise.resolve().then(() => this.#rerenderSurfaces())
         .catch(error => console.error("UI design graph refresh failed", error));
     }) || null;
+  }
+
+  setBackStateChangeListener(listener = null) {
+    if (listener !== null && typeof listener !== "function") {
+      throw new TypeError("Back state listener must be a function");
+    }
+    this.#backStateListener = listener;
+    return true;
+  }
+
+  #notifyBackStateChange() {
+    try { this.#backStateListener?.(); }
+    catch (error) { console.warn("System Back availability update failed", error); }
   }
 
   async #rerenderSurfaces() {
@@ -652,6 +717,7 @@ export class UiDesignPipeline {
     state.handle = handle;
     this.#popups.set(id, state);
     this.#popupHandles.set(handle, id);
+    this.#notifyBackStateChange();
     this.#popupByHost.set(host, state);
 
     const dismiss = (reason, originalEvent) => {
@@ -783,6 +849,20 @@ export class UiDesignPipeline {
     return true;
   }
 
+  canGoBack(session = this.#session) {
+    if (!session) return false;
+    return [...this.#popups.values()].some(popup => popup.session === session && !popup.closed);
+  }
+
+  back(session = this.#session) {
+    if (!session) return false;
+    const popup = [...this.#popups.values()].reverse().find(item =>
+      item.session === session && !item.closed
+    );
+    if (!popup) return false;
+    return this.closePopup(popup.handle, session);
+  }
+
   closePopup(handle, session = this.#session) {
     const id = typeof handle === "string" ? handle : this.#popupHandles.get(handle);
     const state = id ? this.#popups.get(id) : null;
@@ -801,6 +881,7 @@ export class UiDesignPipeline {
     this.#disposeEditorFields(state.host, session);
     this.#popups.delete(state.id);
     this.#surfaces.delete(state.host);
+    this.#notifyBackStateChange();
     this.#renderSequences.set(state.host, ++this.#renderSequence);
     state.host.remove?.();
     queueMicrotask(() => {
@@ -957,6 +1038,14 @@ export class UiDesignPipeline {
     }
   }
 
+  #recordViewportOptimization(mount) {
+    const viewportCullingNodes = applyViewportRenderOptimization(mount, this.#document);
+    this.#lastOptimization = {
+      ...(this.#lastOptimization || {}),
+      viewportCullingNodes
+    };
+  }
+
   #activateEditorFields(root, session) {
     const fields = [
       ...(root?.dataset?.systemUiComponent === "EditorField" ? [root] : []),
@@ -990,11 +1079,17 @@ export class UiDesignPipeline {
     // render result, never a fallback to stale content or a global error view.
     let graphResult;
     try {
-      graphResult = await this.#router.process(session, "ui.design", tree);
+      // Compress duplicate semantic subtrees and shared component props before
+      // the request reaches the isolated Router Worker. The app-owned source
+      // tree remains untouched for diffing, events, scroll and future rerenders.
+      const optimized = optimizeSemanticRenderPayload(tree);
+      this.#lastOptimization = optimized.stats;
+      graphResult = await this.#router.process(session, "ui.design", optimized.payload);
     } catch (error) {
       if (error?.code !== "ENOTCONN") throw error;
       if (this.#renderSequences.get(mount) !== renderSequence) return null;
       this.#disposeEditorFields(mount, session);
+      disposeRasterizedRenderSurfaces(mount);
       mount.replaceChildren();
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
@@ -1004,6 +1099,7 @@ export class UiDesignPipeline {
     if (this.#renderSequences.get(mount) !== renderSequence) return null;
     if (graphResult === null || graphResult === undefined) {
       this.#disposeEditorFields(mount, session);
+      disposeRasterizedRenderSurfaces(mount);
       mount.replaceChildren();
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
@@ -1039,6 +1135,7 @@ export class UiDesignPipeline {
       // Keep the old surface above the newly-rendered button until the reverse
       // shared-element animation has returned to its original anchor.
       this.#disposeEditorFields(mount, session);
+      disposeRasterizedRenderSurfaces(mount);
       mount.replaceChildren(surface, previousOverlay);
       this.#restoreScrollState(mount, scrollState);
       this.#activateEditorFields(surface, session);
@@ -1051,6 +1148,7 @@ export class UiDesignPipeline {
       } else previousOverlay.remove();
     } else {
       this.#disposeEditorFields(mount, session);
+      disposeRasterizedRenderSurfaces(mount);
       mount.replaceChildren(surface);
       this.#restoreScrollState(mount, scrollState);
       this.#activateEditorFields(surface, session);
@@ -1100,6 +1198,13 @@ export class UiDesignPipeline {
     mount.dataset.displayEffects = effectResult.effects.join(" ");
     mount.classList.toggle("design-raw", themeResult.raw === true);
     applyTheme(mount, themeResult.theme);
+    const rasterStats = await rasterizeOversizedRenderSurface(surface, themeResult.tree, { documentRef: this.#document });
+    if (this.#renderSequences.get(mount) !== renderSequence) {
+      disposeRasterizedRenderSurfaces(surface);
+      return null;
+    }
+    this.#lastOptimization = { ...(this.#lastOptimization || {}), ...rasterStats };
+    this.#recordViewportOptimization(mount);
     return {
       generation: graphResult.generation,
       plugin: themeResult.plugin,
@@ -1146,6 +1251,7 @@ export class UiDesignPipeline {
       if (popup.ownerTarget === mount) this.closePopup(popup.handle, session);
     }
     this.#disposeEditorFields(mount, session);
+    disposeRasterizedRenderSurfaces(mount);
     this.#surfaces.delete(mount);
     mount.querySelector?.("[data-design-anchored-dialog]")?.remove?.();
     this.#renderSequences.set(mount, ++this.#renderSequence);
@@ -1165,6 +1271,7 @@ export class UiDesignPipeline {
     let released = 0;
     for (const [mount, surface] of this.#surfaces) {
       if (surface.session !== session) continue;
+      disposeRasterizedRenderSurfaces(mount);
       this.#surfaces.delete(mount);
       this.#renderSequences.set(mount, ++this.#renderSequence);
       if (this.#lastTarget === mount) {
@@ -1201,7 +1308,8 @@ export class UiDesignPipeline {
       themeHandler: this.#themeHandler,
       effects: { ...this.#effects },
       seed: this.#seed,
-      generation: this.#router.status().generation
+      generation: this.#router.status().generation,
+      renderOptimization: this.#lastOptimization ? { ...this.#lastOptimization } : null
     };
   }
 }

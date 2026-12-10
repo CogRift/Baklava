@@ -2,12 +2,11 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   Object.freeze({
     id: "input.events",
     category: "interface",
-    dangerous: true,
-    requiresExplicitConsent: true,
-    label: { ru: "Системный ввод и касания", en: "System input and touch events" },
+    dangerous: false,
+    label: { ru: "Ввод внутри окна приложения", en: "Input inside the application window" },
     description: {
-      ru: "Доступ к глобальному потоку указателя: мышь, касания, свайпы, жесты и колесо. Требует отдельного подтверждения пользователя; не выдаётся профилем установки или системным bootstrap.",
-      en: "Access to the global pointer stream: mouse, touch, swipes, gestures and wheel. Requires explicit user approval; installation profiles and system bootstrap cannot grant it."
+      ru: "Чтение событий указателя только внутри собственного изолированного окна приложения. Не предоставляет глобальный перехват ввода, управление другими окнами или эмуляцию нажатий.",
+      en: "Read pointer events only inside the application's own isolated window. Does not provide global input capture, control of other windows or input injection."
     },
     managed: true,
     scoped: false
@@ -104,30 +103,6 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     },
     managed: true,
     scoped: false
-  }),
-  Object.freeze({
-    id: "files.user.read",
-    category: "files",
-    label: { ru: "Собственные данные приложения (совместимость)", en: "App-owned data (compatibility)" },
-    description: {
-      ru: "Устаревший идентификатор совместимости. Собственные данные приложения доступны по его UID/app namespace без запроса разрешения; этот scope не открывает домашнюю папку или другие приложения.",
-      en: "Legacy compatibility identifier. An app's own data is available through its UID/app namespace without a permission prompt; this scope does not expose home or other apps."
-    },
-    managed: true,
-    scoped: true,
-    deprecated: true
-  }),
-  Object.freeze({
-    id: "files.user.write",
-    category: "files",
-    label: { ru: "Собственные данные приложения (совместимость)", en: "App-owned data (compatibility)" },
-    description: {
-      ru: "Устаревший идентификатор совместимости. Собственные данные приложения доступны по его UID/app namespace без запроса разрешения; этот scope не открывает домашнюю папку или другие приложения.",
-      en: "Legacy compatibility identifier. An app's own data is available through its UID/app namespace without a permission prompt; this scope does not expose home or other apps."
-    },
-    managed: true,
-    scoped: true,
-    deprecated: true
   }),
   Object.freeze({
     id: "files.home.read",

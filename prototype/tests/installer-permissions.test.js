@@ -94,7 +94,7 @@ test("relocating Elevated, Root and System packages reduces profiles and re-eval
     assert.equal(moved.ownerUid, "local");
     assert.equal(moved.privilegeLevel, profile.privilegeLevel);
     assert.equal(moved.installMode, "isolation");
-    assert.deepEqual(moved.autoGrantedCapabilities, []);
+    assert.deepEqual(moved.autoGrantedCapabilities, ["input.events"]);
     assert.equal(moved.requested.includes("system-api.root.console"), false);
     assert.equal(moved.requested.includes("system-api.execution.unsandboxed"), false);
     assert.throws(() => env.kernel.hasGrant(sourceSession, "audio.out.speaker"), error => error.code === "ESTALE");
@@ -102,10 +102,10 @@ test("relocating Elevated, Root and System packages reduces profiles and re-eval
     const nextSession = env.kernel.createSession({ appId, uid: "local", packageDistribution: "user" });
     assert.equal(nextSession.installMode, "isolation");
     assert.equal(env.kernel.hasGrant(nextSession, "audio.out.speaker"), false);
-    assert.equal(env.kernel.hasGrant(nextSession, "input.events"), false);
+    assert.equal(env.kernel.hasGrant(nextSession, "input.events"), true);
     const meta = await env.durableStore.get("packages-v2/users/local/apps/" + appId + "/meta");
     assert.equal(meta.installMode, "isolation");
-    assert.deepEqual(meta.autoGrantedCapabilities, []);
+    assert.deepEqual(meta.autoGrantedCapabilities, ["input.events"]);
   }
 });
 
@@ -241,7 +241,7 @@ test("security profile changes recompute automatic grants, invalidate sessions a
   assert.equal(elevated.changed, true);
   assert.equal(elevated.previousInstallMode, "quarantine");
   assert.equal(elevated.installMode, "elevated");
-  assert.deepEqual(elevated.autoGrantedCapabilities, ["audio.out.speaker"]);
+  assert.deepEqual(elevated.autoGrantedCapabilities, ["audio.out.speaker", "input.events"]);
   assert.throws(() => env.core.policy.check(quarantinedSession, "audio.out.speaker"),
     error => error.code === "ESTALE", "profile changes must terminate processes created under the old sandbox");
 
@@ -249,7 +249,7 @@ test("security profile changes recompute automatic grants, invalidate sessions a
   assert.equal(elevatedSession.installMode, "elevated");
   assert.equal(elevatedSession.sandboxMode, "standard");
   assert.equal(env.core.policy.check(elevatedSession, "audio.out.speaker"), true);
-  assert.equal(env.kernel.hasGrant(elevatedSession, "input.events"), false);
+  assert.equal(env.kernel.hasGrant(elevatedSession, "input.events"), true);
   const meta = await durableStore.get("packages-v2/users/local/apps/" + app.id + "/meta");
   assert.equal(meta.installMode, "elevated");
   assert.equal(meta.requestedCapabilities.includes("audio.out.speaker"), true);
@@ -257,7 +257,7 @@ test("security profile changes recompute automatic grants, invalidate sessions a
 
   const isolation = await env.systemServices.setAppSecurityMode(app.id, "isolation", "privileged", false);
   assert.equal(isolation.installMode, "isolation");
-  assert.deepEqual(isolation.autoGrantedCapabilities, []);
+  assert.deepEqual(isolation.autoGrantedCapabilities, ["input.events"]);
   assert.throws(() => env.core.policy.check(elevatedSession, "audio.out.speaker"),
     error => error.code === "ESTALE");
   const isolatedSession = env.kernel.createSession({ appId: app.id, uid: "local" });

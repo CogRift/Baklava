@@ -360,8 +360,8 @@ export async function mount(root, { core }) {
 
   async function runApiFlood(deadline) {
     const calls = [
-      ["router.list", () => core.router.list()],
-      ["router.status", () => core.router.status()],
+      ["router.list", () => core.kernel.router.list()],
+      ["router.status", () => core.kernel.router.status()],
       ["process.status", () => core.process.status()],
       ["cache.status", () => core.cache.status()]
     ];

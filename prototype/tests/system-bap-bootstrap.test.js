@@ -82,8 +82,8 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   for (const item of packages) {
     assert.equal(item.bootstrapCapabilities?.includes("input.events") ?? false, false,
       item.id + " must not bootstrap global input access");
-    assert.equal(item.autoGrantedCapabilities?.includes("input.events") ?? false, false,
-      item.id + " must not receive the input grant through its install profile");
+    assert.equal(item.autoGrantedCapabilities?.includes("input.events") ?? false, true,
+      item.id + " receives the app-local input baseline through its install profile");
   }
   assert.ok(packages.some(item => item.id === "com.system.process-monitor" &&
     item.system.role === "service-ui" &&
@@ -145,7 +145,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
   assert.equal(rootConsolePackage?.version, "0.2.4");
   const volumePackage = packages.find(item => item.id === "com.system.volume");
-  assert.equal(volumePackage?.version, "0.1.7");
+  assert.equal(volumePackage?.version, "0.1.8");
   assert.equal(volumePackage?.system?.uiExport, "mountVolumePanel");
   assert.ok(volumePackage?.activities?.some(activity => activity.id === "main"));
   assert.equal(volumePackage?.desktop, true,
@@ -173,7 +173,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   }
 
   const appManagerRecord = packages.find(item => item.id === "com.system.app-manager");
-  assert.equal(appManagerRecord?.version, "0.2.7",
+  assert.equal(appManagerRecord?.version, "0.2.8",
     "App Manager must be rebuilt whenever its trusted service API changes");
   const appManagerService = await env.systemServices.readInstalledModule(
     "com.system.app-manager", "code/priv-app/com.system.app-manager/service.js"
@@ -182,7 +182,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the installed App Manager service must expose the explicit security-profile action");
 
   const installerRecord = packages.find(item => item.id === "com.system.installer");
-  assert.equal(installerRecord?.version, "0.2.11");
+  assert.equal(installerRecord?.version, "0.2.13");
   assert.equal(installerRecord?.desktop, true,
     "System Installer must remain discoverable as a desktop-launched application");
   assert.equal(installerRecord?.activities?.find(activity => activity.id === "main")?.screen, true,
@@ -199,10 +199,11 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.throws(() => env.systemServices.grantCritical(installerSession, "input.events"),
     error => error?.code === "EACCES",
     "even a signed system app cannot receive input access through the bootstrap authority");
-  assert.equal(env.kernel.hasGrant(installerSession, "input.events"), false);
+  assert.equal(env.kernel.hasGrant(installerSession, "input.events"), true,
+    "the app-local baseline exists independently of bootstrap authority");
 
   const permissionPackage = packages.find(item => item.id === "com.system.permissions");
-  assert.equal(permissionPackage?.version, "0.2.8",
+  assert.equal(permissionPackage?.version, "0.2.9",
     "the permissions BAP revision must advance when its packaged source or locale inventory changes");
   assert.equal(permissionPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Permissions UI must expose its main screen independently from its background service");
@@ -340,7 +341,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.11");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.13");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));
@@ -406,7 +407,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     baseUrl: "http://localhost/"
   });
   assert.equal(result.packages.length, 18);
-  assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.7"));
+  assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.8"));
   assert.deepEqual(requests, [
     "/repository/index.json",
     "/system-packages/com.system.volume.bap"
@@ -520,9 +521,9 @@ test("completed system images boot offline and never download packages implicitl
   const installedInstaller = records.find(item => item.id === "com.system.installer");
   // Keep the installed version and cached archive manifest consistent. The
   // repository is then advanced below to model an update available after boot.
-  installedInstaller.version = "0.2.11";
+  installedInstaller.version = "0.2.13";
   await archiveCache.put("package:com.system.installer", {
-    version: "0.2.11", filename: "com.system.installer.bap",
+    version: "0.2.13", filename: "com.system.installer.bap",
     bytes: packageBytes.get("com.system.installer")
   });
   await durableStore.commit([{
@@ -534,14 +535,14 @@ test("completed system images boot offline and never download packages implicitl
   }]);
 
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
-  installerDescriptor.version = "0.2.12";
-  installerDescriptor.filename = "com.system.installer-0.2.12.bap";
-  installerDescriptor.url = "/system-packages/com.system.installer-0.2.12.bap";
+  installerDescriptor.version = "0.2.14";
+  installerDescriptor.filename = "com.system.installer-0.2.14.bap";
+  installerDescriptor.url = "/system-packages/com.system.installer-0.2.14.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
   const updatedManifest = JSON.parse(new TextDecoder().decode(updatedEntries.get("manifest.json")));
-  updatedManifest.version = "0.2.12";
+  updatedManifest.version = "0.2.14";
   updatedEntries.set("manifest.json", JSON.stringify(updatedManifest, null, 2) + "\n");
   updatedEntries.set("signature.sig", JSON.stringify({
     algorithm: "Ed25519", publisher: "com.baklava.dev", key_id: "baklava-dev-local", signature: "fixture"
@@ -571,9 +572,9 @@ test("completed system images boot offline and never download packages implicitl
   });
 
   assert.equal(result.offline, true);
-  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.11",
+  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.13",
     "a newer repository version is not applied during normal boot");
   assert.deepEqual(requests, [], "a completed image makes zero network requests during boot");
-  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.11",
+  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.13",
     "the locally installed package remains unchanged until an explicit update");
 });

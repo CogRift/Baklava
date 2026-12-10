@@ -6,7 +6,8 @@ import {
   createApplicationApiShape,
   createApplicationRpcBroker,
   prepareSandboxModules,
-  sandboxDocument
+  sandboxDocument,
+  isResizeObserverLoopDiagnostic
 } from "../modules/application-sandbox.js";
 import {
   APPLICATION_RPC_SCHEMAS, APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments
@@ -31,7 +32,21 @@ function rpc(port, request) {
   });
 }
 
-test("application iframe disables browser-native I/O regardless of app security level", () => {
+test("sandbox ignores only browser-generated ResizeObserver loop diagnostics", () => {
+  assert.equal(isResizeObserverLoopDiagnostic({
+    message: "ResizeObserver loop completed with undelivered notifications.", error: null
+  }), true);
+  assert.equal(isResizeObserverLoopDiagnostic({ message: "ResizeObserver loop limit exceeded", error: null }), true);
+  assert.equal(isResizeObserverLoopDiagnostic({
+    message: "ResizeObserver loop completed with undelivered notifications.", error: new Error("app error")
+  }), false, "an actual application Error must remain fatal");
+  assert.equal(isResizeObserverLoopDiagnostic({ message: "TypeError: Cannot read properties of null", error: null }), false);
+  assert.match(sandboxDocument(), /if\(isResizeObserverLoopDiagnostic\(event\)\)return/);
+  assert.match(sandboxDocument(), /#baklava-app-root\{height:100%;min-height:100%;width:100%;box-sizing:border-box\}/,
+    "the app root must have a definite height so full-surface UX layouts can resolve height: 100%");
+});
+
+test("application iframe disables browser-native I/O regardless of app security level", async () => {
   const navigator = {
     mediaDevices: {}, geolocation: {}, bluetooth: {}, usb: {}, serial: {}, hid: {}, clipboard: {}
   };
@@ -64,6 +79,12 @@ test("application iframe disables browser-native I/O regardless of app security 
 
   const html = sandboxDocument();
   assert.match(html, /media-src 'none'/);
+  const sandboxSource = await (await import("node:fs/promises")).readFile(
+    new URL("../modules/application-sandbox.js", import.meta.url), "utf8");
+  assert.match(sandboxSource, /isPrivApp: session\.isPrivApp === true/,
+    "the host passes the verified privilege bit to the app mount context as informational metadata");
+  assert.match(sandboxSource, /isPrivApp:payload\.session\?\.isPrivApp===true/,
+    "the iframe freezes the privilege bit into its mount session");
   assert.match(html, /connect-src 'none'/);
   assert.match(html, /Native capability is disabled/);
   assert.doesNotMatch(html, /media-src data: blob:/);

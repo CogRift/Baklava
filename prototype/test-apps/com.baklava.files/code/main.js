@@ -18,15 +18,15 @@ const formatSize = value => {
   return (size / 1024 / 1024).toFixed(2) + " MiB";
 };
 
-export async function mount(root, { core }) {
+export async function mount(root, { core, session }) {
   let uxLayout = null;
   let appRoot = root;
   if (typeof core.ux?.createLayout === "function") {
     uxLayout = await core.ux.createLayout({
       template: "split.horizontal",
-      ratio: 0.58,
-      minPaneSize: 260,
-      breakpoint: 760,
+      ratio: 0.62,
+      minPaneSize: 240,
+      breakpoint: 900,
       gap: 10,
       slots: { start: null, end: null }
     });
@@ -58,8 +58,22 @@ export async function mount(root, { core }) {
   let editorClosePending = false;
   let queuedNavigation = null;
   let sessionInvalidated = false;
+  let mobileReturnButton = null;
   const editorSlot = uxLayout?.slot("end") || null;
   editorSlot?.classList.add("files-editor-slot");
+  if (uxLayout?.element) {
+    uxLayout.element.classList.add("files-ux-layout");
+    mobileReturnButton = document.createElement("button");
+    mobileReturnButton.type = "button";
+    mobileReturnButton.className = "files-mobile-return";
+    mobileReturnButton.textContent = "‹ " + (core.i18n?.t?.("activity.filesTitle") || "Файлы");
+    mobileReturnButton.setAttribute("aria-label", core.i18n?.t?.("activity.backToFiles") || "Вернуться к файлам");
+    mobileReturnButton.hidden = true;
+    mobileReturnButton.addEventListener("click", () => {
+      void confirmEmbeddedEditorClose().catch(showError);
+    });
+    uxLayout.element.append(mobileReturnButton);
+  }
 
   const t = key => core.i18n?.t?.(key) || key;
   const semantic = (component, props = {}, children = []) => ({
@@ -184,6 +198,10 @@ export async function mount(root, { core }) {
     ui.homeLocation.textContent = t("location.home");
     ui.ownLocation.textContent = t("location.own");
     ui.systemLocation.textContent = t("location.system");
+    // Absolute VFS paths are reserved for privileged package sessions. Do not
+    // expose a navigation target that this session can never open.
+    const systemLocationButton = ui.systemLocation.closest("button");
+    if (systemLocationButton) systemLocationButton.hidden = session?.isPrivApp !== true;
     ui.otherLocation.textContent = t("location.other");
     ui.appsReload.textContent = t("other.reload");
     ui.targetOpen.textContent = t("other.open");
@@ -272,6 +290,8 @@ export async function mount(root, { core }) {
 
   function renderEditorSlotPlaceholder() {
     if (!editorSlot) return;
+    uxLayout?.element?.classList.remove("is-editor-active");
+    if (mobileReturnButton) mobileReturnButton.hidden = true;
     const empty = document.createElement("div");
     empty.className = "files-editor-slot-empty";
     const icon = document.createElement("div");
@@ -609,7 +629,7 @@ export async function mount(root, { core }) {
       const type = document.createElement("span"); type.className="files-entry-type";
       type.textContent=item.type === "directory" ? t("status.directory") : t("status.file");
       const size = document.createElement("span"); size.className="files-entry-size";
-      size.textContent=item.type === "directory" ? "—" : formatSize(item.size||0);
+      size.textContent=item.type === "directory" || item.metadataError ? "—" : formatSize(item.size||0);
       row.append(icon,name,type,size);
       row.addEventListener("click",()=>void setSelection(item).catch(showError));
       row.addEventListener("dblclick",()=>item.type === "directory" ? navigate(item.path,false) : openFile(item));
@@ -648,7 +668,8 @@ export async function mount(root, { core }) {
       const type = selectedItem.type === "directory" ? t("status.directory") :
         selectedItem.type === "symlink" ? t("status.link") : selectedItem.type === "fifo" ? "FIFO" : t("status.file");
       const metadata = document.createElement("div"); metadata.className="files-preview-meta";
-      metadata.textContent = type + (selectedItem.type === "directory" ? "" : " · " + formatSize(selectedItem.size));
+      metadata.textContent = type + (selectedItem.type === "directory" ? "" : " · " +
+        (selectedItem.metadataError ? "—" : formatSize(selectedItem.size)));
       const path = document.createElement("code"); path.className="files-preview-path"; path.textContent=selectedItem.path;
       const actions = document.createElement("div"); actions.className="files-preview-actions";
       const open = document.createElement("button"); open.type="button"; open.className="files-button files-button-primary";
@@ -673,8 +694,10 @@ export async function mount(root, { core }) {
     await authorize(path,"read");
     const listed = await core.fs.list(path);
     if (disposed) return;
-    const visibleItems = Array.isArray(listed)
-      ? (rootFilesystemAccess ? listed : listed.slice(0, MAX_TREE_ITEMS)) : [];
+    // The Kernel has already applied the caller's VFS permissions. Never
+    // silently truncate a directory here: Root trees can legitimately exceed
+    // the old UI-only 1024-entry limit.
+    const visibleItems = Array.isArray(listed) ? listed : [];
     const safeItems = visibleItems.filter(item =>
       item && validateName(item.name) && ["file","directory","symlink","fifo"].includes(item.type));
     const stats = await mapLimited(safeItems,8,async item=>{
@@ -684,7 +707,9 @@ export async function mount(root, { core }) {
         return { name:item.name,type:item.type,path:itemPath,size:meta.size||0 };
       } catch (error) {
         if (error?.code === "ENOENT") return null;
-        throw error;
+        // A metadata failure for one entry must not hide every sibling in the
+        // directory. Keep the listed node visible and mark its size unknown.
+        return { name:item.name,type:item.type,path:itemPath,size:0,metadataError:error?.code || "EIO" };
       }
     });
     if (disposed) return;
@@ -894,6 +919,8 @@ export async function mount(root, { core }) {
           ...(binary ? { binary:true } : {})
         }
       });
+      uxLayout.element.classList.add("is-editor-active");
+      if (mobileReturnButton) mobileReturnButton.hidden = false;
       startDocumentWatch();
     } catch (error) {
       activeDocumentId = null;

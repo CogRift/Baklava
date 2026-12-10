@@ -1,15 +1,15 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.47";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.50";
 import { createApplicationApi } from "./modules/application-api.js?v=0.8.18";
 import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.21";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.18";
+} from "./modules/application-sandbox.js?v=0.9.27";
+import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.19";
 import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
-import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.0";
+import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.1";
 import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
 import { createSystemAppProcessRegistry } from "./modules/system-app-processes.js?v=0.1.0";
-import { ActivityManager } from "./modules/activity-manager.js?v=0.1.6";
+import { ActivityManager } from "./modules/activity-manager.js?v=0.1.9";
 import { createBackgroundActivityManager } from "./modules/background-activities.js?v=0.1.0";
 import { loadPackageLocalization } from "./modules/localization.js?v=0.1.1";
 import { checkBootDependencies, runBootTasks } from "./modules/boot-orchestrator.js?v=0.1.1";
@@ -466,6 +466,7 @@ function makeSystemActivityCore(session) {
   const activities = Object.freeze({
     startActivity: intent => activityManager.startActivity(session, intent),
     finishActivity: result => activityManager.finishActivity(session, result),
+    back: () => activityManager.backActivity(session),
     embedActivity: (intent, slotId, bounds) => activityManager.embedActivity(session, intent, slotId, bounds),
     updateEmbeddedSurface: (surfaceId, bounds) => activityManager.updateEmbeddedSurface(session, surfaceId, bounds),
     unembedActivity: surfaceId => activityManager.unembedActivity(session, surfaceId)
@@ -862,8 +863,12 @@ function releaseInstalledAppIfIdle(record) {
   const windowPrefix = distribution + "::" + ownerUid + "::" + record.id + "::";
   const stillOpen = activityManager.hasMountedScreen(record.id, { distribution, ownerUid }) ||
     windows.list().some(item => typeof item.appId === "string" && item.appId.startsWith(windowPrefix));
-  if (!stillOpen) void releaseInstalledApp(record, null, { keepSourceCache: true })
-    .catch(error => console.warn("Idle application release failed", record.id, error));
+  if (!stillOpen) return releaseInstalledApp(record, null, { keepSourceCache: true })
+    .catch(error => {
+      console.warn("Idle application release failed", record.id, error);
+      throw error;
+    });
+  return Promise.resolve(false);
 }
 
 const handleInstalledAppEvent = event => {
@@ -1059,6 +1064,12 @@ function createDesktopApi(callerSession) {
 }
 
 let activeDesktop = null;
+windows.setSystemBackHandler({
+  canGoBack: () => Boolean(activeDesktop?.screen?.processId &&
+    activityManager.canBackScreen(activeDesktop.screen.processId)),
+  back: () => activeDesktop?.screen?.processId
+    ? activityManager.backScreen(activeDesktop.screen.processId) : false
+});
 let desktopSwitchSequence = 0;
 async function activateDesktop(appId) {
   if (typeof appId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(appId)) {
@@ -1105,8 +1116,9 @@ async function activateDesktop(appId) {
 
     if (sequence !== desktopSwitchSequence) throw Object.assign(new Error("Desktop selection was superseded"), { code: "ESTALE" });
     const previous = activeDesktop;
-    activeDesktop = { id: appId, session, mount, dispose, ordinaryRecord };
+    activeDesktop = { id: appId, session, screen, mount, dispose, ordinaryRecord };
     mount.style.visibility = "visible";
+    windows.refreshBackState?.();
     if (previous) {
       try { await previous.dispose?.(); } catch (error) { console.warn("Previous desktop cleanup failed", error); }
       previous.mount.remove();

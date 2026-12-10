@@ -51,7 +51,7 @@ const AUDIO_TOOLBOX_NODES = Object.freeze([
 ].map(item => Object.freeze(item)));
 
 export async function mount(root, { core }) {
-  if (!core?.router || typeof core.router.registerToolboxNodes !== "function" ||
+  if (!core?.kernel?.router || typeof core.kernel.router.registerToolboxNodes !== "function" ||
       !core?.policy || typeof core.policy.ensure !== "function") {
     throw new TypeError("Audio Nodes requires the app-scoped Router and permission APIs");
   }
@@ -73,7 +73,7 @@ export async function mount(root, { core }) {
     }
     if (disposed) return;
 
-    const result = await core.router.registerToolboxNodes(AUDIO_TOOLBOX_NODES);
+    const result = await core.kernel.router.registerToolboxNodes(AUDIO_TOOLBOX_NODES);
     if (result?.status !== "registered" || result.count !== AUDIO_TOOLBOX_NODES.length) {
       throw Object.assign(new Error("Audio Toolbox nodes could not be registered"), {
         code: result?.code || "EACCES"
@@ -83,7 +83,7 @@ export async function mount(root, { core }) {
 
     if (disposed) {
       for (const node of AUDIO_TOOLBOX_NODES) {
-        try { await core.router.unregisterToolboxNode(node.id); } catch {}
+        try { await core.kernel.router.unregisterToolboxNode(node.id); } catch {}
       }
       registered = false;
     }
@@ -97,7 +97,7 @@ export async function mount(root, { core }) {
     disposed = true;
     if (!registered) return;
     for (const node of AUDIO_TOOLBOX_NODES) {
-      try { await core.router.unregisterToolboxNode(node.id); } catch {}
+      try { await core.kernel.router.unregisterToolboxNode(node.id); } catch {}
     }
     registered = false;
     void registration;

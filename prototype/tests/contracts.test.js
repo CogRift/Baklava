@@ -35,9 +35,10 @@ function moduleSet() {
       mkdir: noop, rmdir: noop, symlink: noop, readlink: noop, mkfifo: noop, fsync: noop },
     design: {
       render: noop, openPopup: noop, openDialog: noop, updatePopup: noop, closePopup: noop,
+      back: noop, canGoBack: noop,
       createEditorField: noop, attachEditorField: noop, releaseEditorField: noop,
       release: noop, releaseSession: noop, setThemeHandler: noop, setEffect: noop,
-      setMD3Enabled: noop, setSeed: noop, status: noop
+      setMD3Enabled: noop, setSeed: noop, back: noop, canGoBack: noop, status: noop
     },
     i18n: { getLocale: noop, setLocale: noop, subscribe: noop },
     installer: { preview: noop, install: noop, update: noop, list: noop, listPackages: noop, uninstall: noop, move: noop }

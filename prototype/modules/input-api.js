@@ -1,6 +1,7 @@
 /**
- * Per-window input stream. Pointer Events unify mouse, pen and multitouch;
- * consumers receive immutable snapshots rather than browser Event objects.
+ * Per-application-window input stream. The sandbox iframe boundary confines
+ * these Pointer Events to the owning app; this API cannot observe other windows
+ * or inject/control input. Consumers receive immutable snapshots, not DOM Events.
  */
 export function createInputApi(win, checkPermission){
   const listeners=new Set();

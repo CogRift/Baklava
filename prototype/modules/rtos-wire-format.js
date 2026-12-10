@@ -1,6 +1,7 @@
 const TAG = "baklava.rtos.v1";
 const MAX_DEPTH = 32;
 const MAX_ENTRIES = 20000;
+export const DEFAULT_MAX_RTOS_PAYLOAD_BYTES = 128 * 1024;
 
 function toBase64(bytes) {
   let binary = "";
@@ -127,7 +128,7 @@ function decodeValue(value) {
   return new Constructor(buffer, 0, value.length);
 }
 
-export function encodeRtosEnvelope(value, maxBytes = 32 * 1024) {
+export function encodeRtosEnvelope(value, maxBytes = DEFAULT_MAX_RTOS_PAYLOAD_BYTES) {
   const state = { entries: 0, bytes: 0, seen: new WeakSet() };
   const encoded = JSON.stringify(encodeValue(value, state, 0));
   const size = new TextEncoder().encode(encoded).byteLength;

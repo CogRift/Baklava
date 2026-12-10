@@ -18,7 +18,7 @@ export async function mountVolumePanel(root, { core, session }) {
   let refreshPromise = null;
 
   async function call(request) {
-    return core.router.process(session, "system.audio-mixer", request);
+    return core.kernel.router.process(session, "system.audio-mixer", request);
   }
 
   async function render() {

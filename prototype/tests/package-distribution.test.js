@@ -10,7 +10,7 @@ async function installUserPackage(env, id, ownerUid, privilegeLevel = "normal") 
   const file = await createDemoBap(env.systemServices, {
     id,
     name: "Scoped " + id,
-    requested: ["files.user.read", "files.user.write"]
+    requested: []
   });
   return env.core.installer.install(file, true, {
     mode: "isolation",
@@ -99,10 +99,10 @@ test("distribution moves preserve appId and privilege but never transfer grants 
   assert.equal(moved.ownerUid, "system");
   assert.equal(moved.privilegeLevel, "privileged");
   assert.equal(moved.installMode, "isolation", "identity relocation revokes elevated install profiles");
-  assert.deepEqual(moved.autoGrantedCapabilities, []);
+  assert.deepEqual(moved.autoGrantedCapabilities, ["input.events"]);
   const movedSession = env.kernel.createSession({ appId: app.id, uid: "bob", packageDistribution: "system" });
-  assert.equal(env.kernel.hasGrant(movedSession, "input.events"), false,
-    "moving a package never transfers or auto-creates an input grant");
+  assert.equal(env.kernel.hasGrant(movedSession, "input.events"), true,
+    "moving a package creates only the baseline input grant for its new isolated window");
   assert.ok(env.core.installer.listPackages("bob").some(item =>
     item.id === app.id && item.distribution === "system" && item.ownerUid === "system"));
   assert.equal(await store.get("packages-v2/users/alice/apps/" + app.id + "/meta"), null);

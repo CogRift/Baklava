@@ -24,7 +24,7 @@ test("quarantine is the default profile and persists its sealed emulated-FS isol
   assert.equal(app.distribution, "user");
   assert.equal(app.ownerUid, "local");
   assert.equal(app.privilegeLevel, "normal");
-  assert.deepEqual(app.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS]);
+  assert.deepEqual(app.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS, "input.events"]);
   assert.equal(app.quarantineProfile.schema, "quarantine-profile-v1");
   assert.equal(app.quarantineProfile.filesystem, "emulated-app-private");
   assert.equal(app.quarantineProfile.executionBoundary, "sandboxed");
@@ -38,7 +38,7 @@ test("quarantine is the default profile and persists its sealed emulated-FS isol
 
   const meta = await storage.get("packages-v2/users/local/apps/" + app.id + "/meta");
   assert.equal(meta.installMode, "quarantine");
-  assert.deepEqual(meta.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS]);
+  assert.deepEqual(meta.autoGrantedCapabilities, [...DEFAULT_INSTALL_PERMISSION_IDS, "input.events"]);
   assert.ok(meta.seal);
 });
 
@@ -57,19 +57,14 @@ test("isolation does not auto-grant defaults and persists in the ordinary User d
   assert.equal(app.installMode, "isolation");
   assert.equal(app.distribution, "user");
   assert.equal(app.ownerUid, "local");
-  assert.deepEqual(app.autoGrantedCapabilities, []);
+  assert.deepEqual(app.autoGrantedCapabilities, ["input.events"]);
   assert.ok(app.requested.includes("input.events"), "input access remains requestable");
   assert.ok(await storage.get("packages-v2/users/local/apps/" + app.id + "/meta"));
 
   const session = env.kernel.createSession({ appId: app.id, uid: "local" });
   assert.equal(session.sandboxMode, "standard");
-  assert.equal(env.kernel.hasGrant(session, "input.events"), false,
-    "Isolation never grants global input access at installation");
-  const inputRequest = env.kernel.requestGrant(session, "input.events");
-  assert.equal(inputRequest.status, "pending");
-  await env.permissionsUI.decide(inputRequest.requestId, true);
   assert.equal(env.kernel.hasGrant(session, "input.events"), true,
-    "only the explicit user decision grants input access");
+    "every app receives local input events for its own isolated window without a prompt");
   for (const capability of DEFAULT_INSTALL_PERMISSION_IDS) {
     assert.equal(env.kernel.hasGrant(session, capability), false, capability + " must not be auto-granted in isolation");
   }
@@ -85,10 +80,10 @@ test("isolation does not auto-grant defaults and persists in the ordinary User d
     "ordinary User packages must survive Kernel reconstruction");
   const rebootedSession = rebooted.kernel.createSession({ appId: app.id, uid: "local" });
   assert.equal(rebooted.kernel.hasGrant(rebootedSession, "input.events"), true,
-    "an explicitly approved input grant persists across Kernel reconstruction");
+    "the app-local input grant persists across Kernel reconstruction");
 });
 
-test("recovery revokes a legacy install-profile input grant but preserves no implicit access", async () => {
+test("recovery preserves the baseline app-window input grant", async () => {
   const storage = new MemoryDurableStateStore();
   const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await env.ready;
@@ -127,16 +122,16 @@ test("recovery revokes a legacy install-profile input grant but preserves no imp
   const recovered = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await recovered.ready;
   const session = recovered.kernel.createSession({ appId: app.id, uid: "local" });
-  assert.equal(await storage.get(storageKey), null,
-    "legacy install-profile input grants are deleted from durable storage");
-  assert.equal(recovered.kernel.hasGrant(session, "input.events"), false,
-    "a formerly automatic grant must not survive Kernel recovery");
+  assert.ok(await storage.get(storageKey),
+    "the baseline app-window input grant remains durable");
+  assert.equal(recovered.kernel.hasGrant(session, "input.events"), true,
+    "the app can continue receiving input in its own window after recovery");
 });
 
 test("elevated profile requires a warning acknowledgement and grants only manifest-requested capabilities", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
-  const requested = ["device.camera", "audio.out.speaker", "files.user.read"];
+  const requested = ["device.camera", "audio.out.speaker"];
   const file = await packageFor(env, "profiles.elevated", requested);
 
   await assert.rejects(
@@ -154,18 +149,39 @@ test("elevated profile requires a warning acknowledgement and grants only manife
     privilegeConfirmed: true
   });
   assert.equal(installed.installMode, "elevated");
-  assert.deepEqual(installed.autoGrantedCapabilities, [...requested],
-    "elevated privilege does not auto-grant the sensitive input stream");
+  assert.deepEqual(installed.autoGrantedCapabilities, [...requested, "input.events"],
+    "elevated profile includes only the app-local input baseline in addition to requested grants");
 
   const session = env.kernel.createSession({ appId: installed.id, uid: "local" });
   assert.equal(session.sandboxMode, "standard");
   assert.equal(env.kernel.hasGrant(session, "device.camera"), true);
   assert.equal(env.kernel.hasGrant(session, "audio.out.speaker"), true);
-  assert.equal(env.kernel.hasGrant(session, "input.events"), false);
-  assert.equal(env.kernel.hasGrant(session, "files.user.read", {
-    path: "app-data",
-    mode: "read"
-  }), true);
+  assert.equal(env.kernel.hasGrant(session, "input.events"), true);
+
+});
+
+test("lowering Root to Privileged or Normal does not require an elevation confirmation", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const file = await packageFor(env, "profiles.root-downgrade", []);
+  const installed = await env.core.installer.install(file, true, {
+    mode: "root", distribution: "user", ownerUid: "local",
+    privilegeLevel: "root", privilegeConfirmed: true
+  });
+
+  await env.systemServices.setAppSecurityMode(
+    installed.id, "elevated", "privileged", false, "local", "user"
+  );
+  let current = env.core.installer.listPackages("local").find(item => item.id === installed.id);
+  assert.equal(current?.privilegeLevel, "privileged");
+  assert.equal(current?.installMode, "elevated");
+
+  await env.systemServices.setAppSecurityMode(
+    installed.id, "isolation", "normal", false, "local", "user"
+  );
+  current = env.core.installer.listPackages("local").find(item => item.id === installed.id);
+  assert.equal(current?.privilegeLevel, "normal");
+  assert.equal(current?.installMode, "isolation");
 });
 
 test("Root mode is available in User distribution only with explicit Root privilege and confirmation", async () => {

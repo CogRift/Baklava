@@ -429,7 +429,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
     if (!pendingAction) return null;
     return AnchoredDialog({
       anchorId: pendingAction.anchorId,
-      title: t(["privileged-install", "privileged-update"].includes(pendingAction.type) ? "privilegedInstallTitle" : "confirmActionTitle"),
+      title: t(["privileged-install", "privileged-update", "app-profile"].includes(pendingAction.type) ? "privilegedInstallTitle" : "confirmActionTitle"),
       body: pendingAction.type === "store-install"
         ? t("storeInstallWarning", { name: pendingAction.name, version: pendingAction.version,
             destination: t(pendingAction.systemPackage ? "systemDistribution" : "userDistribution") })
@@ -437,6 +437,11 @@ export async function mountInstaller(root, { core, session, activity = null, int
           ? t("privilegedInstallWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)) })
         : pendingAction.type === "privileged-update"
           ? t("privilegedProfileChangeWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)), privilege: t("privilege" + privilegeLevel[0].toUpperCase() + privilegeLevel.slice(1)) })
+        : pendingAction.type === "app-profile"
+          ? t("privilegedProfileChangeWarning", {
+              mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)),
+              privilege: t("privilege" + pendingAction.privilegeLevel[0].toUpperCase() + pendingAction.privilegeLevel.slice(1))
+            })
         : pendingAction.type === "move"
           ? (pendingAction.targetDistribution === "system"
             ? t("moveToSystemWarning", { name: pendingAction.name })
@@ -553,12 +558,28 @@ export async function mountInstaller(root, { core, session, activity = null, int
         String(app.privilegeLevel || "normal").slice(1));
       const profile = t("mode" + String(app.installMode || "isolation")[0].toUpperCase() +
         String(app.installMode || "isolation").slice(1));
+      const canChangeProfile = app.distribution === "user" &&
+        app.ownerUid === activeOwnerUid && app.baseImage !== true &&
+        app.systemPackage !== true && app.protected !== true;
+      const profileControl = canChangeProfile ? [node("Select", {
+        label: t("privilegeLevelLabel"),
+        value: ["normal", "privileged", "root"].includes(app.privilegeLevel)
+          ? app.privilegeLevel : "normal",
+        fieldKey: "app-profile:" + ref,
+        anchorId: "profile:" + app.id,
+        disabled: busy || repositoryBusy,
+        options: [
+          { value: "normal", label: t("privilegeNormal") },
+          { value: "privileged", label: t("privilegePrivileged") },
+          { value: "root", label: t("privilegeRoot") }
+        ]
+      })] : [];
       return Card(
         icon.glyph + "  " + app.name,
         app.id + " · " + app.version,
         packageType + " · " + category + " · " + location + " · " + privilege + " · " + profile + fileSummary +
           (app.protected === true ? " · " + t("protectedSystemComponent") : ""),
-        actions
+        [...profileControl, ...actions]
       );
     }) : [Card(t("installed"), "", t("noPackages"))];
 
@@ -642,28 +663,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
           Button(t("confirmUninstall"), "confirm-uninstall", pendingUninstall.ref, "tonal", busy)
         ])
       ])] : []),
-      ...(pendingAction ? [AnchoredDialog({
-        anchorId: pendingAction.anchorId,
-        title: t(["privileged-install", "privileged-update"].includes(pendingAction.type) ? "privilegedInstallTitle" : "confirmActionTitle"),
-        body: pendingAction.type === "store-install"
-          ? t("storeInstallWarning", { name: pendingAction.name, version: pendingAction.version,
-              destination: t(pendingAction.systemPackage ? "systemDistribution" : "userDistribution") })
-          : pendingAction.type === "privileged-install"
-            ? t("privilegedInstallWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)) })
-          : pendingAction.type === "privileged-update"
-            ? t("privilegedProfileChangeWarning", { mode: t("mode" + pendingAction.mode[0].toUpperCase() + pendingAction.mode.slice(1)), privilege: t("privilege" + privilegeLevel[0].toUpperCase() + privilegeLevel.slice(1)) })
-          : pendingAction.type === "move"
-            ? (pendingAction.targetDistribution === "system"
-              ? t("moveToSystemWarning", { name: pendingAction.name })
-              : t("moveToUserWarning", { name: pendingAction.name }))
-            : t("updateWarning", { name: pendingAction.name, version: pendingAction.version }),
-        placement: "auto"
-      }, [
-        Row([
-          Button(t("cancel"), "cancel-action", "", "text"),
-          Button(t("confirmAction"), "confirm-action", pendingAction.appRef || "", "filled", busy)
-        ])
-      ])] : [])
+      ...(pendingAction ? [pendingActionDialog()] : [])
     ];
     children.push(bottomNavigation());
     await renderSurface(children);
@@ -813,6 +813,43 @@ export async function mountInstaller(root, { core, session, activity = null, int
     await render();
   }
 
+  async function applyAppProfile(appRef, nextPrivilegeLevel, privilegeConfirmed = false) {
+    if (busy) return;
+    const app = getPackage(appRef);
+    if (!app || app.distribution !== "user" || app.ownerUid !== activeOwnerUid ||
+        app.baseImage === true || app.systemPackage === true || app.protected === true ||
+        !["normal", "privileged", "root"].includes(nextPrivilegeLevel)) return;
+    const nextInstallMode = nextPrivilegeLevel === "root" ? "root" :
+      nextPrivilegeLevel === "privileged" ? "elevated" : "isolation";
+    if (app.privilegeLevel === nextPrivilegeLevel &&
+        (app.installMode || "isolation") === nextInstallMode) {
+      await render();
+      return;
+    }
+
+    busy = true;
+    message = t("updatingProfile", { name: app.name });
+    try {
+      await render();
+      const result = await core.kernel.router.process(session, "system.app-manager", {
+        action: "security-profile",
+        appId: app.id,
+        distribution: "user",
+        installMode: nextInstallMode,
+        privilegeLevel: nextPrivilegeLevel,
+        privilegeConfirmed: privilegeConfirmed === true
+      });
+      const privilege = t("privilege" + result.privilegeLevel[0].toUpperCase() +
+        result.privilegeLevel.slice(1));
+      message = t("profileUpdatedMessage", { name: result.name || app.name, privilege });
+    } catch (error) {
+      message = t("updateError", { error: error?.message || error });
+    } finally {
+      busy = false;
+      await refreshInventoryAndRender().catch(showError);
+    }
+  }
+
   async function performMoveApp(appRef, targetDistribution) {
     if (busy) return;
     const app = getPackage(appRef);
@@ -852,6 +889,8 @@ export async function mountInstaller(root, { core, session, activity = null, int
       await confirmRepositoryUpdate(action.appRef);
     } else if (action.type === "store-install") {
       await installFromStore(action.packageId);
+    } else if (action.type === "app-profile") {
+      await applyAppProfile(action.appRef, action.privilegeLevel, true);
     }
   }
 
@@ -905,6 +944,37 @@ export async function mountInstaller(root, { core, session, activity = null, int
       privilegeLevel = ["normal", "privileged", "root"].includes(event.target.value)
         ? event.target.value : "normal";
       render().catch(showError);
+    } else if (field?.startsWith("app-profile:")) {
+      const appRef = field.slice("app-profile:".length);
+      const app = getPackage(appRef);
+      const nextPrivilegeLevel = ["normal", "privileged", "root"].includes(event.target.value)
+        ? event.target.value : "normal";
+      if (!app || app.distribution !== "user" || app.ownerUid !== activeOwnerUid ||
+          app.baseImage === true || app.systemPackage === true || app.protected === true) {
+        render().catch(showError);
+        return;
+      }
+      const levels = ["normal", "privileged", "root"];
+      const currentLevel = levels.includes(app.privilegeLevel) ? app.privilegeLevel : "normal";
+      if (nextPrivilegeLevel === currentLevel) {
+        render().catch(showError);
+        return;
+      }
+      const nextMode = nextPrivilegeLevel === "root" ? "root" :
+        nextPrivilegeLevel === "privileged" ? "elevated" : "isolation";
+      if (levels.indexOf(nextPrivilegeLevel) > levels.indexOf(currentLevel)) {
+        pendingAction = {
+          type: "app-profile",
+          appRef,
+          name: app.name,
+          privilegeLevel: nextPrivilegeLevel,
+          mode: nextMode,
+          anchorId: "profile:" + app.id
+        };
+        render().catch(showError);
+      } else {
+        applyAppProfile(appRef, nextPrivilegeLevel, false).catch(showError);
+      }
     }
   };
 

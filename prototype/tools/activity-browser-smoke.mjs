@@ -150,18 +150,21 @@ try {
     "const parentEnglish=events.some(item=>item.type==='BAKLAVA_ACTIVITY_SMOKE_PARENT_LOCALE'&&item.locale==='en'&&item.label==='Embedded screen');" +
     "if(!targetEnglish||!parentEnglish)throw new Error('Live locale update did not reach both parent and embedded screen: '+JSON.stringify(events));" +
     "const surfaceId=surface.dataset.activitySurface;" +
-    "if(typeof parentWindowCleanup!=='function')throw new Error('Parent window did not register child activity cleanup');" +
-    "await parentWindowCleanup();" +
+    "if(typeof parentMount.handleBack!=='function')throw new Error('Mounted Activity did not expose its supervisor-owned Back bridge');" +
+    "const backHandled=await parentMount.handleBack();" +
+    "if(backHandled!==true)throw new Error('System Back did not close the active embedded Activity: '+JSON.stringify(parentMount.lastBackResult||null));" +
+    "if(parentRoot.querySelector('[data-activity-surface]')||live.has('smoke-child-1'))throw new Error('System Back left the embedded Activity mounted');" +
     "await parentMount();" +
     "await new Promise(resolve=>setTimeout(resolve,120));" +
     "const disposed=!parentRoot.querySelector('[data-activity-surface]')&& !live.has('smoke-child-1');" +
     "if(!disposed)throw new Error('Parent disposal did not terminate its embedded activity');" +
     "const disposedEvents=window.__baklavaActivitySmokeEvents.slice();" +
     "parentRoot.remove();window.removeEventListener('message',listener);delete window.__baklavaActivitySmokeEvents;" +
-    "return {surfaceId,childSandboxState:childFrame.dataset.sandboxState,events,disposed,disposedEvents};" +
+    "return {surfaceId,childSandboxState:childFrame.dataset.sandboxState,backHandled,backResult:parentMount.lastBackResult,events,disposed,disposedEvents};" +
     "})()";
   const result = await evaluate(expression);
   assert.equal(result.disposed, true);
+  assert.equal(result.backHandled, true);
   assert.ok(result.events.some(item => item.type === "BAKLAVA_ACTIVITY_SMOKE_TARGET_LOCALE" && item.locale === "en"));
   assert.ok(result.events.some(item => item.type === "BAKLAVA_ACTIVITY_SMOKE_PARENT_LOCALE" && item.locale === "en"));
   if (exceptions.length) throw new Error("Browser exceptions: " + JSON.stringify(exceptions));

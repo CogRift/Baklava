@@ -25,7 +25,7 @@ const CONTRACTS = Object.freeze({
     "beginWrite", "writeChunk", "commitWrite", "abortWrite", "unlink", "rename",
     "list", "stat", "lstat", "mkdir", "rmdir", "symlink", "readlink", "mkfifo", "fsync"],
   design: [
-    "render", "openPopup", "openDialog", "updatePopup", "closePopup",
+    "render", "openPopup", "openDialog", "updatePopup", "closePopup", "back", "canGoBack",
     "createEditorField", "attachEditorField", "releaseEditorField",
     "release", "releaseSession", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"
   ],

@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.audio-nodes",
   "name": "Ноды аудиообработки",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "execution_model": "main",
   "description": "Фоновая активность регистрирует ноды обработки и системного вывода звуковых сигналов в Toolbox.",
   "requested": [

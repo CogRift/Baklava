@@ -20,6 +20,21 @@ This is a development server, not an internet-facing deployment. Do not forward 
 
 The runtime supports both HTTP and HTTPS. On HTTP it uses the local CryptoProvider fallback: SHA-256 and HMAC-SHA-256 are implemented in JavaScript, Ed25519 package signatures are verified by the locally vendored TweetNaCl implementation, and random values still come exclusively from the browser CSPRNG (`crypto.getRandomValues`). If a cryptographically secure random source is unavailable, boot fails closed. When native WebCrypto is unavailable, the Kernel deliberately selects the non-persistent in-memory state adapter rather than storing extractable fallback key material in IndexedDB; app registry/grants/migration state therefore do not survive a reload in that mode. HTTPS and localhost use native WebCrypto and IndexedDB durable state where available. HTTP does not encrypt network traffic and is intended only for trusted local development networks; use HTTPS on untrusted networks.
 
+## Build and sign BAP packages
+
+From the repository root, use the unified build commands:
+
+```sh
+npm run build:apps       # compare/sign changed ordinary apps from test-apps/
+npm run build:system     # rebuild signed system BAPs and both package indexes
+npm run build            # run both build stages
+npm run verify:packages  # verify Ed25519 signatures in releases/ and system-packages/
+```
+
+`build:apps` skips byte-identical releases. If app sources change without a version bump and the current version is already published, it automatically increments the patch version in `manifest.json`; it never overwrites a different archive for an existing version. Major/minor upgrades should be set explicitly. `build:system` uses the versions in `modules/system-package-manifests.js` and only rewrites package/index files when their bytes or catalogue entries actually change.
+
+The default signing key is `~/.config/baklava/keys/dev-publisher-private.pem`; override it with `BAKLAVA_BAP_PRIVATE_KEY`. The key must be Ed25519, remain outside the repository and have restrictive filesystem permissions. Post-build verification is mandatory; the builder fails if the archive cannot be re-read and its signature verified.
+
 ## Tests
 
 ```sh
@@ -99,7 +114,7 @@ This does not provide a native mounted POSIX filesystem, hardware-backed master 
 
 ## User-scoped filesystem (0.8.0)
 
-The Kernel-owned core.fs facade uses app-relative paths such as profiles/settings.json. App code never supplies /users/<uid>/... physical paths. The Kernel constructs the UID/app namespace, applies path/encoded-separator/traversal checks and verifies the relevant capability at every syscall. files.user.read and files.user.write are separate grants scoped to {path: "app-data", mode: "read"|"write"}.
+The Kernel-owned core.fs facade uses app-relative paths such as profiles/settings.json. App code never supplies /users/<uid>/... physical paths. The Kernel constructs the UID/app namespace, applies path/encoded-separator/traversal checks and verifies the relevant capability at every syscall. Own app-data access follows the authenticated package identity and requires no separately requestable grant.
 
 Regular file contents and signed node metadata are persisted via the shared Durable State Store under per-user/per-app keys. Records are SHA-256 hashed and HMAC sealed; invalid entries are quarantined. rename commits the full source/destination record set atomically before publishing the new in-memory tree. The API includes files, explicit directories, symlinks restricted to the same app data root, FIFO nodes, stat/lstat, list, unlink/rmdir and fsync. Limits are 16 MiB per file, 64 MiB total per user/app and 1024 filesystem nodes.
 

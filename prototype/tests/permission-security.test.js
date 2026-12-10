@@ -101,7 +101,6 @@ test("an installed app cannot create a request for a capability absent from its 
   try {
     const { session } = await installApp(env, {
       id: "redteam.permission.undeclared",
-      requested: ["files.user.read"]
     });
 
     assert.throws(

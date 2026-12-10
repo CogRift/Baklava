@@ -1,38 +1,64 @@
-# Baklava OS — исходный проект
+# Baklava Micro-OS
 
-## Структура
+Baklava is a browser-hosted micro-OS/runtime prototype. The active implementation is maintained in `prototype/`; the retired standalone shell is not part of the executable project.
 
-- index.html — страница разработки с исходными CSS и ES-модулями.
-- src/dom/ — отдельные HTML-фрагменты: загрузка, статус-бар, рабочий стол, панель задач, окна, шторка, лаунчер и системные диалоги.
-- src/styles/ — стили, разделённые по слоям интерфейса.
-- src/scripts/core/ — ядро, состояние, системный API, файловая система, темы и анимации.
-- src/scripts/desktop/ — рабочий стол, перетаскивание и оконный менеджер.
-- src/scripts/panels/ — быстрые настройки и уведомления.
-- src/scripts/apps/ — реестр приложений, Intent API и встроенные приложения.
-- src/scripts/platform/ — загрузка ОС, часы, батарея и стартовая инициализация.
-- tools/build.cjs — сборка автономного HTML без внешних зависимостей.
-- dist/baklava stable.html — собранная автономная версия.
+## Repository map
 
-## Разработка
+- `spec.md` — canonical project specification and source of truth.
+- `SPEC.md` — approved Phase 6 architecture addendum.
+- `SPEC-COMPLIANCE.md` — implementation status and verification evidence.
+- `prototype/` — the only active runnable runtime.
+  - `modules/` — Kernel-facing services, Router, VDOM, APIs and runtime modules.
+  - `priv-app/` — privileged system application/service sources.
+  - `system-packages/` — signed system base-image `.bap` packages and index.
+  - `test-apps/` — ordinary app sources and manifests.
+  - `releases/` — immutable, publisher-signed app releases.
+  - `repository/` — app/system package catalogue exposed by the development server.
+  - `tests/` — unit and integration tests.
+  - `tools/` — package builders, signature verification and browser smoke tests.
+  - `vendor/` — locally vendored dependencies; no runtime CDN dependency.
 
-Запустить локальный сервер в каталоге проекта:
+## Run
 
-    npm run dev
+```sh
+npm run dev
+```
 
-Открыть http://localhost:8080/. ES-модули браузера нельзя надёжно запускать напрямую через file://, поэтому для разработки используется локальный HTTP-сервер.
+Or run `./run.sh` from `prototype/`. The development server listens on HTTP port `8765` and HTTPS port `8766` by default. It is intended for trusted local-network development, not direct internet exposure.
 
-После изменений собрать автономную версию:
+## Build and sign packages
 
-    npm run build
+The publisher's Ed25519 private key must be available outside the repository at:
 
-Команда обновляет baklava stable.html в корне и копию в dist/. Корневой файл можно открывать напрямую как раньше.
+```text
+~/.config/baklava/keys/dev-publisher-private.pem
+```
 
-Проверка:
+Set `BAKLAVA_BAP_PRIVATE_KEY` to use another key path. Keep the key private (mode `0600`) and never commit or bundle it.
 
-    npm run check
+```sh
+npm run build:apps       # rebuild/sign changed ordinary apps from prototype/test-apps
+npm run build:system     # rebuild/sign system packages and regenerate both indexes
+npm run build            # run both stages
+npm run verify:packages  # verify every release and system-package Ed25519 signature
+```
 
-## Архитектурный контракт
+The app builder compares source files with the current signed release. Unchanged apps are skipped. When source content changes while the current version already exists, the builder increments the patch version in that app's `manifest.json`, creates a new immutable `.bap` release and verifies its signature. It never silently overwrites a different package published under an existing version. Major/minor changes can be set explicitly in the manifest before building. System-package versions are controlled by `prototype/modules/system-package-manifests.js`; changed system payloads are rebuilt in place as part of the signed base image.
 
-Каждая подсистема экспортирует две функции: registerX(ctx) объявляет функции и классы сервиса, initializeX(ctx) связывает DOM и запускает обработчики. Модуль core/kernel.js управляет жизненным циклом: проверяет уникальность модулей, разрешает зависимости, выявляет циклы, регистрирует объявления всех подсистем и только после этого запускает их инициализацию. Все подсистемы получают единый объект ядра ctx; состояние доступно как ctx.state, системные компоненты — через ctx.SystemAPI.
+The system builder writes files atomically and leaves byte-identical package archives and unchanged indexes untouched. `repository/index.json` is regenerated from the signed app releases and system packages.
 
-Встроенное приложение добавляется отдельным файлом в src/scripts/apps/builtin/ и подключается в builtin/index.js.
+## Verify
+
+```sh
+npm run check
+npm test
+npm run verify
+```
+
+Browser smoke tests are available with `npm run verify:browser`; they require the browser session described in `prototype/README.md`.
+
+## Project rules
+
+The implementation must follow `spec.md` and the Phase 6 additions in `SPEC.md`. Keep the Kernel, app services and applications in their separate execution/security boundaries. Application packages remain `.bap` archives. No browser CDN or direct app-level network/hardware access is introduced.
+
+The repository intentionally excludes local certificates, private signing keys, runtime state, dependency folders, scratch artifacts and backup archives. Backups belong outside the repository; signed BAP releases are versioned project assets and remain in Git.

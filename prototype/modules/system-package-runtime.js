@@ -109,7 +109,7 @@ export function createSystemPackageRuntime({
   }
 
   async function createBundle(appId) {
-    const paths = await systemServices.listInstalledCodeFiles(appId);
+    const paths = await systemServices.listInstalledCodeFiles(appId, "system", "system");
     if (!Array.isArray(paths) || paths.length < 1 || paths.length > 1000) {
       throw new Error("System package code file inventory is invalid: " + appId);
     }
@@ -133,7 +133,7 @@ export function createSystemPackageRuntime({
       if (!fileSet.has(path)) return Promise.reject(new Error("System package module is missing: " + path));
       const nextAncestry = [...ancestry, path];
       const task = (async () => {
-        const content = await systemServices.readInstalledModule(appId, path);
+        const content = await systemServices.readInstalledModule(appId, path, "system", "system");
         const source = String(content);
         bytes += new TextEncoder().encode(source).byteLength;
         let url;

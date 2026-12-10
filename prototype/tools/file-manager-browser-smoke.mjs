@@ -203,6 +203,9 @@ try {
     };
     const root=document.createElement('div');root.id='baklava-files-browser-smoke';root.style.cssText='position:fixed;left:8px;top:8px;width:900px;height:680px;overflow:auto;z-index:999999;background:#111';document.body.append(root);
     attachUx(fixture,root);
+    const appStyles=document.createElement('style');
+    appStyles.textContent=await (await fetch('/test-apps/com.baklava.files/assets/style.css')).text();
+    document.head.append(appStyles);
     const disposeFiles=await mountFiles(root,{core:fixture.core});
     await until(()=>root.querySelectorAll('.files-entry').length===3,'initial home directory listing');
     const uxRoot=root.querySelector('.baklava-ux-layout[data-template="split.horizontal"]');
@@ -217,12 +220,22 @@ try {
     if(!(ratioAfter>ratioBefore))throw new Error('UX split divider did not resize with pointer movement');
     root.style.width='500px';window.dispatchEvent(new Event('resize'));await wait(35);
     if(uxRoot.dataset.adaptiveMode!=='vertical')throw new Error('Narrow Files window did not switch the UX split to vertical');
+    const mobileStart=uxRoot.querySelector('[data-ux-slot="start"]');
+    const mobileEnd=uxRoot.querySelector('[data-ux-slot="end"]');
+    if(getComputedStyle(mobileStart).display==='none'||getComputedStyle(mobileEnd).display!=='none')
+      throw new Error('Mobile Files must occupy the full app surface while the editor is closed');
     root.style.width='900px';window.dispatchEvent(new Event('resize'));await wait(35);
     if(uxRoot.dataset.adaptiveMode!=='horizontal')throw new Error('Wide Files window did not restore the horizontal UX split');
     const textRow=root.querySelector('[data-path="home/notes.txt"]');
     textRow.dispatchEvent(new MouseEvent('click',{bubbles:true}));
     textRow.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
     await until(()=>root.querySelector('.files-editor-activity-text'),'embedded editor activity');
+    root.style.width='500px';window.dispatchEvent(new Event('resize'));await wait(35);
+    const mobileReturn=uxRoot.querySelector('.files-mobile-return');
+    if(!uxRoot.classList.contains('is-editor-active')||getComputedStyle(mobileStart).display!=='none'||
+        getComputedStyle(mobileEnd).display==='none'||mobileReturn.hidden)
+      throw new Error('Mobile editor must occupy the full app surface and expose a return-to-files control');
+    root.style.width='900px';window.dispatchEvent(new Event('resize'));await wait(35);
     const textarea=root.querySelector('.files-editor-activity-text');
     if(textarea.value!=='first line\\n')throw new Error('Editor received the wrong file content');
     textarea.value='saved through embedded activity\\n';
@@ -259,6 +272,15 @@ try {
     fixture.emit('baklava:design-action',{action:'files-dialog-ok'});
     await until(()=>embeddedDisposals===1,'confirmed editor disposal');
     await wait(25);
+    root.style.width='500px';window.dispatchEvent(new Event('resize'));await wait(35);
+    if(uxRoot.classList.contains('is-editor-active')||mobileReturn.hidden||
+        getComputedStyle(mobileStart).display==='none'||getComputedStyle(mobileEnd).display!=='none') {
+      // A hidden return control is expected once the editor has been dismissed.
+      if(!mobileReturn.hidden) throw new Error('Mobile return control remained visible after editor close');
+      if(getComputedStyle(mobileStart).display==='none'||getComputedStyle(mobileEnd).display!=='none')
+        throw new Error('Closing the mobile editor did not restore the full-screen file list');
+    }
+    root.style.width='900px';window.dispatchEvent(new Event('resize'));await wait(35);
     imageRow.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
     await until(()=>root.querySelector('.files-media-image'),'image preview');
 

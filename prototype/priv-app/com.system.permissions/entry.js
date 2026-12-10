@@ -276,7 +276,7 @@ export async function mountPermissions(root, { core, session }) {
         Button(t("cancel"), "cancel-security-mode", app.id, "text"),
         Button(t("confirmSecurityMode"), "confirm-security-mode", app.id, "filled")
       ])]);
-      securityPopup = await core.design.openDialog(tree, root, session, {
+      securityPopup = await core.ux.openDialog(tree, {
         dismissOnEscape: true,
         dismissOnOutside: false
       });

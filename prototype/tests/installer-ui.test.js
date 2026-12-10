@@ -363,6 +363,72 @@ test("App Manager checks the live repository and applies a confirmed signed upda
   }
 });
 
+test("App Manager discovers and applies a signed Files update for an installed Root-profile User package", async () => {
+  const oldBytes = await readFile(new URL("../releases/com.baklava.files-1.0.16.bap", import.meta.url));
+  const candidateBytes = await readFile(new URL("../releases/com.baklava.files-1.0.17.bap", import.meta.url));
+  const candidate = new Blob([candidateBytes], { type: "application/vnd.baklava.app+zip" });
+  Object.defineProperty(candidate, "name", { value: "com.baklava.files-1.0.17.bap" });
+  const oldPackage = new Blob([oldBytes], { type: "application/vnd.baklava.app+zip" });
+  Object.defineProperty(oldPackage, "name", { value: "com.baklava.files-1.0.16.bap" });
+  const harness = await createInstallerHarness({ beforeMount: async ({ env, documentRef }) => {
+    await env.core.installer.install(oldPackage, true, {
+      mode: "root", distribution: "user", ownerUid: "local",
+      privilegeLevel: "root", privilegeConfirmed: true
+    });
+    const catalogue = {
+      schema: "baklava-bap-repository-v1",
+      packages: [{
+        id: "com.baklava.files", name: "Baklava Files",
+        description: "Secure user file manager for Baklava OS.", category: "productivity",
+        version: "1.0.17", filename: "com.baklava.files-1.0.17.bap",
+        url: "/releases/com.baklava.files-1.0.17.bap", systemPackage: false
+      }]
+    };
+    documentRef.defaultView.fetch = async url => {
+      if (String(url).endsWith("/repository/index.json")) {
+        return { ok: true, status: 200, json: async () => catalogue };
+      }
+      if (String(url).endsWith("/releases/com.baklava.files-1.0.17.bap")) {
+        return { ok: true, status: 200, blob: async () => candidate };
+      }
+      return { ok: false, status: 404 };
+    };
+  } });
+  try {
+    const { env, root } = harness;
+    const installed = env.core.installer.listPackages("local").find(item =>
+      item.id === "com.baklava.files" && item.distribution === "user");
+    assert.equal(installed?.version, "1.0.16");
+    assert.equal(installed?.installMode, "root");
+    assert.equal(installed?.privilegeLevel, "root");
+
+    const check = findElement(root, item => item.dataset?.action === "check-updates");
+    assert.ok(check);
+    dispatchRoot(root, "click", check);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.match(root.textContent, /Доступно обновлений: 1/);
+
+    const updateButton = findElement(root, item => item.dataset?.action === "update-repository" &&
+      item.dataset?.appId?.includes("com.baklava.files"));
+    assert.ok(updateButton, "Root-profile Files must be matched to its repository update");
+    dispatchRoot(root, "click", updateButton);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const confirm = findElement(root, item => item.dataset?.action === "confirm-action");
+    assert.ok(confirm);
+    dispatchRoot(root, "click", confirm);
+    await new Promise(resolve => setTimeout(resolve, 220));
+
+    const updated = env.core.installer.listPackages("local").find(item =>
+      item.id === "com.baklava.files" && item.distribution === "user");
+    assert.equal(updated?.version, "1.0.17");
+    assert.equal(updated?.installMode, "root", "package update must preserve Root execution profile");
+    assert.equal(updated?.privilegeLevel, "root", "package update must preserve Root privilege level");
+    assert.match(root.textContent, /Обновлено: Baklava Files 1\.0\.17\./);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("Installer can promote an already installed User app from Normal to Privileged without reinstalling its data", async () => {
   let packageFile;
   let installed;
@@ -411,6 +477,57 @@ test("Installer can promote an already installed User app from Normal to Privile
       appId: installed.id, uid: "local", packageDistribution: "user", sandboxMode: "standard"
     });
     assert.equal(env.kernel.requestGrant(session, "system.app-inventory.read").status, "pending");
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("installed app privilege can be changed directly from its inventory card without selecting a BAP", async () => {
+  const appId = "ui.profile.direct-change";
+  const harness = await createInstallerHarness({
+    beforeMount: async ({ env }) => {
+      const file = await createDemoBap(env.systemServices, {
+        id: appId, name: "Direct profile change", version: "1.0.0", requested: []
+      });
+      await env.core.installer.install(file, true, {
+        mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal"
+      });
+    }
+  });
+  try {
+    const { env, root } = harness;
+    const field = "app-profile:user|local|" + appId;
+    const findProfile = () => findElement(root, item => item.dataset?.graphField === field);
+    const choose = async (value, needsConfirmation) => {
+      const select = findProfile();
+      assert.ok(select, "the installed user app exposes its privilege selector");
+      select.value = value;
+      assert.equal(select.dataset.graphField, field);
+      assert.ok(root.listeners.get("change")?.length, "the Package Manager change handler is registered");
+      dispatchRoot(root, "change", select);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (needsConfirmation) {
+        assert.match(root.textContent, /Профиль уже установленного приложения будет изменён/,
+          "raising privilege requires the explicit warning");
+        const confirm = findElement(root, item => item.dataset?.action === "confirm-action");
+        assert.ok(confirm, "the warning has a working confirmation action");
+        dispatchRoot(root, "click", confirm);
+        await new Promise(resolve => setTimeout(resolve, 120));
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+      const updated = env.core.installer.listPackages("local").find(item => item.id === appId);
+      assert.equal(updated?.privilegeLevel, value);
+      assert.equal(updated?.installMode,
+        value === "root" ? "root" : value === "privileged" ? "elevated" : "isolation");
+    };
+
+    await choose("privileged", true);
+    await choose("root", true);
+    await choose("privileged", false);
+    await choose("normal", false);
+    assert.match(root.textContent, /Профиль приложения Direct profile change изменён на Обычный/,
+      "the direct profile operation reports its completed downgrade");
   } finally {
     await harness.dispose();
   }

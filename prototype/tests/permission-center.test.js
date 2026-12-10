@@ -17,6 +17,8 @@ test("Permission Center declares every ordinary-app permission exactly once", ()
   assert.deepEqual([...manifest.requested].sort(), [...APP_PERMISSION_IDS].sort());
   assert.deepEqual(APP_PERMISSIONS.map(item => item.id).sort(), [...APP_PERMISSION_IDS].sort());
   assert.equal(new Set(manifest.requested).size, manifest.requested.length);
+  assert.equal(APP_PERMISSION_IDS.includes("files.user.read"), false);
+  assert.equal(APP_PERMISSION_IDS.includes("files.user.write"), false);
 });
 
 test("Permission Center lists all system-only permissions without requesting them", () => {
@@ -28,12 +30,6 @@ test("Permission Center lists all system-only permissions without requesting the
 test("Permission Center builds exact scoped grants for audio and app storage", () => {
   assert.deepEqual(createPermissionScope("audio.out.speaker"), {
     path: "audio.out.speaker"
-  });
-  assert.deepEqual(createPermissionScope("files.user.read"), {
-    path: "app-data", mode: "read"
-  });
-  assert.deepEqual(createPermissionScope("files.user.write"), {
-    path: "app-data", mode: "write"
   });
 });
 

@@ -80,7 +80,7 @@ The embedded editor supports UTF-8 text and editable HEX mode for binary files. 
 
 The Root boundary is the mounted VFS, not every internal object store: Kernel security records and publisher-signed BAP package blobs remain integrity-protected and are not raw writable VFS mounts. To change application package source, build and sign a new BAP. Existing data/storage budgets (including per-user/app quotas) remain enforced independently of Root authorization.
 
-The manifest also requests `ui.design`. The capability-gated sandbox bridge exposes system-owned `core.design.openDialog/openPopup/updatePopup/closePopup` and semantic action/change/dismiss events. All prompts for file creation, rename, delete and replacement are rendered by the system Design service. Installed-app inventory is a separate read-only service and does not grant `system.app-manager` install/uninstall operations.
+The manifest also requests `ui.design`. The capability-gated sandbox bridge exposes system-owned `core.ux.openDialog/openPopup/updatePopup/closePopup` and semantic action/change/dismiss events. All prompts for file creation, rename, delete and replacement are rendered by the system Design service. Installed-app inventory is a separate read-only service and does not grant `system.app-manager` install/uninstall operations.
 
 Build the standalone, publisher-signed release:
 

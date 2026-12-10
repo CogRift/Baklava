@@ -53,7 +53,25 @@ test("Baklava Files declares two Activities and an opaque, tightly validated edi
   assert.equal(Object.hasOwn(editorActivity.inputSchema.properties, "path"), false);
   assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
   assert.equal(editorActivity.inputSchema.properties.binary.type, "boolean");
-  assert.equal(sourceManifest.version, "1.0.15");
+  assert.equal(sourceManifest.version, "1.0.18");
+  assert.match(await readFile(join(appRoot, "code/main.js"), "utf8"),
+    /systemLocationButton\.hidden = session\?\.isPrivApp !== true/,
+    "Files must not offer absolute VFS root navigation to a non-privileged session");
+  const mainSource = await readFile(join(appRoot, "code/main.js"), "utf8");
+  assert.match(mainSource, /const visibleItems = Array\.isArray\(listed\) \? listed : \[\]/,
+    "directory enumeration must not silently truncate large Root directories");
+  assert.doesNotMatch(mainSource, /listed\.slice\(0, MAX_TREE_ITEMS\)/,
+    "the UI must not impose an arbitrary per-directory listing cap");
+  assert.match(mainSource, /Keep the listed node visible and mark its size unknown/,
+    "one failed stat must not hide otherwise readable siblings");
+  assert.match(mainSource, /files-ux-layout/);
+  assert.match(mainSource, /is-editor-active/);
+  assert.match(mainSource, /files-mobile-return/,
+    "narrow layouts must provide an explicit return-to-files control");
+  const styles = await readFile(join(appRoot, "assets/style.css"), "utf8");
+  assert.match(styles, /@media \(max-width: 900px\)[\s\S]*?files-ux-layout\[data-adaptive-mode="vertical"\]\.is-editor-active/,
+    "mobile UX must use a full-screen destination instead of a cramped two-pane split");
+  assert.match(styles, /files-mobile-return/);
   assert.deepEqual(sourceManifest.defaultRoles, ["text-editor"]);
   assert.deepEqual(editorActivity.defaultRoles, ["text-editor"]);
 });
@@ -116,10 +134,10 @@ test("ordinary repository catalogue contains the signed current Baklava Files re
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.15");
+  assert.equal(item.version, "1.0.18");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.files-1.0.15.bap");
-  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.files-1.0.15.bap", import.meta.url))]));
+  assert.equal(item.url, "/releases/com.baklava.files-1.0.18.bap");
+  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.files-1.0.18.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
-  assert.equal(manifest.version, "1.0.15");
+  assert.equal(manifest.version, "1.0.18");
 });

@@ -83,7 +83,7 @@ test("signed system package workerEntry is restricted to package-owned code modu
   }
 });
 
-test("signed system packages cannot bootstrap sensitive input capture", () => {
+test("signed system packages cannot use bootstrap to mint app-window input grants", () => {
   const entries = validEntries({
     requested: ["input.events"],
     system: {

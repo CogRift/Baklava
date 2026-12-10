@@ -224,16 +224,49 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
         }
       }
       const surfaces = new Set();
+      let resizeFrame = null;
       const resize = () => {
+        if (disposed) return;
         const rect = element.getBoundingClientRect();
-        element.dataset.adaptiveMode = adaptiveMode({
+        const mode = adaptiveMode({
           template: spec.template, width: rect.width, height: rect.height, breakpoint: spec.breakpoint
         });
-        if (divider) divider.setAttribute("aria-orientation", element.dataset.adaptiveMode === "vertical" ? "horizontal" : "vertical");
+        // Avoid needless style invalidation from writing the same attribute on
+        // every ResizeObserver delivery. A mode change can itself reflow grid
+        // children, so the observer callback below never applies it inline.
+        if (element.dataset.adaptiveMode !== mode) element.dataset.adaptiveMode = mode;
+        if (divider) {
+          const orientation = mode === "vertical" ? "horizontal" : "vertical";
+          if (divider.getAttribute("aria-orientation") !== orientation) {
+            divider.setAttribute("aria-orientation", orientation);
+          }
+        }
         for (const child of children.values()) child.resize();
         for (const surface of surfaces) surface.update();
       };
-      const observer = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(resize) : null;
+      const cancelScheduledResize = () => {
+        if (resizeFrame === null) return;
+        if (typeof win?.cancelAnimationFrame === "function") win.cancelAnimationFrame(resizeFrame);
+        else win?.clearTimeout?.(resizeFrame);
+        resizeFrame = null;
+      };
+      const scheduleResize = () => {
+        if (disposed || resizeFrame !== null) return;
+        const apply = () => {
+          resizeFrame = null;
+          if (!disposed) resize();
+        };
+        if (typeof win?.requestAnimationFrame === "function") {
+          resizeFrame = win.requestAnimationFrame(apply);
+        } else if (typeof win?.setTimeout === "function") {
+          resizeFrame = win.setTimeout(apply, 0);
+        } else {
+          // Older/non-browser test hosts have no frame scheduler. The browser
+          // path always defers ResizeObserver writes to the next frame.
+          resize();
+        }
+      };
+      const observer = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(scheduleResize) : null;
       observer?.observe(element);
       const handle = {
         element,
@@ -315,6 +348,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
         },
         resize,
         async dispose() {
+          cancelScheduledResize();
           observer?.disconnect();
           for (const surface of [...surfaces]) await surface.dispose();
           for (const child of children.values()) await child.dispose();
@@ -325,6 +359,10 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
     };
     const handle = build(descriptor, true);
     root.append(handle.element);
+    // Establish the initial breakpoint after the layout has a real DOM box.
+    // Subsequent ResizeObserver deliveries are always deferred to an animation
+    // frame so this first synchronous measurement cannot create a RO loop.
+    handle.resize();
     owned.add(handle);
     return Object.freeze({
       element: handle.element,

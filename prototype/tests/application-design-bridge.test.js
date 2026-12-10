@@ -84,6 +84,12 @@ test("sandboxed apps build a serializable system EditorField semantic node", () 
     /children must be an array/);
 });
 
+test("sandboxed applications no longer receive the deprecated core.design popup alias", () => {
+  const source = sandboxDocument();
+  assert.doesNotMatch(source, /api\.design\s*=\s*api\.ux/);
+  assert.match(source, /api\.ux=facade\.api/);
+});
+
 test("sandbox UX facade exposes EditorField helpers without sending host objects through RPC", async () => {
   const source = await (await import("node:fs/promises")).readFile(
     new URL("../modules/application-sandbox.js", import.meta.url), "utf8");

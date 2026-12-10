@@ -1,4 +1,4 @@
-import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.4";
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.5";
 import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
 import { readBapArchive } from "./bap-archive.js";
 
@@ -300,7 +300,7 @@ export async function provisionSystemPackages({
     };
   };
 
-  const { provisionPreinstalledApps } = await import("./preinstalled-apps.js");
+  const { provisionPreinstalledApps } = await import("./preinstalled-apps.js?v=0.1.1");
   const stageOffset = { checking: 0.02, downloading: 0.18, verifying: 0.48, installing: 0.72, complete: 1, failed: 0.96 };
   const stageText = {
     checking: "Проверка установленной версии",

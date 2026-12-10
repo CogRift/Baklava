@@ -1,4 +1,4 @@
-import { encodeRtosEnvelope, decodeRtosEnvelope } from "./rtos-wire-format.js";
+import { encodeRtosEnvelope, decodeRtosEnvelope } from "./rtos-wire-format.js?v=0.9.11";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 

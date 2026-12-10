@@ -2,6 +2,10 @@ const encoder = new TextEncoder();
 const ROUTE_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const CAPABILITY_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_ROUTE_METADATA_BYTES = 16 * 1024;
+const WASM_PAGE_BYTES = 64 * 1024;
+const WASM_DATA_OFFSET = 1024;
+const MAX_MEMORY_PAGES = 4;
+const MAX_PAYLOAD_BYTES = MAX_MEMORY_PAGES * WASM_PAGE_BYTES - WASM_DATA_OFFSET;
 const SCHEDULING_CLASSES = new Set(["realtime", "interactive", "normal", "background"]);
 const FAILURE_POLICIES = new Set(["fail-closed", "bypass"]);
 const STATE_POLICIES = new Set(["stateless", "reconnect", "state-transfer"]);
@@ -37,8 +41,9 @@ function validateRouteDescriptor(descriptor) {
   const routePath = descriptor.routePath;
   const capability = descriptor.capability || routePath;
   const generation = Number(descriptor.generation);
-  const memoryPages = Number(descriptor.memoryPages ?? 1);
-  const maxPayloadBytes = Number(descriptor.maxPayloadBytes ?? 32 * 1024);
+  const maxPayloadBytes = Number(descriptor.maxPayloadBytes ?? 128 * 1024);
+  const minimumPages = Math.ceil((maxPayloadBytes + WASM_DATA_OFFSET) / WASM_PAGE_BYTES);
+  const memoryPages = Number(descriptor.memoryPages ?? minimumPages);
   const inputType = String(descriptor.inputType || "Any");
   const outputType = String(descriptor.outputType || "Any");
   const executionChannel = String(descriptor.executionChannel || "ExecutionSignal");
@@ -54,11 +59,11 @@ function validateRouteDescriptor(descriptor) {
   if (!Number.isSafeInteger(generation) || generation < 1) {
     throw new TypeError("Router thread generation must be a positive integer");
   }
-  if (!Number.isInteger(memoryPages) || memoryPages !== 1) {
-    throw new RangeError("Prototype Router threads are limited to one 64 KiB WASM page");
+  if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 || maxPayloadBytes > MAX_PAYLOAD_BYTES) {
+    throw new RangeError("Router thread payload limit must be within 1.." + MAX_PAYLOAD_BYTES + " bytes");
   }
-  if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 || maxPayloadBytes > 32 * 1024) {
-    throw new RangeError("Router thread payload limit must be within 1..32768 bytes");
+  if (!Number.isInteger(memoryPages) || memoryPages < minimumPages || memoryPages > MAX_MEMORY_PAGES) {
+    throw new RangeError("Router WASM memory must provide enough 64 KiB pages for its payload budget (maximum " + MAX_MEMORY_PAGES + ")");
   }
   if (!inputType || inputType.length > 128 || !outputType || outputType.length > 128) {
     throw new TypeError("Router thread input/output type is invalid");
@@ -87,7 +92,7 @@ function validateRouteDescriptor(descriptor) {
     schedulingClass,
     failurePolicy,
     statePolicy,
-    compilerVersion: String(descriptor.compilerVersion || "baklava-router-wasm-0.1.0")
+    compilerVersion: String(descriptor.compilerVersion || "baklava-router-wasm-0.2.0")
   });
 }
 
@@ -124,8 +129,8 @@ export function compileRouterThread(descriptor) {
     // function 1: a narrow trampoline to the Kernel IPC import
     ...section(3, [0x01, 0x00]),
 
-    // one memory page, maximum one page
-    ...section(5, [0x01, 0x01, 0x01, 0x01]),
+    // Bounded linear memory sized for the configured RTOS envelope.
+    ...section(5, [0x01, 0x01, ...encodeU32(metadata.memoryPages), ...encodeU32(metadata.memoryPages)]),
 
     // exports: memory and run (defined function index 1)
     ...section(7, [

@@ -1,13 +1,13 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T23:04:22.553Z",
+  "generatedAt": "2026-12-05T23:53:39.243Z",
   "packages": [
     {
       "id": "com.system.app-manager",
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.7",
+      "version": "0.2.8",
       "filename": "com.system.app-manager.bap",
       "url": "/system-packages/com.system.app-manager.bap",
       "systemPackage": true
@@ -37,7 +37,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.4",
+      "version": "0.2.6",
       "filename": "com.system.design.bap",
       "url": "/system-packages/com.system.design.bap",
       "systemPackage": true
@@ -77,7 +77,7 @@
       "name": "Application Installer",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.11",
+      "version": "0.2.13",
       "filename": "com.system.installer.bap",
       "url": "/system-packages/com.system.installer.bap",
       "systemPackage": true
@@ -107,7 +107,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "com.system.permissions.bap",
       "url": "/system-packages/com.system.permissions.bap",
       "systemPackage": true
@@ -157,7 +157,7 @@
       "name": "Громкость",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "filename": "com.system.volume.bap",
       "url": "/system-packages/com.system.volume.bap",
       "systemPackage": true

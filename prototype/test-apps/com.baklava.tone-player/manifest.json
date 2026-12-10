@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.tone-player",
   "name": "Тональный генератор",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "execution_model": "main",
   "description": "Запрашивает разрешение на аудиовыход и воспроизводит одну тестовую тональность.",
   "requested": [

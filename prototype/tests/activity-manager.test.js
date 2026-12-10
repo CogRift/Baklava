@@ -156,7 +156,7 @@ function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = 
   manager.registerPackage(packageOptions);
   return {
     manager, windows, registered, launched, pushedActivities, backProcesses, closedWindows, focusedWindows, childCleanups, terminated, mounted, localeUpdates, loadedEntries,
-    processDescriptors, targetSession,
+    processDescriptors, targetSession, packageOptions,
     get lastWindowClosed() { return lastWindowClosed; },
     documentRef: activityLayer.ownerDocument,
     caller: { appId: "com.consumer", uid: "local", processId: "consumer-process" },
@@ -213,7 +213,7 @@ test("desktop-style appId launch starts the declared main Activity and honors si
   assert.equal(env.launched[0].id, "com.target");
   assert.equal(env.launched[0].options.singleton, true);
   assert.equal(typeof env.launched[0].options.onRestart, "function");
-  const restartedOptions = env.launched[0].options.onRestart();
+  const restartedOptions = await env.launched[0].options.onRestart();
   assert.equal(restartedOptions.session.processId, "target-root");
   assert.deepEqual(restartedOptions.args, {
     activityId: "main",
@@ -223,6 +223,32 @@ test("desktop-style appId launch starts the declared main Activity and honors si
   assert.equal(typeof restartedOptions.onRestart, "function");
   assert.equal(typeof restartedOptions.onLastWindowClosed, "function");
   assert.equal(restartedOptions.singleton, true);
+});
+
+test("crashed-window restart re-resolves a package released after its last window closes", async () => {
+  const env = fixture();
+  let restartedSession = null;
+  env.manager.setPackageResolver(async appId => {
+    assert.equal(appId, "com.target");
+    restartedSession = { ...env.targetSession, processId: "target-root-restarted" };
+    env.packageOptions.session = restartedSession;
+    env.manager.registerPackage(env.packageOptions);
+  });
+  await env.manager.startActivity(env.caller, { appId: "com.target" });
+  const restart = env.launched[0].options.onRestart;
+
+  env.manager.unregisterPackage({ appId: "com.target", distribution: "user", ownerUid: "local" });
+  assert.equal(env.registered.has("com.target"), false,
+    "closing the failed window may release its idle package registration");
+
+  const options = await restart();
+  assert.equal(env.registered.has("com.target"), true,
+    "restart must restore the WindowManager registration before launch");
+  assert.equal(options.session, restartedSession,
+    "the replacement window must use the newly registered package runtime session");
+  assert.equal(options.session.processId, "target-root-restarted",
+    "the old app-container session was invalidated when the package was released");
+  assert.equal(options.args.activityId, "main");
 });
 
 test("system desktop icon launch dispatches ordinary apps through the Activity Manager API", async () => {
@@ -236,6 +262,8 @@ test("system desktop icon launch dispatches ordinary apps through the Activity M
   assert.match(source, /return await activityManager\.startActivity\(await resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
   assert.match(source, /createDesktopApi\(callerSession\)\.launch\("com\.system\.installer"\)/);
   assert.match(source, /const callerSession = activeDesktop\?\.session \|\| serviceSessions\.get\("com\.system\.defaults"\)/);
+  assert.match(source, /if \(!stillOpen\) return releaseInstalledApp\(record, null, \{ keepSourceCache: true \}\)/,
+    "WindowManager.close must await idle package teardown before Activity restart resolves a replacement runtime");
   assert.doesNotMatch(source, /const desktopApi = createDesktopApi\(\)/,
     "no system launch API may exist without a bound caller session");
   assert.match(source, /activityManager\.startActivity\(await resolveDesktopLauncherSession\(callerSession\), \{\s*appId: record\.id,\s*activityId: "main"/);
@@ -308,6 +336,22 @@ test("embedded Activity mounts as a separate surface and updates geometry throug
   assert.equal(removed.closed, true);
   assert.equal(env.mounted[0] && env.mounted.length, 1);
   assert.equal(env.terminated.length, 1);
+});
+
+test("system Back closes embedded child Activities in reverse launch order before leaving the parent", async () => {
+  const env = fixture();
+  const bounds = { x: 0, y: 0, width: 320, height: 240, viewportWidth: 1000, viewportHeight: 700 };
+  const first = await env.manager.embedActivity(env.caller,
+    { appId: "com.target", activityId: "details", data: { itemId: "first" } }, "first", bounds);
+  const second = await env.manager.embedActivity(env.caller,
+    { appId: "com.target", activityId: "details", data: { itemId: "second" } }, "second", bounds);
+
+  const firstBack = await env.manager.backActivity(env.caller);
+  assert.equal(firstBack.surfaceId, second.surfaceId);
+  assert.deepEqual(env.terminated.map(item => item.session.processId), ["child-2"]);
+  assert.equal(await env.manager.backActivity(env.caller).then(result => result.surfaceId), first.surfaceId);
+  assert.deepEqual(env.terminated.map(item => item.session.processId), ["child-2", "child-1"]);
+  assert.deepEqual(env.backProcesses, [], "the parent Activity remains mounted after embedded children close");
 });
 
 test("embedded Activities load lazy package modules before sandbox mounting", async () => {
@@ -666,6 +710,30 @@ test("shared system desktop screen resolves technical system UID and active user
   await screen.dispose();
 });
 
+
+test("desktop system Back consumes a popup or embedded screen without closing the desktop provider root", async () => {
+  const env = fixture({ multipleScreens: true });
+  const desktopRoot = env.documentRef.createElement("main");
+  const desktop = await env.manager.mountScreen("com.target", "main", desktopRoot, {
+    uid: "local", userUid: "local", distribution: "user", ownerUid: "local"
+  });
+  const desktopSession = env.mounted[0].session;
+  assert.equal(await env.manager.backActivity(desktopSession), false,
+    "Back at the desktop-provider root does not terminate the desktop screen");
+  assert.equal(env.terminated.some(item => item.session.processId === desktop.processId), false);
+  const bounds = { x: 0, y: 0, width: 320, height: 240, viewportWidth: 1000, viewportHeight: 700 };
+  const child = await env.manager.embedActivity(desktopSession,
+    { appId: "com.target", activityId: "details", data: { itemId: "desktop-child" } },
+    "desktop-child", bounds);
+  assert.equal(env.manager.canBackScreen(desktop.processId), true);
+  assert.equal((await env.manager.backScreen(desktop.processId)).surfaceId, child.surfaceId);
+  assert.equal(env.manager.canBackScreen(desktop.processId), false);
+  assert.equal(env.terminated.some(item => item.session.processId === "child-2"), true);
+  assert.equal(env.terminated.some(item => item.session.processId === desktop.processId), false,
+    "system Back never closes the desktop provider root when no child navigation remains");
+  await desktop.dispose();
+  assert.equal(env.terminated.some(item => item.session.processId === desktop.processId), true);
+});
 
 test("Activity Back routes through the active caller process without closing the parent window", async () => {
   const env = fixture({ parentActivityHost: true });

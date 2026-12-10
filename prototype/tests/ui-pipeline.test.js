@@ -251,6 +251,8 @@ class FakeElement {
       if (item === "svg.graph-wires") return this.tagName === "SVG" && this.className.split(/\\s+/).includes("graph-wires");
       if (item === "[data-nswitch-option='true']") return this.dataset.nswitchOption === "true";
       if (item === "[data-graph-field]") return Boolean(this.dataset.graphField);
+      if (item === ".design-column") return this.className.split(/\s+/).includes("design-column");
+      if (item === ".design-row") return this.className.split(/\s+/).includes("design-row");
       if (item === ".md3-dialog-backdrop") return this.className.split(/\s+/).includes("md3-dialog-backdrop");
       if (item === ".md3-dialog-surface") return this.className.split(/\s+/).includes("md3-dialog-surface");
       if (item === ".md3-popup-root") return this.className.split(/\s+/).includes("md3-popup-root");
@@ -522,7 +524,7 @@ test("spring motion: keyframes are bounded, ordered and end at target", () => {
 });
 
 
-test("MD3 serializes the palette once per tree so large screens fit the 32 KiB RTOS IPC budget", async () => {
+test("MD3 serializes the palette once per tree so large screens fit the 128 KiB RTOS IPC budget", async () => {
   const { env, dispose } = await createDesignEnvironment();
   try {
     const tree = {
@@ -576,8 +578,8 @@ test("MD3 serializes the palette once per tree so large screens fit the 32 KiB R
 
     const encoded = encodeRtosEnvelope(result);
     const byteLength = new TextEncoder().encode(encoded).byteLength;
-    assert.ok(byteLength <= 32 * 1024,
-      `MD3 render response exceeds 32 KiB RTOS budget: ${byteLength} bytes`);
+    assert.ok(byteLength <= 128 * 1024,
+      `MD3 render response exceeds 128 KiB RTOS budget: ${byteLength} bytes`);
     assert.deepEqual(result.pipeline, [
       "ui.api", "renderer", "compositor.add", "display.effects"
     ]);
@@ -586,6 +588,51 @@ test("MD3 serializes the palette once per tree so large screens fit the 32 KiB R
   }
 });
 
+
+test("UiDesignPipeline compresses a large application screen before RTOS dispatch and renders its full content", async t => {
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  documentRef.defaultView.CSS = { supports: () => true };
+  const mount = new FakeElement("div", documentRef);
+  const design = new UiDesignPipeline({
+    router: env.modules.router, session: env.systemSession, documentRef
+  });
+  t.after(() => { design.dispose(); dispose?.(); env.rtosRuntime?.dispose(); });
+  const tree = {
+    kind: "component", component: "Column", props: { className: "large-package-list" },
+    children: Array.from({ length: 220 }, (_, index) => ({
+      kind: "component", component: "Card",
+      props: {
+        title: "Package " + index,
+        subtitle: "Application identity and capability overview",
+        body: `Package ${index} details: ` + ("unique permission and lifecycle information for this package ".repeat(12))
+      },
+      children: [
+        { kind: "component", component: "Text", props: {
+          value: "Requested capabilities include files, network and audio", size: "body", tone: "normal"
+        }, children: [] },
+        { kind: "component", component: "Button", props: {
+          label: "Manage", action: "select-app", appId: "package." + index, variant: "outlined", disabled: false
+        }, children: [] }
+      ]
+    }))
+  };
+  const before = new TextEncoder().encode(JSON.stringify(tree)).byteLength;
+  assert.ok(before > 128 * 1024, "fixture must exceed the expanded RTOS budget");
+  const result = await design.render(tree, mount, env.systemSession);
+  assert.equal(result.rendered, true);
+  const optimization = design.status().renderOptimization;
+  assert.equal(optimization.optimized, true);
+  assert.ok(optimization.savedBytes > 0);
+  assert.ok(optimization.payloadBytes < optimization.sourceBytes);
+  assert.equal(optimization.viewportCullingNodes, 220,
+    "large vertical lists use content-visibility but retain every semantic row");
+  assert.equal(mount.children.length, 1);
+  assert.equal(mount.children[0].children.length, 220);
+  assert.ok(mount.children[0].children.every(child => child.style.contentVisibility === "auto"));
+  assert.equal(mount.children[0].children[0].children[0].textContent, "Package 0");
+  assert.equal(mount.children[0].children.at(-1).children[0].textContent, "Package 219");
+});
 
 test("MD3 semantic renderer supports the Root Console mode switch and code output", async () => {
   const { env, dispose } = await createDesignEnvironment();
@@ -789,6 +836,54 @@ test("AnchoredDialog is a system Design semantic component keyed to its triggeri
     assert.ok(panel, "dialog surface is the morph target controlled by system Design");
     assert.equal(panel.attributes.role, "alertdialog");
     assert.equal(panel.attributes["aria-modal"], "true");
+    design.dispose();
+  } finally { dispose?.(); }
+});
+
+
+test("Select controls can anchor system Design confirmation dialogs", async () => {
+  const tree = Column([
+    Select({
+      label: "Privilege level",
+      value: "normal",
+      fieldKey: "profile-level",
+      anchorId: "profile:demo.app",
+      options: [
+        { value: "normal", label: "Normal" },
+        { value: "privileged", label: "Privileged" },
+        { value: "root", label: "Root" }
+      ]
+    }),
+    AnchoredDialog({
+      anchorId: "profile:demo.app",
+      title: "Confirm privilege change",
+      body: "The selected security profile will be applied.",
+      placement: "auto"
+    }, [Row([Button({ label: "Confirm", action: "confirm" })])])
+  ]);
+  const { env, dispose } = await createDesignEnvironment();
+  try {
+    const documentRef = new FakeDocument();
+    const mount = new FakeElement("main", documentRef);
+    const design = new UiDesignPipeline({
+      router: env.modules.router, session: env.systemSession, documentRef
+    });
+    const result = await design.render(tree, mount, env.systemSession);
+    assert.equal(result.rendered, true);
+    const visit = (item, predicate) => {
+      if (predicate(item)) return item;
+      for (const child of item.children || []) {
+        const found = visit(child, predicate);
+        if (found) return found;
+      }
+      return null;
+    };
+    const trigger = visit(mount.children[0], item => item.dataset?.designAnchor === "profile:demo.app");
+    const overlay = visit(mount.children[0], item => item.dataset?.designAnchoredDialog === "true");
+    assert.ok(trigger, "the native Select is registered as a Design anchor");
+    assert.equal(trigger.tagName, "SELECT");
+    assert.ok(overlay, "the warning is rendered as a Design-owned anchored dialog");
+    assert.equal(overlay.dataset.designAnchorId, "profile:demo.app");
     design.dispose();
   } finally { dispose?.(); }
 });
@@ -1022,6 +1117,32 @@ test("System Design popup API forwards trusted actions to its owner and supports
   }
 });
 
+
+test("system Design Back closes only the newest popup owned by the exact process session", async () => {
+  const { env, dispose } = await createDesignEnvironment();
+  const documentRef = new FakeDocument();
+  const owner = new FakeElement("main", documentRef);
+  documentRef.body.appendChild(owner);
+  const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
+  try {
+    const first = await design.openDialog(Dialog({ title: "First" }, []), owner, env.systemSession);
+    const second = await design.openDialog(Dialog({ title: "Second" }, []), owner, env.systemSession);
+    const foreign = env.kernel.createSession({ appId: "foreign.back", uid: "local" });
+    assert.equal(design.canGoBack(env.systemSession), true);
+    assert.equal(design.canGoBack(foreign), false);
+    assert.equal(design.back(foreign), false, "Back cannot dismiss another process' popup");
+    assert.equal(design.back(env.systemSession), true);
+    assert.equal(documentRef.body.querySelectorAll(".md3-popup-host").length, 1);
+    assert.equal(design.closePopup(second, env.systemSession), false);
+    assert.equal(design.back(env.systemSession), true);
+    assert.equal(documentRef.body.querySelectorAll(".md3-popup-host").length, 0);
+    assert.equal(design.back(env.systemSession), false);
+    assert.equal(design.closePopup(first, env.systemSession), false);
+  } finally {
+    design.dispose();
+    dispose?.();
+  }
+});
 
 test("system transitions honor prefers-reduced-motion without starting Web Animations", async () => {
   const view = { matchMedia: query => ({ matches: query === "(prefers-reduced-motion: reduce)" }) };

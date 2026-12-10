@@ -117,8 +117,6 @@ try {
       mode:'isolation',distribution:'user',ownerUid:'smoke-user'
     });
     await env.systemServices.setAppPermission('demo.speaker','audio.out.speaker',true,{path:'speaker'},'smoke-user');
-    await env.systemServices.setAppPermission('demo.speaker','files.user.read',true,{path:'app-data',mode:'read'},'smoke-user');
-    await env.systemServices.setAppPermission('demo.speaker','files.user.write',true,{path:'app-data',mode:'write'},'smoke-user');
     const appLease=await store.acquireLease('smoke/locks/app');
     const userLease=await store.acquireLease('smoke/locks/user');
     await store.commitWithLeases([appLease,userLease],[
@@ -136,7 +134,7 @@ try {
     const fsync=await env.core.fs.fsync(session,'profiles/settings.json');
     const updatePackage=await createDemoBap(env.systemServices,{
       id:'demo.speaker',name:'Speaker Demo Updated',version:'2.0.0',
-      requested:['files.user.read','files.user.write','ui.design'],
+      requested:['ui.design'],
       dataMigration:{fromVersion:'1.0.0',toVersion:'2.0.0',operations:[
         {op:'copy',from:'profiles/settings.json',to:'profiles/settings.v2.json'}
       ]}
@@ -163,7 +161,6 @@ try {
     const session=env.kernel.createSession({appId:'demo.speaker',uid:'smoke-user',packageDistribution:'user',sandboxMode:'standard'});
     const speakerGrantAfterUpdate=env.kernel.hasGrant(session,'audio.out.speaker',{path:'speaker'});
     const newCapabilityAutoGranted=env.kernel.hasGrant(session,'ui.design');
-    const grantRestored=env.kernel.hasGrant(session,'files.user.read',{path:'app-data',mode:'read'});
     const checked=async(label,operation)=>{try{return await operation();}catch(error){throw new Error(label+': '+(error?.code||'')+' '+(error?.message||String(error)));}};
     const fileValue=JSON.parse(new TextDecoder().decode(await checked('read settings.json',()=>env.core.fs.readFile(session,'profiles/settings.json'))));
     const migratedFile=JSON.parse(new TextDecoder().decode(await checked('read settings.v2.json',()=>env.core.fs.readFile(session,'profiles/settings.v2.json'))));
@@ -172,6 +169,7 @@ try {
     const fifoType=(await checked('lstat fifo',()=>env.core.fs.lstat(session,'ipc.pipe'))).type;
     const directoryType=(await checked('stat profiles directory',()=>env.core.fs.stat(session,'profiles'))).type;
     const grantRevoked=!speakerGrantAfterUpdate && !newCapabilityAutoGranted;
+    const legacyPermissionAbsent=!env.kernel.hasGrant(session,'files.user.read') && !env.kernel.hasGrant(session,'files.user.write');
     await env.kernel.flushAuditJournal();
     const auditStatus=env.kernel.auditJournalStatus;
     await env.core.installer.uninstall('demo.speaker','smoke-user','user');
@@ -180,12 +178,12 @@ try {
     await store.clear(); await store.close();
     // The smoke database name is unique per run. Closing the store is enough;
     // IndexedDB may still have the Kernel's internal connection during teardown.
-    return {restored:apps[0].id,version:apps[0].version,entryBytes:entry.length,grantRestored,grantRevoked,fileValue,migratedFile,linkValue,linkTarget,fifoType,directoryType,fsRecordsAfterUninstall,remainingAfterUninstall:remaining,auditStatus};
+    return {restored:apps[0].id,version:apps[0].version,entryBytes:entry.length,legacyPermissionAbsent,grantRevoked,fileValue,migratedFile,linkValue,linkTarget,fifoType,directoryType,fsRecordsAfterUninstall,remainingAfterUninstall:remaining,auditStatus};
   })()`);
   if (appFirst?.id !== "demo.speaker" || appFirst?.version !== "1.0.0" || appFirst?.updatedVersion !== "2.0.0" ||
       appFirst?.multiLeaseCommitted !== true || appFirst?.auditBeforeReload?.integrity !== "verified" ||
       appFirst?.registryKeyExtractable !== false || appFirst?.grantKeyExtractable !== false ||
-      appSecond?.restored !== "demo.speaker" || appSecond?.version !== "2.0.0" || appSecond?.grantRestored !== true ||
+      appSecond?.restored !== "demo.speaker" || appSecond?.version !== "2.0.0" || appSecond?.legacyPermissionAbsent !== true ||
       appSecond?.grantRevoked !== true || appSecond?.remainingAfterUninstall !== 0 ||
       appSecond?.auditStatus?.integrity !== "verified" ||
       appSecond?.migratedFile?.theme !== "dark" || appSecond?.migratedFile?.generation !== 7 ||

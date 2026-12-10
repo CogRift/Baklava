@@ -34,10 +34,15 @@ test("system package runtime resolves a side-effect CSS import without import.me
     revokeObjectURL(url) { blobs.delete(url); }
   };
   let importedSource = "";
+  const packageScopes = [];
   const runtime = createSystemPackageRuntime({
     systemServices: {
-      async listInstalledCodeFiles() { return [...sources.keys()]; },
-      async readInstalledModule(_appId, path) {
+      async listInstalledCodeFiles(_appId, uid, distribution) {
+        packageScopes.push(["list", uid, distribution]);
+        return [...sources.keys()];
+      },
+      async readInstalledModule(_appId, path, uid, distribution) {
+        packageScopes.push(["read", uid, distribution]);
         assert.ok(sources.has(path), "only package-listed modules may be read");
         return sources.get(path);
       }
@@ -51,6 +56,9 @@ test("system package runtime resolves a side-effect CSS import without import.me
   });
 
   const loaded = await runtime.load("com.system.dynarouter.ui");
+  assert.ok(packageScopes.length > 1);
+  assert.ok(packageScopes.every(([, uid, distribution]) => uid === "system" && distribution === "system"),
+    "system package reads must be pinned to the global system distribution, never a same-ID user package");
   assert.ok(importedSource.includes("export { mountGraphEditor }"));
   const entryBlob = [...blobs.values()].find(blob =>
     blob.source.includes("export function mountGraphEditor")
@@ -142,7 +150,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.4");
+  assert.equal(manifest.version, "0.2.6");
   assert.ok(service.includes("kind: rendered.kind"), "service must return the typed DisplayFrame contract");
   assert.ok(service.includes("compositorBase(stage, graph)"), "Compositor must consume the graph-connected base constant");
   assert.ok(effects.includes("kind: \"DisplayFrame\""));
@@ -160,7 +168,7 @@ test("signed Volume system activity uses the horizontal channel layout and Desig
     "code/priv-app/com.system.volume/entry.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.volume");
-  assert.equal(manifest.version, "0.1.7");
+  assert.equal(manifest.version, "0.1.8");
   assert.equal(manifest.desktop, true,
     "the explicit desktop flag controls shortcut visibility independently from its icon asset");
   assert.ok(manifest.activities?.some(activity => activity.id === "main"));
@@ -321,7 +329,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.11");
+  assert.equal(manifest.version, "0.2.13");
   assert.equal(manifest.desktop, true);
   assert.equal(manifest.category, "system");
   assert.deepEqual(manifest.activities.map(item => item.id), ["main", "store", "details"]);
@@ -329,8 +337,13 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
   assert.equal(manifest.activities.find(item => item.id === "details")?.inputSchema?.required?.[0], "packageId");
   assert.equal(manifest.defaultRoles?.includes("desktop") ?? false, false);
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
+  assert.ok(entry.includes('fieldKey: "app-profile:"'),
+    "the signed Installer BAP must expose direct privilege selectors on installed app cards");
+  assert.ok(entry.includes('action: "security-profile"'),
+    "profile changes must use the dedicated App Manager action without needing a package file");
   assert.ok(semantics.includes("export function AnchoredDialog"));
-  assert.ok(semantics.includes("anchorId"));
+  assert.ok(semantics.includes("anchorId: props.anchorId"),
+    "Select semantic helpers preserve stable Design anchor IDs");
 });
 
 

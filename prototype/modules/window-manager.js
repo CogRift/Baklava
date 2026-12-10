@@ -37,6 +37,8 @@ export function computeWindowGeometry({
 export class WindowManager {
   #root; #taskbar; #template; #apps = new Map(); #windows = new Map();
   #z = 20; #active = null; #counter = 0; #windowRef; #onError; #onRejection; #onResize;
+  #backButton; #onBackKeyDown; #onPopState; #historyBackToken = "baklava-system-back";
+  #ignoreNextPop = false; #systemBackHandler = null;
   #accountingActive = null;
   #accountingInstalled = false;
 
@@ -44,6 +46,7 @@ export class WindowManager {
     if (!root || !taskbar || !template || !documentRef) throw new TypeError("Window Layer, Taskbar, template and document are required");
     this.#root = root; this.#taskbar = taskbar; this.#template = template; this.document = documentRef;
     this.#windowRef = documentRef.defaultView || globalThis.window;
+    this.#backButton = documentRef.querySelector?.("[data-system-back]") || null;
     this.#installProcessAccounting();
     this.#onError = event => {
       const record = this.#findErrorOwner(event.error, event.filename, event.target);
@@ -62,6 +65,32 @@ export class WindowManager {
     this.#onResize = () => {
       for (const record of this.#windows.values()) this.#clampWindow(record);
     };
+    this.#onBackKeyDown = event => {
+      if (!event || event.defaultPrevented || event.isComposing || event.repeat) return;
+      const backKey = event.key === "Escape" || event.key === "BrowserBack" ||
+        (event.altKey && event.key === "ArrowLeft");
+      if (!backKey || !this.#hasBackTarget()) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      void this.backActive().catch(error => console.error("System Back dispatch failed", error));
+    };
+    this.#onPopState = () => {
+      if (this.#ignoreNextPop) { this.#ignoreNextPop = false; return; }
+      if (!this.#hasBackTarget()) return;
+      this.#armHistoryBack();
+      void this.backActive().then(handled => {
+        if (handled || !this.#windowRef?.history?.back) return;
+        // No app/activity consumed Back. Let the browser leave the shell instead
+        // of trapping the user on a root Activity with a no-op history entry.
+        this.#ignoreNextPop = true;
+        this.#windowRef.history.back();
+      }).catch(error => console.error("Browser Back dispatch failed", error));
+    };
+    documentRef.addEventListener?.("keydown", this.#onBackKeyDown, true);
+    this.#windowRef?.addEventListener("popstate", this.#onPopState);
+    this.#backButton?.addEventListener("click", () => {
+      void this.backActive().catch(error => console.error("Taskbar Back failed", error));
+    });
     this.#windowRef?.addEventListener("resize", this.#onResize);
     this.#windowRef?.addEventListener("error", this.#onError, true);
     this.#windowRef?.addEventListener("unhandledrejection", this.#onRejection);
@@ -83,6 +112,88 @@ export class WindowManager {
         || appWindows.at(-1);
       if (target) this.focus(target.id);
     });
+    this.#syncBackButton();
+  }
+
+  #activeRecord() {
+    const active = this.#active ? this.#windows.get(this.#active) : null;
+    if (active && !active.closing && !active.failed && !active.element.hidden) return active;
+    return [...this.#windows.values()].reverse().find(item =>
+      !item.closing && !item.failed && !item.element.hidden) || null;
+  }
+
+  #hasActiveWindow() { return Boolean(this.#activeRecord()); }
+
+  setSystemBackHandler(handler = null) {
+    if (handler !== null && (!handler || typeof handler.back !== "function" ||
+        typeof handler.canGoBack !== "function")) {
+      throw new TypeError("System Back handler requires canGoBack() and back() methods");
+    }
+    this.#systemBackHandler = handler;
+    this.#syncBackButton();
+    return true;
+  }
+
+  #hasBackTarget() {
+    if (this.#hasActiveWindow()) return true;
+    try { return this.#systemBackHandler?.canGoBack?.() === true; }
+    catch (error) { console.warn("System Back availability check failed", error); return false; }
+  }
+
+  #syncBackButton() {
+    if (!this.#backButton) return;
+    const enabled = this.#hasBackTarget();
+    this.#backButton.disabled = !enabled;
+    this.#backButton.setAttribute?.("aria-disabled", String(!enabled));
+    if (enabled) this.#armHistoryBack();
+  }
+
+  refreshBackState() {
+    this.#syncBackButton();
+    return this.#hasBackTarget();
+  }
+
+  #armHistoryBack() {
+    const history = this.#windowRef?.history;
+    if (!history || typeof history.pushState !== "function") return false;
+    if (history.state?.__baklavaSystemBack === this.#historyBackToken) return true;
+    try {
+      history.pushState({ __baklavaSystemBack: this.#historyBackToken }, "",
+        this.#windowRef.location?.href);
+      return true;
+    } catch { return false; }
+  }
+
+  async backActive(windowId = null) {
+    const record = windowId ? this.#windows.get(windowId) : this.#activeRecord();
+    if (!record) {
+      if (!windowId && this.#systemBackHandler?.canGoBack?.() === true) {
+        return Boolean(await this.#systemBackHandler.back());
+      }
+      return false;
+    }
+    if (record.closing || record.failed || record.element.hidden) return false;
+    const entry = record.activityStack?.at(-1);
+    const activeSession = entry?.processSession || record.processSession;
+    const designBack = record.options?.core?.design?.back;
+    if (typeof designBack === "function" && designBack(activeSession) === true) return true;
+    const backHandler = entry?.dispose?.handleBack || entry?.options?.handleBack ||
+      record.dispose?.handleBack;
+    if (typeof backHandler === "function") {
+      try {
+        if (await backHandler() === true) return true;
+      } catch (error) {
+        console.error("Activity UX Back handler failed", entry?.appId || record.appId, error);
+      }
+    }
+    const processId = entry?.processSession?.processId;
+    if (processId && await this.backProcess(processId)) return true;
+    if (record.activityStack?.length > 1) return this.popActivity(record.id);
+    if (typeof record.options?.onBack === "function") {
+      await record.options.onBack();
+      return true;
+    }
+    return false;
   }
 
   #installProcessAccounting() {
@@ -304,6 +415,7 @@ export class WindowManager {
       try {
         result = app.mount(activityRoot, {
           core: options.core, session: processSession, windowId: id, windowManager: this,
+          args: options.args ?? null,
           registerProcessRuntime: executor => attachRuntime(executor),
           accountExecution: record.accountExecution,
           onError: error => this.#failWindow(id, error)
@@ -410,7 +522,8 @@ export class WindowManager {
       const elapsedAtMountEnd = () => Math.max(0, (this.#windowRef?.performance?.now?.() ?? Date.now()) - started);
       try {
         result = app.mount(root, { core: options.core, session: processSession, windowId,
-          windowManager: this, registerProcessRuntime: attachRuntime,
+          windowManager: this, args: options.args ?? null,
+          registerProcessRuntime: attachRuntime,
           accountExecution: entry.accountExecution,
           onError: error => this.#failWindow(windowId, error) });
       } finally {
@@ -500,6 +613,8 @@ export class WindowManager {
     this.#taskbar.querySelectorAll("[data-app-ref]").forEach(item =>
       item.setAttribute("aria-current", String(item.dataset.appRef === record.taskbarId))
     );
+    this.#syncBackButton();
+    this.#armHistoryBack();
     return true;
   }
 
@@ -567,6 +682,7 @@ export class WindowManager {
       const next = [...this.#windows.values()].filter(item => !item.element.hidden).at(-1);
       if (next) this.focus(next.id);
     }
+    this.#syncBackButton();
     return true;
   }
 
@@ -578,6 +694,8 @@ export class WindowManager {
   }
 
   async dispose() {
+    this.document.removeEventListener?.("keydown", this.#onBackKeyDown, true);
+    this.#windowRef?.removeEventListener("popstate", this.#onPopState);
     this.#windowRef?.removeEventListener("error", this.#onError, true);
     this.#windowRef?.removeEventListener("unhandledrejection", this.#onRejection);
     await Promise.all([...this.#windows.keys()].map(id => this.close(id)));
@@ -686,13 +804,9 @@ export class WindowManager {
     const record = this.#windows.get(id); if (!record) return;
     if (action === "close") return this.close(id);
     if (action === "back") {
-      if (record.activityStack?.length > 1) return this.popActivity(id);
-      if (typeof record.options?.onBack === "function") {
-        return Promise.resolve(record.options.onBack()).catch(error =>
-          console.error("Window Back navigation failed", record.appId, error)
-        );
-      }
-      return;
+      return this.backActive(id).catch(error =>
+        console.error("Window Back navigation failed", record.appId, error)
+      );
     }
     if (action === "minimize") {
       record.element.hidden = true; record.element.classList.remove("is-active");
@@ -701,6 +815,7 @@ export class WindowManager {
         const next = [...this.#windows.values()].filter(item => item.id !== id && !item.element.hidden).at(-1);
         if (next) this.focus(next.id);
       }
+      this.#syncBackButton();
     }
     if (action === "maximize") {
       const el = record.element, maximized = el.dataset.maximized === "true";

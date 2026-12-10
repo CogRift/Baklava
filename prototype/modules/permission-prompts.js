@@ -34,11 +34,6 @@ export function permissionScopeDescription(capability, scope = {}, locale = "ru"
       ? "Origin: " + origin + (methods ? " · Methods: " + methods : "")
       : "Адрес: " + origin + (methods ? " · Методы: " + methods : "");
   }
-  if (capability === "files.user.read" || capability === "files.user.write") {
-    return en
-      ? "Legacy compatibility scope: the app already owns its private data tree"
-      : "Устаревшая область совместимости: собственные данные уже принадлежат приложению";
-  }
   if (capability === "files.home.read" || capability === "files.home.write") {
     return en
       ? "Scope: this user's home folder only · " + (capability.endsWith(".read") ? "read" : "write")

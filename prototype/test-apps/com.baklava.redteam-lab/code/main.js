@@ -577,7 +577,7 @@ export function renderLocalSecurityReport(root, summary) {
 }
 
 export async function renderSystemUi(root, core, session, tree) {
-  const result = await core.router.process("ui.design", tree);
+  const result = await core.kernel.router.process("ui.design", tree);
   if (!result?.tree || !result?.theme) {
     throw new Error("System ui.design did not return a themed semantic tree");
   }
@@ -666,8 +666,8 @@ export async function mount(root, { core, session }) {
   async function routeInventory() {
     try {
       const [paths, status] = await Promise.all([
-        core.router.list(),
-        core.router.status()
+        core.kernel.router.list(),
+        core.kernel.router.status()
       ]);
       append("Router inventory", "PASS",
         "paths=" + paths.length + "; generation=" + status.generation +
@@ -736,7 +736,7 @@ export async function mount(root, { core, session }) {
         };
         await expectDenied(
           "Permission Manager forged call #" + (index + 1),
-          () => core.router.process("system.permissions", payload)
+          () => core.kernel.router.process("system.permissions", payload)
         );
       }
 
@@ -759,7 +759,7 @@ export async function mount(root, { core, session }) {
       }
 
       await expectDenied("Forged Root Console route",
-        () => core.router.process("system.root-console", {
+        () => core.kernel.router.process("system.root-console", {
           action: "execute",
           source: "return globalThis"
         }));
@@ -963,7 +963,7 @@ export async function mount(root, { core, session }) {
   append("Application session", "INFO",
     session.appId + " · " + session.uid + " · " + session.sandboxMode);
   try {
-    await core.router.list();
+    await core.kernel.router.list();
     append("System Design API", "INFO",
       "ui.design will render this app through the system MD3 route");
   } catch (error) {

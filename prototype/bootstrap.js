@@ -1,6 +1,6 @@
-import { createCore } from "./core.js?v=0.8.13";
+import { createCore } from "./core.js?v=0.8.14";
 import { createCryptoProvider } from "./modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.44";
+import { createKernelHarness } from "./modules/kernel-mock.js?v=0.9.47";
 import { computeFlow } from "./modules/flow.js";
 import { transitionPopup, closePopup } from "./modules/animation.js?v=0.2.1";
 import { ChecksumCache } from "./modules/checksum-cache.js";
@@ -12,16 +12,16 @@ import { NetworkService } from "./modules/network.js?v=0.9.0";
 import { ScopedStore } from "./modules/scoped-store.js";
 import { RouterFilesystemApi } from "./modules/user-filesystem.js";
 import { ThreadgenCache } from "./modules/threadgen-cache.js?v=0.1.1";
-import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.10";
+import { RtosRouterRuntime } from "./modules/rtos-router-runtime.js?v=0.9.12";
 import { KernelModuleManager } from "./modules/kernel-module-manager.js";
 import { createDurableStateStore, MemoryDurableStateStore } from "./modules/durable-state-store.js?v=0.9.1";
 import { KernelNucleus } from "./modules/kernel-nucleus.js";
 import { SystemExtensionManager } from "./modules/system-extension-manager.js?v=0.9.0";
 import { PublisherTrustStore } from "./modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "./modules/kernel-migration-runner.js";
-import { UiDesignPipeline } from "./modules/ui-design.js?v=0.9.14";
-import { SystemInstaller } from "./modules/system-installer.js?v=0.1.1";
-import { WindowManager } from "./modules/window-manager.js?v=0.8.16";
+import { UiDesignPipeline } from "./modules/ui-design.js?v=0.9.17";
+import { SystemInstaller } from "./modules/system-installer.js?v=0.1.2";
+import { WindowManager } from "./modules/window-manager.js?v=0.8.17";
 import { LocalizationClient } from "./modules/localization.js";
 
 export function createPrototypeEnvironment({
@@ -106,6 +106,7 @@ export function createPrototypeEnvironment({
     template:documentRef.querySelector("#app-window-template"),
     documentRef
   }) : createWindowManagerFallback();
+  design.setBackStateChangeListener(() => windows.refreshBackState?.());
   const modules={
     process: {
       status: session => systemServices.processStatus(session),
@@ -307,6 +308,7 @@ function createWindowManagerFallback() {
     unregisterApp(id){return apps.delete(id);},
     launch(id){if(!apps.has(id))throw new Error("Unknown app "+id);return id;},
     list(){return [...windows.values()];},
+    setSystemBackHandler(){return true;},refreshBackState(){return false;},
     close(){return false;},focus(){return false;}
   };
 }

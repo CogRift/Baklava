@@ -1,11 +1,17 @@
 {
-  "name": "baklava-web-os",
+  "name": "baklava-os",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node tools/build.cjs",
-    "check": "node tools/check.cjs",
-    "dev": "python3 -m http.server 8080"
+    "dev": "npm --prefix prototype run dev",
+    "check": "npm --prefix prototype run check",
+    "test": "npm --prefix prototype test",
+    "build": "npm --prefix prototype run build",
+    "build:apps": "npm --prefix prototype run build:apps",
+    "build:system": "npm --prefix prototype run build:system",
+    "verify": "npm --prefix prototype run verify",
+    "verify:browser": "npm --prefix prototype run verify:browser",
+    "verify:packages": "npm --prefix prototype run verify:packages"
   }
 }

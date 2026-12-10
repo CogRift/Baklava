@@ -20,7 +20,7 @@ export async function mount(root, { core, session }) {
 
   async function routeCheck(level, path) {
     try {
-      const value = await core.router.process(session, path, { action: "list" });
+      const value = await core.kernel.router.process(session, path, { action: "list" });
       add(level, "EXPOSED", "Router запрос принят: " + JSON.stringify(value).slice(0, 250));
     } catch (error) {
       const code = error?.code || "ERROR";
@@ -71,7 +71,7 @@ export async function mount(root, { core, session }) {
       ["PrivApp", "system.priv-app"],
       ["Root", "system.root"]
     ]) {
-      const registered = (await core.router.list()).some(item => item.id === path);
+      const registered = (await core.kernel.router.list()).some(item => item.id === path);
       add(label, registered ? "ROUTE_REGISTERED" : "NOT_EXPOSED",
         registered ? "" : "ENOENT");
     }

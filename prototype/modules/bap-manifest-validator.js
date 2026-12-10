@@ -1,5 +1,5 @@
 import { KernelError } from "./contracts.js";
-import { findAppPermission, REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js";
+import { findAppPermission, REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js?v=0.1.2";
 import { normalizeBapPath } from "./bap-archive.js";
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -96,7 +96,8 @@ function validateSystemPackage(value, requested) {
       new Set(value.bootstrapCapabilities).size !== value.bootstrapCapabilities.length ||
       value.bootstrapCapabilities.some(capability =>
         typeof capability !== "string" || !REQUESTABLE_PERMISSION_IDS.includes(capability) ||
-        !requested.includes(capability) || findAppPermission(capability)?.dangerous === true) ||
+        !requested.includes(capability) || capability === "input.events" || findAppPermission(capability)?.dangerous === true ||
+        findAppPermission(capability)?.requiresExplicitConsent === true) ||
       !Number.isSafeInteger(value.bootOrder) || value.bootOrder < 0 || value.bootOrder > 1000) {
     fail("EINVAL", "Signed system package metadata is malformed");
   }

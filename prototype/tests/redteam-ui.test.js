@@ -63,11 +63,11 @@ async function setup() {
 
   const root = new FakeElement("main", new FakeDocument());
   const core = {
-    router: {
+    kernel: { router: {
       process(pathId, payload) {
-        return env.core.router.process(session, pathId, payload);
+        return env.core.kernel.router.process(session, pathId, payload);
       }
-    }
+    } }
   };
   return { env, app, session, root, core, disposeDesign };
 }

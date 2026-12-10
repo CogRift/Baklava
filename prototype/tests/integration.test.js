@@ -9,18 +9,11 @@ import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 async function grantAppFilesystem(env, appId, uid) {
   const installed = env.core.installer.listPackages(uid).some(item =>
     item.id === appId && item.distribution === "user" && item.ownerUid === uid);
-  if (!installed) {
-    const file = await createDemoBap(env.systemServices, {
-      id: appId, name: appId, requested: ["files.user.read", "files.user.write"]
-    });
-    await env.core.installer.install(file, true, {
-      mode: "isolation", distribution: "user", ownerUid: uid
-    });
-  }
-  await env.systemServices.setAppPermission(appId, "files.user.read", true,
-    { path: "app-data", mode: "read" }, uid, "user");
-  await env.systemServices.setAppPermission(appId, "files.user.write", true,
-    { path: "app-data", mode: "write" }, uid, "user");
+  if (installed) return;
+  const file = await createDemoBap(env.systemServices, { id: appId, name: appId, requested: [] });
+  await env.core.installer.install(file, true, {
+    mode: "isolation", distribution: "user", ownerUid: uid
+  });
 }
 
 test("integration: in-memory FS, rename, fsync and FD ownership", async () => {
@@ -236,7 +229,7 @@ test("integration: FIFO has bounded runtime buffer, session-owned descriptors an
   await env.core.installer.install(await createDemoBap(env.systemServices, { id: "fs.fifo", name: "FS FIFO" }), true);
   await grantAppFilesystem(env, "fs.fifo", "alice");
   const bobPackage = await createDemoBap(env.systemServices, {
-    id: "fs.fifo", name: "FS FIFO", requested: ["files.user.read", "files.user.write"]
+    id: "fs.fifo", name: "FS FIFO", requested: []
   });
   await env.core.installer.install(bobPackage, true, {
     mode: "isolation", distribution: "user", ownerUid: "bob"

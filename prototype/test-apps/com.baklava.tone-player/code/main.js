@@ -12,7 +12,7 @@ function makeElement(documentRef, tag, className, text) {
 }
 
 export async function mount(root, { core, session }) {
-  if (!core?.policy || !core?.router || typeof core.router.process !== "function" || !session?.processId) {
+  if (!core?.policy || !core?.kernel?.router || typeof core.kernel.router.process !== "function" || !session?.processId) {
     throw new TypeError("Tone Player requires its session-bound permission and Router APIs");
   }
   const documentRef = root.ownerDocument;
@@ -143,7 +143,7 @@ export async function mount(root, { core, session }) {
           const envelope = Math.min(1, position / 960, (totalSamples - position) / 960);
           samples[index] = Math.sin(2 * Math.PI * NOTE_FREQUENCY * position / SAMPLE_RATE) * 0.22 * envelope;
         }
-        await core.router.process(session, "audio.out.speaker", { samples, sampleRate: SAMPLE_RATE, category: "media" });
+        await core.kernel.router.process(session, "audio.out.speaker", { samples, sampleRate: SAMPLE_RATE, category: "media" });
       }
       if (!disposed && !stopRequested) setStatus("Готово: Ля 440 Гц, 1 секунда через системный аудиомаршрут.", "success");
     } catch (error) {

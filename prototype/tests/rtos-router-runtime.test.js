@@ -31,6 +31,11 @@ test("RTOS compiler emits a valid WASM module with one Kernel IPC import and bou
   assert.equal(inspected.metadata.executionChannel, "ExecutionSignal");
   assert.equal(inspected.metadata.failurePolicy, "fail-closed");
   assert.equal(inspected.metadata.schedulingClass, "normal");
+  assert.equal(inspected.metadata.maxPayloadBytes, 128 * 1024);
+  assert.equal(inspected.metadata.memoryPages, 3);
+  const instance = await WebAssembly.instantiate(inspected.module, { kernel: { ipc: () => 0 } });
+  assert.equal(instance.exports.memory.buffer.byteLength, 3 * 64 * 1024,
+    "the WASM memory is sized for the expanded RTOS budget");
   assert.equal(inspected.module instanceof WebAssembly.Module, true);
 });
 
@@ -63,17 +68,18 @@ test("RTOS compiler rejects malformed routes, capabilities, generations and memo
   assert.throws(() => compileRouterThread({ ...route, routePath: "../escape" }), /routePath/);
   assert.throws(() => compileRouterThread({ ...route, capability: "bad capability" }), /capability/);
   assert.throws(() => compileRouterThread({ ...route, generation: 0 }), /generation/);
-  assert.throws(() => compileRouterThread({ ...route, memoryPages: 2 }), /one 64 KiB/);
-  assert.throws(() => compileRouterThread({ ...route, maxPayloadBytes: 64 * 1024 }), /32768/);
+  assert.throws(() => compileRouterThread({ ...route, memoryPages: 2 }), /enough 64 KiB pages/);
+  assert.throws(() => compileRouterThread({ ...route, maxPayloadBytes: 300 * 1024 }), /payload limit/);
   assert.throws(() => compileRouterThread({ ...route, failurePolicy: "bypass" }), /not implemented/);
   assert.throws(() => compileRouterThread({ ...route, statePolicy: "state-transfer" }), /not implemented/);
 });
 
-function makeRuntime(t, { dispatcher, callTimeoutMs = 1000 } = {}) {
+function makeRuntime(t, { dispatcher, callTimeoutMs = 1000, workerFactory = null } = {}) {
   const env = createPrototypeEnvironment({ documentRef: null });
   const runtime = new RtosRouterRuntime({
     threadgen: env.threadgen,
     WorkerCtor: Worker,
+    workerFactory: workerFactory || null,
     dispatcher: dispatcher || (async (_session, path, payload, context) => ({
       path, generation: context.generation, payload
     })),
@@ -86,6 +92,53 @@ function makeRuntime(t, { dispatcher, callTimeoutMs = 1000 } = {}) {
   });
   return { env, runtime };
 }
+
+test("browser Worker errors retain the RTOS route and source location", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  const failures = [];
+  class BrokenBrowserWorker {
+    #listeners = new Map();
+    addEventListener(type, listener) {
+      const listeners = this.#listeners.get(type) || [];
+      listeners.push(listener);
+      this.#listeners.set(type, listeners);
+    }
+    postMessage(message) {
+      if (message?.type !== "BOOT") return;
+      queueMicrotask(() => {
+        for (const listener of this.#listeners.get("error") || []) {
+          listener({
+            message: "",
+            filename: "http://127.0.0.1:8765/modules/rtos-thread-worker.js",
+            lineno: 91,
+            colno: 6
+          });
+        }
+      });
+    }
+    terminate() {}
+  }
+  const runtime = new RtosRouterRuntime({
+    threadgen: env.threadgen,
+    workerFactory: () => new BrokenBrowserWorker(),
+    dispatcher: async () => ({ ok: true }),
+    onFailure: (error, snapshot) => failures.push({ error, snapshot })
+  });
+  t.after(() => {
+    runtime.dispose();
+    env.kernel.disposeSessions?.();
+  });
+  const session = env.kernel.createSession({ appId: "com.test.rtos.worker-error", uid: "u1" });
+  await assert.rejects(runtime.startPath(session, route), error => {
+    assert.equal(error.code, "EWORKER");
+    assert.match(error.message, /Router Worker "ui\.design" failed/);
+    assert.match(error.message, /rtos-thread-worker\.js:91:6/);
+    return true;
+  });
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].snapshot.routePath, "ui.design");
+  assert.match(failures[0].error.message, /rtos-thread-worker\.js:91:6/);
+});
 
 test("RTOS runtime boots a dedicated WASM Worker and routes payload through Kernel IPC", async t => {
   const { env, runtime } = makeRuntime(t);
@@ -105,7 +158,7 @@ test("RTOS runtime boots a dedicated WASM Worker and routes payload through Kern
 
 test("RTOS runtime resolves a large supervisor-owned response through an opaque reference", async t => {
   const expected = {
-    packages: Array.from({ length: 240 }, (_, index) => ({
+    packages: Array.from({ length: 900 }, (_, index) => ({
       id: "package." + index,
       name: "Package " + index,
       detail: "metadata-" + String(index).padStart(3, "0") + "-".repeat(220)
@@ -116,10 +169,75 @@ test("RTOS runtime resolves a large supervisor-owned response through an opaque 
   await runtime.startPath(session, route);
   const result = await runtime.dispatch(session, "ui.design", { request: "large-response" });
   assert.deepEqual(result, expected);
-  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength > 32 * 1024);
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength > 128 * 1024);
   assert.equal(runtime.status(session).threads[0].state, "ready",
     "a large response must not terminate the RTOS route Worker");
   assert.equal(runtime.status(session).threads[0].inFlight, 0);
+});
+
+test("large ui.design request is retained by the supervisor and only a call-scoped reference crosses WASM", async t => {
+  let receivedPayload = null;
+  let workerDispatchPayload = null;
+  const { env, runtime } = makeRuntime(t, {
+    workerFactory: () => {
+      const worker = new Worker(new URL("../modules/rtos-thread-worker.js", import.meta.url), { type: "module" });
+      const postMessage = worker.postMessage.bind(worker);
+      worker.postMessage = message => {
+        if (message?.type === "DISPATCH") workerDispatchPayload = structuredClone(message.payload);
+        return postMessage(message);
+      };
+      return worker;
+    },
+    dispatcher: async (_session, path, payload, context) => {
+      receivedPayload = { path, payload, threadId: context.threadId };
+      return { accepted: true, childCount: payload.children.length };
+    }
+  });
+  const session = env.kernel.createSession({ appId: "com.test.rtos.large-ui-request", uid: "u1" });
+  await runtime.startPath(session, route);
+  const payload = {
+    kind: "component", component: "Column", props: {},
+    children: Array.from({ length: 850 }, (_, index) => ({
+      kind: "component", component: "Text",
+      props: { value: "application-row-" + index + "-" + "detail ".repeat(14) },
+      children: []
+    }))
+  };
+  const expectedBytes = new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+  assert.ok(expectedBytes > 128 * 1024, "fixture must exceed the expanded WASM envelope");
+
+  const result = await runtime.dispatch(session, "ui.design", payload);
+  assert.deepEqual(result, { accepted: true, childCount: 850 });
+  assert.equal(Object.keys(workerDispatchPayload).length, 1,
+    "only the opaque reference is transferred to the WASM worker");
+  assert.match(workerDispatchPayload.__baklavaSupervisorRequestRef, /^rtos-\d+:1:\d+:request$/);
+  assert.equal(receivedPayload.path, "ui.design");
+  assert.deepEqual(receivedPayload.payload, payload,
+    "the supervisor resolves the opaque reference to the exact original payload");
+  assert.equal(runtime.status(session).threads[0].state, "ready");
+  assert.equal(runtime.status(session).deferredRequestBytes, 0,
+    "the request reference is released as soon as the worker acknowledges completion");
+});
+
+test("an application cannot spoof a supervisor-owned ui.design request reference", async t => {
+  const { env, runtime } = makeRuntime(t);
+  const session = env.kernel.createSession({ appId: "com.test.rtos.spoof-reference", uid: "u1" });
+  await runtime.startPath(session, route);
+  await assert.rejects(runtime.dispatch(session, "ui.design", {
+    __baklavaSupervisorRequestRef: "another-thread:1:1:request"
+  }), error => error.code === "EACCES");
+  assert.equal(runtime.status(session).threads[0].state, "ready");
+  assert.equal(runtime.status(session).deferredRequestBytes, 0);
+});
+
+test("large requests on routes other than ui.design remain fail-closed", async t => {
+  const { env, runtime } = makeRuntime(t);
+  const session = env.kernel.createSession({ appId: "com.test.rtos.no-large-network", uid: "u1" });
+  const networkRoute = { ...route, routePath: "network.egress", capability: "network.egress" };
+  await runtime.startPath(session, networkRoute);
+  const payload = { data: "x".repeat(160 * 1024) };
+  await assert.rejects(runtime.dispatch(session, "network.egress", payload), error => error.code === "E2BIG");
+  assert.equal(runtime.status(session).threads[0].state, "ready");
 });
 
 test("RTOS runtime cancels one in-flight dispatch without terminating the route thread", async t => {
@@ -141,7 +259,13 @@ test("RTOS runtime cancels one in-flight dispatch without terminating the route 
   const session = env.kernel.createSession({ appId: "com.test.rtos.cancel", uid: "u1" });
   await runtime.startPath(session, route);
   const controller = new AbortController();
-  const call = runtime.dispatch(session, "ui.design", { component: "Card" }, { signal: controller.signal });
+  const largePayload = {
+    kind: "component", component: "Column", props: {},
+    children: Array.from({ length: 850 }, (_, index) => ({
+      kind: "component", component: "Text", props: { value: "cancel-" + index + "-" + "x".repeat(140) }, children: []
+    }))
+  };
+  const call = runtime.dispatch(session, "ui.design", largePayload, { signal: controller.signal });
   await entered;
   controller.abort(Object.assign(new Error("caller cancelled"), { code: "ECANCELED" }));
   await assert.rejects(call, error => error.code === "ECANCELED");
@@ -150,6 +274,8 @@ test("RTOS runtime cancels one in-flight dispatch without terminating the route 
   assert.equal(state.active, 1);
   assert.equal(state.threads[0].state, "ready");
   assert.equal(state.threads[0].inFlight, 0);
+  assert.equal(state.deferredRequestBytes, 0,
+    "aborting an in-flight call releases its supervisor-owned source tree");
 });
 
 test("RTOS worker keeps the Kernel owner separate from the caller session and rejects stale generations", async t => {
@@ -249,6 +375,39 @@ test("delegated system routes can be attached by their trusted provider without 
   await assert.rejects(env.router.attach(ordinary, "system.ux", {
     process: async () => ({ compromised: true })
   }), error => error.code === "EACCES");
+});
+
+test("concurrent system-provider registrations retain every Router handler", async t => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  t.after(() => env.rtosRuntime?.dispose());
+  await env.ready;
+
+  const providers = [
+    ["com.system.localization", "system.localization"],
+    ["com.system.window-manager", "system.window-manager"],
+    ["com.system.app-manager", "system.app-manager"],
+    ["com.system.defaults", "system.default-apps"]
+  ];
+  const sessions = await Promise.all(providers.map(async ([appId, pathId]) => ({
+    appId, pathId,
+    session: await startSignedSystemProcess(env, appId, { processName: appId })
+  })));
+
+  await Promise.all(sessions.map(({ appId, pathId, session }) =>
+    env.router.attach(session, pathId, {
+      process: async request => ({ provider: appId, action: request.action })
+    })
+  ));
+
+  const attached = new Set(env.router.status().routes.map(item => item.pathId));
+  for (const { pathId } of sessions) {
+    assert.equal(attached.has(pathId), true, pathId + " handler must survive concurrent publication");
+  }
+
+  const results = await Promise.all(sessions.map(({ pathId, session }) =>
+    env.router.process(session, pathId, { action: "probe" })
+  ));
+  assert.deepEqual(results.map(item => item.provider), providers.map(([appId]) => appId));
 });
 
 test("system.permissions has a bounded durable-decision watchdog override without changing other routes", async t => {

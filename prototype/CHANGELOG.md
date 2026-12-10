@@ -1,3 +1,173 @@
+## 2026-12-10 — инкрементальная сборка и единая структура репозитория
+
+### Added
+- Добавлен `tools/build-apps.mjs`: обнаруживает изменения в `test-apps/`, сохраняет неизменяемость опубликованных версий, автоматически повышает patch при изменении исходников без bump версии, подписывает Ed25519 и проверяет архив после записи.
+- Добавлены `tools/build-all.mjs` и `tools/verify-bap-packages.mjs`; команда `build` запускает обе стадии и завершается только после проверки всех подписей. Команды npm `build`, `build:apps`, `build:system` и `verify:packages` доступны из корня проекта.
+- Системный BAP builder теперь находит корень относительно собственного файла, выполняет атомарную запись и не меняет неизменённые пакеты/каталоги.
+
+### Changed
+- `prototype/` — единственный активный runtime. Корневые команды разработки делегируют ему; README и §47 `spec.md` описывают каноническое дерево.
+- Старый standalone shell, его `src/`, `dist/`, `tools/`, исторические snapshots и локальные debug artifacts удалены после полной резервной копии вне репозитория.
+
+### Verification
+- Ordinary app builder: 8/8 приложений совпали с актуальными подписанными релизами и были пропущены.
+- System builder: 18/18 системных BAP и оба индекса неизменны.
+- Isolated build smoke test: изменённый Tone Player получил новую patch-версию, подписанный архив собран и проверен.
+- `verify:packages`: 63 подписанных BAP успешно проверены.
+
+## Unreleased — восстановление высоты интерфейса приложений
+
+### Fixed
+- Sandbox теперь задаёт `height: 100%` корневому `#baklava-app-root`, а не только `min-height`. Дочерние UX layout с `height: 100%` получают фактическую высоту окна и не схлопываются в невидимую область.
+- Обновлены cache keys Application Sandbox и Desktop.
+- Добавлена регрессия на определённую высоту корневого контейнера.
+
+### Verification
+- Application Sandbox / RTOS Router focused tests — 55/55 passed.
+- `npm run verify:browser --prefix prototype` — 698/698 tests passed; migration, rasterization, Activity and Files/editor browser smoke tests passed with zero runtime exceptions.
+- Chromium narrow-window regression: Files UX layout and shell both occupy the full 269 px iframe height instead of collapsing to 0 px.
+
+## Unreleased — диагностика сбоев RTOS Worker
+
+### Fixed
+- RTOS Router больше не сводит непрозрачный `Worker error` к одной общей строке: в сообщение об ошибке передаются маршрут, URL скрипта и строка/столбец из браузерного `ErrorEvent`. Ошибки по-прежнему завершают неисправный поток; fail-closed поведение не ослаблено.
+- Добавлена регрессия для браузерного Worker `error` event без `event.error` и `event.message`.
+- Обновлены cache keys RTOS Router, Bootstrap и Desktop.
+
+### Verification
+- RTOS Router и Application Sandbox — 55/55 passed.
+- `npm test --prefix prototype` — 698/698 passed.
+- `npm run check --prefix prototype` и `git diff --check` — passed.
+
+## Unreleased — восстановление загрузки системных пакетов
+
+### Fixed
+- System Package Runtime теперь запрашивает инвентарь и исходники строго из глобального `system/system` namespace, не полагаясь на неявное разрешение совпадающих идентификаторов пакетов.
+- Обновлены cache keys Kernel, Bootstrap и Desktop: браузер больше не сможет повторно использовать старый Kernel facade после изменений системного package API.
+- Добавлена регрессия, проверяющая точную область чтения системных пакетов.
+
+### Verification
+- `node --test prototype/tests/system-package-runtime.test.js` — 11/11 passed.
+- `npm run check --prefix prototype` — passed.
+- `git diff --check` — passed.
+
+## Unreleased — Files privileged-root navigation visibility
+
+### Fixed
+- Passed the Kernel-derived `isPrivApp` bit as informational immutable metadata in the sandbox Activity mount session. It does not grant capabilities or alter Kernel authorization.
+- Baklava Files now hides the absolute VFS `/` navigation entry for Normal-profile sessions. Privileged and Root profiles retain the System location; `files.system.read` and Root write checks remain enforced by the Kernel.
+- Rebuilt and signed Baklava Files as 1.0.16 and updated the ordinary repository and starter-app update descriptor.
+
+### Verification
+- `npm run check --prefix prototype`
+- Application sandbox, Files, starter provisioning, user filesystem and UX service tests — 55/55 passed.
+- `node prototype/tools/file-manager-browser-smoke.mjs` — passed; embedded editor, document commit, Root system editing and stale-session handling verified.
+
+## Unreleased — Activity intent propagation to mounted screens
+
+### Fixed
+- Fixed WindowManager dropping validated Activity `args` before calling the registered mount callback. Both first-window launch and `pushActivity` now pass the exact argument object to the Activity mount context, preserving `intent.data` such as the selected package ID.
+- Added a regression covering the main Activity launch and a pushed details Activity; the latter verifies that `packageId` reaches its mount callback.
+
+### Verification
+- Installer UI, Activity Manager and WindowManager tests: 35/35 passed.
+- `node --test --test-concurrency=1 prototype/tests/*.test.js` — 687/687 passed.
+- The first default-parallel run exposed two transient failures in unrelated test files; both files passed independently and the complete sequential run passed.
+
+## Unreleased — System Router registration race and direct package privilege controls
+
+### Fixed
+- Serialized Kernel Router route-table mutations from snapshot through generation publication. Concurrent service/provider registrations can no longer overwrite one another's handlers; VisualGraph restore/commit and route replacement/detach use the same publication queue. Attach/replace operations recheck their capability while holding the queue immediately before publishing.
+- Added regression coverage that starts several signed system providers concurrently and verifies every route remains registered and dispatchable. This prevents transient `No handler attached` failures in Window Manager and Localization routes during system startup.
+- Added a direct Normal / Privileged / Root selector to each eligible installed User-app card in Application Installer. It invokes the dedicated App Manager `security-profile` action without requiring a selected package file, reinstall or private-data migration.
+- Privilege increases and entry into Elevated/Root require an anchored confirmation attached to the selector. Root-to-Privileged, Root-to-Normal and Privileged-to-Normal downgrades apply directly.
+- Kernel security-profile transactions now require confirmation for an increase in privilege or entry into an elevated execution profile, rather than blocking a downgrade merely because its destination remains Elevated.
+- Rebuilt and re-signed Application Installer as 0.2.13 and refreshed system/repository catalogues. Existing durable images at 0.2.12 will pick up the newer signed package during the next version-aware system package reconciliation.
+
+### Verification
+- Router/Installer/profile/UI/BAP bootstrap focused suites passed.
+- `node --test --test-concurrency=1 prototype/tests/*.test.js` — 695/695 passed.
+- `npm run check --prefix prototype` and `git diff --check` passed.
+
+## Unreleased — RTOS render payload optimization and bounded large-ui transport
+
+### Implemented
+- Raised the default RTOS Worker/WASM envelope from 32 KiB to 128 KiB. Compiled WASM memory is sized from signed route ABI metadata (up to four fixed 64 KiB pages; 261,120-byte maximum payload with a 1 KiB reserved offset); changed compiler ABI/version forces Threadgen rebuild.
+- Added a lossless semantic render transport optimizer before `ui.design`: identical subtrees are interned, repeated component/property shapes share templates, and each instance sends only its changed properties and child references. The optimizer measures the encoded representation and keeps the original tree when the compact form is not smaller enough.
+- Design Service expands the compact payload before running the actual VisualGraph Renderer. Component order, properties, children and interaction semantics are preserved.
+- Added a bounded, call/thread/generation-bound supervisor request reference for `ui.design` trees that still exceed 128 KiB after compression. The original payload stays outside WASM memory (8 MiB per call / 64 MiB aggregate); other oversized request routes remain fail-closed. Request memory releases on success, error, abort, timeout and Worker teardown.
+- Added viewport-aware browser rendering for large Column/Row lists using `content-visibility:auto` and measured intrinsic block size. Content is not removed from DOM or accessibility tree, and full semantic state remains available when the browser approaches offscreen items.
+- Added regression coverage for dictionary savings, exact expansion, viewport-node retention, large request references, non-UI route denial, request-reference spoof rejection and cancellation cleanup.
+- Rebuilt signed `com.system.design` BAP as 0.2.6 and refreshed the signed system package/repository catalogues.
+
+### Rendering representation boundary
+- Arbitrary semantic DOM is not rasterized to image/video. A bitmap would discard text selection, focus, accessibility semantics and controls; a capture path also cannot guarantee pixel-equivalent rendering across browser engines. Raster snapshots remain suitable only for explicitly static surfaces, after a measured encoded-size comparison.
+
+## Unreleased — system Back navigation
+
+### Added
+- Added one supervisor-owned Back dispatcher to WindowManager and ActivityManager. The shared Design pipeline closes the top popup owned by the exact process session and notifies the UX facade; Back then unwinds embedded children, the Activity stack and a parent task without closing the root window.
+- Integrated the active desktop-provider screen into system Back availability. Popup and embedded-child changes refresh the Taskbar state; Back never closes the root desktop-provider screen.
+- Added the right-aligned Back control to the system Taskbar; the existing window-title Back control uses the same dispatcher.
+- Routed host keyboard Back (Escape, BrowserBack, Alt+Left) and browser history Back through the active-task dispatcher. Browser Back is allowed to leave the shell when no active task consumes the event.
+- Added a request/acknowledgement protocol over each sandbox's private MessagePort so the host can ask the active app to close its UX popup before Activity navigation. No app-provided process ID is accepted.
+- Back from a parent Activity closes embedded screens in reverse launch order before returning to the parent's Activity stack. The desktop-provider root screen remains mounted when it has no child navigation to consume.
+- Orientation remains adaptive at runtime and is not persisted.
+
+### Verification
+- Added Activity Manager regressions for reverse-order embedded screen unwinding, desktop-provider root preservation and a browser smoke check for the private-port Back request.
+- `npm run verify:browser --prefix prototype` — **691/691 tests passed**, JavaScript syntax checks passed, and browser migration/Activity/Files smoke tests passed with zero runtime exceptions.
+
+## Unreleased — stable responsive layout measurement and sandbox error handling
+
+### Fixed
+- UX layout ResizeObserver callbacks now coalesce adaptive mode updates onto the next animation frame, and style/ARIA attributes are written only when their values change. The initial breakpoint is measured once after DOM insertion. Pending frame work is cancelled on layout disposal.
+- The application sandbox no longer treats browser-generated `ResizeObserver loop completed with undelivered notifications` / `ResizeObserver loop limit exceeded` events as fatal app exceptions. Real application errors and unhandled rejections remain fatal.
+- Added regression coverage for deferred responsive updates, disposal, and exact error-event filtering.
+- Bumped the UX layout, application sandbox and desktop entry cache keys.
+
+### Verification
+- `npm run check --prefix prototype`
+- Focused application sandbox, UX layout, Files and UX service tests — 40/40 passed.
+- `npm test --prefix prototype` — 682/682 passed.
+- `node prototype/tools/file-manager-browser-smoke.mjs` — passed; responsive split, embedded editor, save, confirmations and cleanup verified.
+
+## Unreleased — restart with a fresh Kernel session
+
+### Fixed
+- Fixed crash-window restart failing with `KernelError: Application process or session has been invalidated` after an idle package was released. ActivityManager previously re-resolved the package registration but still built restart options from the old runtime captured by the failed window.
+- Final-window teardown now returns and awaits the package-release Promise instead of detaching it with `void`, so restart cannot race an in-flight unregister/termination. Restart options and lifecycle callbacks then bind to the newly resolved package runtime and current app-container session. A changed/missing Activity is rejected as stale rather than launching with mismatched metadata.
+- Added a regression that replaces the package root session during restart and verifies the replacement window receives the new session.
+- Bumped the ActivityManager and desktop entry cache keys.
+
+### Verification
+- `npm run check --prefix prototype`
+- `node --test --test-concurrency=1 tests/activity-manager.test.js tests/activity-package-records.test.js tests/window-layout.test.js` — 29/29 passed.
+
+## Unreleased — application API and permission compatibility removal
+
+### Changed
+- Migrated application Router calls to `core.kernel.router`; popup/dialog flows now use `core.ux` exclusively. Removed the app-facing `core.design` popup compatibility alias while retaining Design as the visual renderer and trusted system editor API.
+- Migrated the Permissions app to UX-owned dialogs and the Files app remains on UX layouts, dialogs, Activities and Document Broker APIs.
+- Removed `files.user.read` / `files.user.write` from the permission catalog, signed manifests, Permission Center UI, Kernel grant normalization and Router capability gates. Own app-data access is derived from the authenticated package identity; home and cross-app mounts retain exact-scope grants.
+- Rebuilt signed system packages and bumped affected application releases.
+
+### Verification
+- `npm run verify:browser --prefix prototype` — 671/671 unit tests plus browser migration, Activity embedding and Files manager smoke tests passed with zero runtime exceptions.
+- Signed package versions: Permissions 0.2.9, Volume 0.1.8, App Manager 0.2.8, Installer 0.2.12; Audio Nodes 1.0.7, Tone Player 1.0.4, Privilege Probe 1.0.3, Red-Team Lab 1.2.7, Permission Center 1.0.9 and Kernel Stress Lab 1.0.2.
+
+## Unreleased — Activity restart after idle package release
+
+### Fixed
+- Fixed crash-screen restart failing with `Application is not registered` when closing the failed window released its now-idle package before WindowManager attempted to recreate the window.
+- ActivityManager now re-resolves the exact original Activity intent and restores the package registration before returning restart options. Distribution/owner scoping and normal launch authorization remain in the existing resolver.
+- Added a regression test that unregisters an idle package between crash and restart, then verifies registration is restored before relaunch.
+- Bumped the ActivityManager and desktop entry cache keys.
+
+### Verification
+- `npm run check --prefix prototype`
+- `node --test --test-concurrency=1 tests/activity-manager.test.js tests/window-manager.test.js tests/desktop-launcher.test.js` — 25/25 passed.
+
 ## Unreleased — Input permission requires explicit consent
 
 - Removed `input.events` automatic grants from install, Elevated/Root/System profiles and package distribution moves. Input access now requires a separate user grant; signed system bootstrap cannot bypass this requirement.
@@ -1166,3 +1336,22 @@
 - Kept the original 3-second boot watchdog; correctness no longer depends on extending startup timeouts.
 - Serialized VisualGraph durable-lease acquisition through the Kernel retry helper, so concurrent commits wait for the lease handoff and then receive `ESTALE` after re-reading the committed generation instead of leaking a transient `EBUSY`.
 - Verified ten-route staging and repeated actual Graph Editor Apply in Chromium; ten consecutive updates succeeded in 104–206 ms each and the isolated test graph was restored afterwards.
+
+- Corrected `core.input` policy: `input.events` is the baseline capability for the owning application iframe and is available without a permission prompt in every install profile. The API remains window-scoped; system-wide input capture, injection and cross-app control are not exposed and must use separate explicit-consent capabilities. Added recovery/profile/relocation/update regression coverage.
+
+
+## Unreleased — Adaptive WebP render surfaces
+
+- Added a post-theme raster presentation pass for dense semantic subtrees. It compares the real tagged RTOS subtree size with the captured WebP byte size and replaces visual paint only when the image is at least 18% and 512 bytes smaller.
+- Retains the full original DOM underneath the image, so browser hit-testing, focus, accessibility, field controls and app event forwarding keep their original elements and coordinates.
+- Refreshes the frame on DOM changes, input, click, pointer movement, scroll, focus, resize, CSS animation, active canvas drawing and video playback. Canvas, SVG and same-origin/CORS-enabled images can be painted; unsupported or tainted subtrees stay on the normal DOM renderer. Focused text inputs and active selections return to live DOM paint for native caret/selection visibility. If a later frame stops winning the size comparison, live DOM paint is restored rather than retaining stale pixels.
+- Added a Chromium smoke test covering actual WebP capture, byte comparison, interactive click delivery, dynamic frame refresh and clean fallback/teardown.
+
+
+## Files 1.0.17
+- Removed the silent 1024-entry directory listing cap; the Kernel remains responsible for filtering entries by the active session's VFS authority.
+- A single failed metadata lookup no longer aborts a directory listing or hides readable siblings; the listed entry remains visible with unknown size.
+
+
+## Files 1.0.18
+- Replaced the cramped mobile files/editor split with full-screen destination switching; the editor has an explicit return-to-files control. Desktop retains the resizable side-by-side layout.

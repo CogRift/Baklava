@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 
 const sandbox = await readFile(new URL("../modules/application-sandbox.js", import.meta.url), "utf8");
 const kernel = await readFile(new URL("../modules/kernel-mock.js", import.meta.url), "utf8");
+const inputApi = await readFile(new URL("../modules/input-api.js", import.meta.url), "utf8");
 
 class FakeWindow {
   PointerEvent = class {};
@@ -58,23 +59,22 @@ test("application input API emits mouse/touch pointer, swipe, wheel and multi-po
   assert.equal(win.listeners.get("pointerdown").size, 0);
 });
 
-test("input API rejects access without the input.events grant", async () => {
+test("input API receives events inside its own app window when baseline capability is granted", async () => {
   const win = new FakeWindow();
-  const api = createInputApi(win, async () => false);
-  await assert.rejects(api.ready, error => error.code === "EACCES");
-  assert.equal(win.listeners.get("pointerdown"), undefined);
+  const api = createInputApi(win, async () => true);
+  await api.ready;
+  assert.equal(win.listeners.get("pointerdown").size, 1);
+  api.dispose();
 });
 
-test("input.events is requestable but sensitive and can never be auto-granted", () => {
+test("input.events is a non-dangerous app-window capability, not global input control", () => {
   const permission = APP_PERMISSION_CATALOG.find(item => item.id === "input.events");
   assert.ok(permission);
   assert.equal(permission.managed, true);
   assert.equal(permission.scoped, false);
-  assert.equal(permission.dangerous, true);
-  assert.equal(permission.requiresExplicitConsent, true);
-  assert.match(kernel, /declaredRequested\.add\("input\.events"\)/);
-  assert.doesNotMatch(kernel, /autoGrantedCapabilities\.push\("input\.events"\)/);
-  assert.match(kernel, /capability === "input\.events"[\s\S]{0,260}explicit user permission grant/);
-  assert.match(kernel, /findAppPermission\(record\.capability\)\?\.requiresExplicitConsent === true && record\.source === "install-profile"/);
-  assert.match(sandbox, /createInputApi\(window,\(\)=>api\.policy\?\.check\?\.\("input\.events"\)/);
+  assert.equal(permission.dangerous, false);
+  assert.notEqual(permission.requiresExplicitConsent, true);
+  assert.match(kernel, /autoGrantedCapabilities\.push\("input\.events"\)/);
+  assert.match(sandbox, /createInputApi\(window,/);
+  assert.match(inputApi, /Per-application-window input stream/);
 });

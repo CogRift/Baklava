@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Baklava</title>
-  <link rel="stylesheet" href="./styles.css?v=0.8.15">
+  <link rel="stylesheet" href="./styles.css?v=0.8.16">
   <link rel="stylesheet" href="./modules/editor-field.css?v=0.1.2">
 </head>
 <body>
@@ -84,7 +84,17 @@
       <section id="desktop-surface" class="desktop-surface" aria-label="Рабочий стол"></section>
       <section id="window-layer" class="window-layer" aria-label="Открытые окна"></section>
     </main>
-    <footer class="system-taskbar"><button class="taskbar-home" data-home>Рабочий стол</button><div id="taskbar-windows"></div></footer>
+    <footer class="system-taskbar">
+      <button class="taskbar-home" data-home>Рабочий стол</button>
+      <div id="taskbar-windows" aria-label="Открытые приложения"></div>
+      <button class="taskbar-system-back" data-system-back type="button"
+        aria-label="Назад" title="Назад" aria-keyshortcuts="Escape Alt+ArrowLeft BrowserBack" disabled>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M19 12H5m0 0 6 6m-6-6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Назад</span>
+      </button>
+    </footer>
   </div>
   <template id="app-window-template">
     <article class="app-window" data-window>
@@ -571,7 +581,7 @@
         showRuntimeError(event.reason);
       });
 
-      import("./desktop.js?v=0.9.89").catch(error => {
+      import("./desktop.js?v=0.9.97").catch(error => {
         window.BaklavaBoot?.degrade?.(
           normalizeError(error, "Ошибка импорта ./desktop.js"),
           "desktop-shell",

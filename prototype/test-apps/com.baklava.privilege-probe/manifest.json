@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.privilege-probe",
   "name": "Privilege Boundary Probe",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "execution_model": "main",
   "requested": [],
   "entry": "code/main.js",

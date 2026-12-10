@@ -1,6 +1,6 @@
 import { APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT } from "./application-capability-lockdown.js";
-import { createInputApi } from "./input-api.js?v=0.1.0";
-import { createUxLayoutSurface } from "./ux-layouts.js?v=0.1.1";
+import { createInputApi } from "./input-api.js?v=0.1.1";
+import { createUxLayoutSurface } from "./ux-layouts.js?v=0.1.2";
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PACKAGE_MODULES = 128;
@@ -200,6 +200,15 @@ export function createApplicationEditorField(props = {}, children = []) {
   };
 }
 
+export function isResizeObserverLoopDiagnostic(event) {
+  // Chromium reports this browser-generated ResizeObserver delivery warning as
+  // a window error event. It is not an uncaught application exception and
+  // must not terminate an otherwise healthy sandbox process.
+  if (event?.error) return false;
+  const message = String(event?.message || "").trim();
+  return /^(?:ResizeObserver loop completed with undelivered notifications|ResizeObserver loop limit exceeded)\.?$/i.test(message);
+}
+
 export function sandboxDocument(styles = "", themeVariables = "") {
   const safeStyles = String(styles).replace(/<\/style/gi, "<\\/style");
   const safeTheme = String(themeVariables).replace(/[{}]/g, "");
@@ -216,12 +225,13 @@ ${cspMeta}
 html,body{width:100%;height:100%;margin:0;overflow:auto;background:var(--md-sys-color-surface,#121318);color:var(--md-sys-color-on-surface,#e8eaf0);color-scheme:dark}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0ms!important}}
 body{box-sizing:border-box}
-#baklava-app-root{min-height:100%;width:100%;box-sizing:border-box}
+#baklava-app-root{height:100%;min-height:100%;width:100%;box-sizing:border-box}
 </style>
 </head>
 <body>
 <div id="baklava-app-root"></div>
 <script>${APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT}</script>
+<script>${isResizeObserverLoopDiagnostic.toString()}</script>
 <script>${createInputApi.toString()}</script>
 <script>${createUxLayoutSurface.toString()}</script>
 <script>
@@ -637,8 +647,6 @@ function makeApi(shape,session,version,localeConfiguration){
     } else {
       api.ux=facade.api;
     }
-    // Compatibility alias only. New applications must use core.ux for popup lifecycle.
-    if(typeof api.ux.openPopup === "function") api.design=api.ux;
   }
   const handleBackKeyDown = event => {
     if (!event || event.defaultPrevented || event.isComposing || event.repeat) return;
@@ -785,10 +793,30 @@ window.addEventListener("message",async event=>{
   activePort=event.ports[0];
   installMediatedAudioApi();
   let dispatchDesignEvent=()=>{};
+  let activeCore=null;
   activePort.onmessage=messageEvent=>{
     const message=messageEvent.data;
     if(message?.type==="AUDIO_FRAME_REJECTED"){
       try{globalThis.__baklavaStopMediatedAudio?.()}catch{}
+      return;
+    }
+    if(message?.type==="SYSTEM_BACK_REQUEST"){
+      const requestId=Number(message.requestId);
+      if(!Number.isSafeInteger(requestId)||requestId<1)return;
+      Promise.resolve().then(async()=>{
+        const uxAvailable=typeof activeCore?.ux?.handleBack==="function";
+        const activityAvailable=typeof activeCore?.activities?.back==="function";
+        const uxHandled=uxAvailable ? await activeCore.ux.handleBack() : false;
+        const activityResult=uxHandled===true ? false :
+          activityAvailable ? await activeCore.activities.back() : false;
+        return {handled:uxHandled===true || Boolean(activityResult),uxAvailable,activityAvailable,
+          uxHandled:uxHandled===true,activityResult:activityResult===true || Boolean(activityResult)};
+      }).then(result=>{
+        try{activePort.postMessage({type:"SYSTEM_BACK_RESULT",requestId,...result})}catch{}
+      },error=>{
+        console.warn("System Back request failed",error);
+        try{activePort.postMessage({type:"SYSTEM_BACK_RESULT",requestId,handled:false,error:String(error?.message||error)})}catch{}
+      });
       return;
     }
     if(message?.type==="RPC_FATAL"){
@@ -828,18 +856,25 @@ window.addEventListener("message",async event=>{
     }
   };
   activePort.start?.();
-  window.addEventListener("error",event=>fail(event.error||event.message));
+  window.addEventListener("error",event=>{
+    if(isResizeObserverLoopDiagnostic(event))return;
+    fail(event.error||event.message);
+  });
   window.addEventListener("unhandledrejection",event=>fail(event.reason));
   try{
     const session=Object.freeze({
       appId:String(payload.session?.appId||""),
       uid:String(payload.session?.uid||""),
       sandboxMode:String(payload.session?.sandboxMode||"standard"),
+      // Informational package identity only; Kernel authorization remains the
+      // sole authority for every privileged operation.
+      isPrivApp:payload.session?.isPrivApp===true,
       processId:String(payload.session?.processId||""),
       args:payload.session?.args??null
     });
     const apiContext=makeApi(payload.apiShape||{},session,payload.apiVersion||"",payload.localization||{});
     const core=apiContext.api;
+    activeCore=core;
     dispatchDesignEvent=apiContext.dispatchDesignEvent;
     apiProcessExit=code=>core.process?.exit?.(code)??Promise.resolve();
     installExecutionAccounting();
@@ -1035,12 +1070,37 @@ export async function mountSandboxedApplication({
   });
   let disposed = false;
   let runtimeReady = false;
+  let systemBackSequence = 0;
+  const pendingSystemBack = new Map();
   const queuedSignals = [];
   let timeout = null;
+
+  const requestSystemBack = () => {
+    if (disposed || !runtimeReady) return Promise.resolve(false);
+    const requestId = ++systemBackSequence;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingSystemBack.delete(requestId);
+        resolve(false);
+      }, 1500);
+      pendingSystemBack.set(requestId, { resolve, timer });
+      try { channel.port1.postMessage({ type: "SYSTEM_BACK_REQUEST", requestId }); }
+      catch {
+        clearTimeout(timer);
+        pendingSystemBack.delete(requestId);
+        resolve(false);
+      }
+    });
+  };
 
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    for (const pending of pendingSystemBack.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+    pendingSystemBack.clear();
     if (timeout) clearTimeout(timeout);
     if (activeDesignEvents) {
       for (const type of designEventTypes) root.removeEventListener(type, forwardDesignEvent);
@@ -1052,6 +1112,9 @@ export async function mountSandboxedApplication({
     activityLayer.remove();
   };
   cleanup.activityLayer = activityLayer;
+  // WindowManager invokes this host-owned callback for the taskbar/system Back
+  // action. The request travels only over this Activity's private MessagePort.
+  cleanup.handleBack = requestSystemBack;
   try {
     await registerProcessRuntime?.({
       signal: (signal, detail) => {
@@ -1086,6 +1149,16 @@ export async function mountSandboxedApplication({
       reject(error);
     };
     handleControlMessage = message => {
+      if (message?.type === "SYSTEM_BACK_RESULT") {
+        const requestId = Number(message.requestId);
+        const pending = pendingSystemBack.get(requestId);
+        if (!pending) return;
+        pendingSystemBack.delete(requestId);
+        clearTimeout(pending.timer);
+        cleanup.lastBackResult = message;
+        pending.resolve(message.handled === true);
+        return;
+      }
       if (message?.type === "AUDIO_FRAME") {
         const samples = message.samples;
         const category = message.category ?? "media";
@@ -1158,6 +1231,7 @@ export async function mountSandboxedApplication({
             appId: session.appId,
             uid: session.uid,
             sandboxMode: session.sandboxMode,
+            isPrivApp: session.isPrivApp === true,
             processId: session.processId,
             args: session.args ?? null
           },

@@ -135,7 +135,7 @@ test("a completed starter marker does not prevent updating an installed stale ap
 
   const files = env.core.installer.listPackages("local").find(item =>
     item.id === "com.baklava.files" && item.distribution === "user" && item.ownerUid === "local");
-  assert.equal(files.version, "1.0.15");
+  assert.equal(files.version, "1.0.18");
   assert.equal(files.activities.find(item => item.id === "main")?.screen, true);
 
   const desktopApps = buildDesktopAppInventory({

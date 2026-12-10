@@ -1,12 +1,12 @@
 import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry-authority.js";
 import { createApplicationWorkerEntry } from "./application-worker-entry.js";
 import { hasDesktopIcon, hasMainActivity } from "./activity-eligibility.js?v=0.1.2";
-import { KernelRouter } from "./dynarouter.js?v=0.9.20";
-import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.4";
+import { KernelRouter } from "./dynarouter.js?v=0.9.21";
+import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.5";
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
   DEFAULT_INSTALL_PERMISSION_IDS, findAppPermission
-} from "./permissions-catalog.js";
+} from "./permissions-catalog.js?v=0.1.2";
 import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
 import { KernelProcessManager } from "./process-manager.js?v=0.1.8";
 import { normalizePackageIdentity, normalizeInstallProfileOptions, packageRegistryKey, packageFileRoot, packageDurablePrefix, packageDataRoot, parsePackageDataPath } from "./package-identity.js";
@@ -257,13 +257,6 @@ function normalizeGrantScope(capability, scope = {}) {
     }
     return { mode: "mock", mockId: scope.mockId };
   }
-  if (capability === "files.user.read" || capability === "files.user.write") {
-    const expectedMode = capability === "files.user.read" ? "read" : "write";
-    if (scope.path !== "app-data" || scope.mode !== expectedMode ||
-        Object.keys(scope).some(key => !["path", "mode"].includes(key))) {
-      throw new KernelError("EINVAL", "App filesystem permissions require the exact app-data scope and access mode");
-    }
-  }
   if (capability === "files.home.read" || capability === "files.home.write") {
     const expectedMode = capability === "files.home.read" ? "read" : "write";
     if (scope.path !== "home" || scope.mode !== expectedMode ||
@@ -447,6 +440,7 @@ export class MockKernel {
           (manifest.bootstrapCapabilities || []).some(capability =>
             !manifest.requested.includes(capability) ||
             capability === "input.events" || findAppPermission(capability)?.dangerous === true ||
+            findAppPermission(capability)?.requiresExplicitConsent === true ||
             !(PRIVILEGED_PERMISSION_IDS.includes(capability) ||
               DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) || capability === "ui.design" ||
               (manifest.id === "com.system.dynarouter.ui" && capability === "audio.fx.process"))) ||
@@ -2140,21 +2134,40 @@ export class MockKernel {
     }
     const metadataOperations = [];
     for (const app of this.#installedApps.values()) {
-      if (!app.autoGrantedCapabilities?.some(capability => findAppPermission(capability)?.requiresExplicitConsent === true)) continue;
+      if (!app.requested?.includes("input.events")) continue;
       const identity = normalizePackageIdentity(app);
       const metaKey = packageDurablePrefix(identity) + "meta";
       const meta = await this.#durableStore.get(metaKey);
       if (!meta || meta.appId !== app.id || meta.distribution !== app.distribution ||
           meta.ownerUid !== app.ownerUid || await this.#verifyAppRegistrySeal(app.id, meta) !== true) {
-        throw new KernelError("E_INTEGRITY", "Installed package metadata failed validation during input permission migration");
+        throw new KernelError("E_INTEGRITY", "Installed package metadata failed validation during app-window input migration");
       }
-      const autoGrantedCapabilities = (meta.autoGrantedCapabilities || [])
-        .filter(capability => findAppPermission(capability)?.requiresExplicitConsent !== true);
-      const nextMeta = { ...meta, autoGrantedCapabilities };
-      nextMeta.seal = await this.#appRegistrySeal(app.id, nextMeta);
-      metadataOperations.push({ type: "put", key: metaKey, value: nextMeta });
-      this.#installedApps.set(app.id, Object.freeze({ ...app, autoGrantedCapabilities }));
-      this.#appRegistrySeals.set(packageRegistryKey(identity), nextMeta.seal);
+      const autoGrantedCapabilities = [...new Set([...(meta.autoGrantedCapabilities || []), "input.events"])];
+      if (!meta.autoGrantedCapabilities?.includes("input.events")) {
+        const nextMeta = { ...meta, autoGrantedCapabilities };
+        nextMeta.seal = await this.#appRegistrySeal(app.id, nextMeta);
+        metadataOperations.push({ type: "put", key: metaKey, value: nextMeta });
+        this.#installedApps.set(app.id, Object.freeze({ ...app, autoGrantedCapabilities }));
+        this.#appRegistrySeals.set(packageRegistryKey(identity), nextMeta.seal);
+      }
+      const uid = app.ownerUid;
+      const grantKey = this.#grantStorageKey(uid, app.id, "input.events", app);
+      const memoryGrantKey = principalKey({ uid, appId: app.id, packageDistribution: app.distribution,
+        packageOwnerUid: app.ownerUid }) + ":input.events:{}";
+      if (!this.#grants.has(memoryGrantKey)) {
+        const grant = {
+          schema: "permission-grant-v3", uid, appId: app.id,
+          distribution: app.distribution, ownerUid: app.ownerUid,
+          capability: "input.events", scope: {}, source: "install-profile", grantedAt: Date.now()
+        };
+        grant.seal = await this.#grantSeal(grant);
+        metadataOperations.push({ type: "put", key: grantKey, value: grant });
+        this.#grants.set(memoryGrantKey, {
+          appId: app.id, uid, distribution: app.distribution, ownerUid: app.ownerUid,
+          capability: "input.events", scope: {}, session: null, grantedAt: grant.grantedAt,
+          managed: true, source: "install-profile"
+        });
+      }
     }
     if (metadataOperations.length) await this.#durableStore.commit(metadataOperations);
     return Object.freeze({ restored, quarantined, revokedLegacyInputGrants,
@@ -2397,7 +2410,8 @@ export class MockKernel {
       appId, distribution, ownerUid, privilegeLevel: meta.privilegeLevel
     });
     const safeBootstrapCapabilities = validation.system
-      ? validation.system.bootstrapCapabilities.filter(capability => capability !== "input.events")
+      ? validation.system.bootstrapCapabilities.filter(capability =>
+          findAppPermission(capability)?.requiresExplicitConsent !== true)
       : [];
     const safeSystemMetadata = validation.system
       ? { ...validation.system, bootstrapCapabilities: safeBootstrapCapabilities }
@@ -4949,16 +4963,15 @@ export class MockKernel {
 
   hasGrant(session, capability, requestedScope = {}) {
     this.#assertSession(session);
+    // The app-local input stream is confined by the opaque-origin sandbox iframe.
+    // It is a baseline window capability, not a grant to observe/control other apps.
+    if (capability === "input.events") {
+      return true;
+    }
     if (capability === "files.system.write" &&
         !(session.installMode === "root" && session.sandboxMode === "root" &&
           session.packagePrivilegeLevel === "root" && this.hasGrant(session, "system-api.root.console"))) {
       return false;
-    }
-    // Legacy files.user.* identifiers now describe the app-owned private tree.
-    // The entitlement follows the installed app identity and never extends to
-    // home/ or another application's storage.
-    if (capability === "files.user.read" || capability === "files.user.write") {
-      return Boolean(this.#packageRecord(session.appId, session.uid));
     }
     const principal = principalKey(session) + ":" + capability;
     for (const [key, grant] of this.#grants) {
@@ -5875,11 +5888,11 @@ export class MockKernel {
   _grantCriticalBuiltin(authority, session, capability) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel bootstrap authority required");
     this.#assertSession(session);
-    if (capability === "input.events") {
+    if (capability === "input.events" || findAppPermission(capability)?.requiresExplicitConsent === true) {
       this.#recordAuditEvent("permission.bootstrap_reject", session, {
-        capability, reason: "explicit_user_consent_required"
+        capability, reason: "not_a_bootstrap_capability"
       });
-      throw new KernelError("EACCES", "Input events require an explicit user permission grant and cannot be bootstrapped");
+      throw new KernelError("EACCES", "App-window input is granted by the application profile, not by system bootstrap");
     }
     const app = this.#packageRecord(session.appId, session.uid);
     const trustedCoreRole = ["service", "service-ui", "permissions-manager"].includes(app?.trustedRole);
@@ -6113,6 +6126,7 @@ export class MockKernel {
       autoGrantedCapabilities.push("system-api.root.console");
     }
     if (installMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
+    autoGrantedCapabilities.push("input.events");
     autoGrantedCapabilities = [...new Set(autoGrantedCapabilities)];
 
     let quarantineProfile = null;
@@ -6320,8 +6334,11 @@ export class MockKernel {
       }
       const grantPrefix = "security/package-grants-v3/" + identity.distribution + "/" + identity.ownerUid + "/";
       const grantRows = this.#durableStore ? await this.#durableStore.list(grantPrefix) : [];
-      const nextAutoGrantedCapabilities = (current.autoGrantedCapabilities || []).filter(capability =>
-        nextRequestedCapabilities.includes(capability) && findAppPermission(capability)?.requiresExplicitConsent !== true);
+      const nextAutoGrantedCapabilities = [...new Set([
+        "input.events",
+        ...(current.autoGrantedCapabilities || []).filter(capability =>
+          nextRequestedCapabilities.includes(capability) && findAppPermission(capability)?.requiresExplicitConsent !== true)
+      ])];
       const revokedGrants = grantRows.filter(row => row.value?.appId === appId &&
         row.value?.distribution === identity.distribution && row.value?.ownerUid === identity.ownerUid &&
         (!nextRequestedCapabilities.includes(row.value.capability) ||
@@ -6649,10 +6666,13 @@ export class MockKernel {
       const requestedCapabilities = effectiveRequestedCapabilities(
         [...new Set([...installedManifest.requested, "input.events"])], targetIdentity
       );
-      const autoGrantedCapabilities = nextInstallMode === "quarantine"
-        ? requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
-            findAppPermission(capability)?.dangerous !== true)
-        : [];
+      const autoGrantedCapabilities = [...new Set([
+        "input.events",
+        ...(nextInstallMode === "quarantine"
+          ? requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
+              findAppPermission(capability)?.requiresExplicitConsent !== true)
+          : [])
+      ])];
       const newRecord = Object.freeze({
         ...current,
         ...targetIdentity,
@@ -6841,7 +6861,9 @@ export class MockKernel {
     const privilegeRaised = ["normal", "privileged", "root"].indexOf(privilegeLevel) >
       ["normal", "privileged", "root"].indexOf(current.privilegeLevel);
     const elevatedMode = ["elevated", "root", "system"].includes(nextMode);
-    if ((elevatedMode || privilegeRaised) && privilegeConfirmed !== true) {
+    const currentElevatedMode = ["elevated", "root", "system"].includes(current.installMode);
+    const enteringElevatedMode = elevatedMode && !currentElevatedMode;
+    if ((enteringElevatedMode || privilegeRaised) && privilegeConfirmed !== true) {
       throw new KernelError("EACCES", "Increasing privilege requires explicit warning confirmation");
     }
     if (nextMode === current.installMode && privilegeLevel === current.privilegeLevel) {
@@ -6887,12 +6909,13 @@ export class MockKernel {
       autoGrantedCapabilities = requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
         findAppPermission(capability)?.requiresExplicitConsent !== true);
     } else if (elevatedMode) {
-      autoGrantedCapabilities = requestedCapabilities.filter(capability => findAppPermission(capability)?.dangerous !== true &&
+      autoGrantedCapabilities = requestedCapabilities.filter(capability => findAppPermission(capability)?.requiresExplicitConsent !== true &&
         capability !== "application.screen.embed" &&
         (capability !== "files.system.write" || nextMode === "root"));
     }
     if (nextMode === "root" || nextMode === "system") autoGrantedCapabilities.push("system-api.root.console");
     if (nextMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
+    autoGrantedCapabilities.push("input.events");
     autoGrantedCapabilities = [...new Set(autoGrantedCapabilities)];
     let quarantineProfile = null;
     if (nextMode === "quarantine") {

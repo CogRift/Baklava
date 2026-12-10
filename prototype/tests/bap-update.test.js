@@ -18,12 +18,7 @@ async function installV1(env, appId = "update.demo", ownerUid = "local") {
   }), true, { mode: "isolation", distribution: "user", ownerUid });
 }
 
-async function grantFiles(env, appId, uid) {
-  await env.systemServices.setAppPermission(appId, "files.user.read", true,
-    { path: "app-data", mode: "read" }, uid, "user");
-  await env.systemServices.setAppPermission(appId, "files.user.write", true,
-    { path: "app-data", mode: "write" }, uid, "user");
-}
+async function grantFiles() {}
 
 async function grantAudio(env, appId, uid) {
   await env.systemServices.setAppPermission(appId, "audio.out.speaker", true,
@@ -35,7 +30,7 @@ async function updateV2(env, appId = "update.demo", options = {}, uid = "local",
     id: appId,
     name: "Update Demo v2",
     version: options.version || "2.0.0",
-    requested: options.requested || ["files.user.read", "files.user.write", "ui.design"],
+    requested: options.requested || ["ui.design"],
     dataMigration: Object.hasOwn(options, "dataMigration") ? options.dataMigration : {
       fromVersion: "1.0.0",
       toVersion: "2.0.0",
@@ -68,7 +63,7 @@ test("Kernel update migrates only the selected User package identity and leaves 
     "rename/delete migrations must operate on descriptors without reading document blobs");
   assert.equal(updatedAlice.distribution, "user");
   assert.equal(updatedAlice.ownerUid, "alice");
-  assert.deepEqual(updatedAlice.requested, ["files.user.read", "files.user.write", "ui.design"]);
+  assert.deepEqual(updatedAlice.requested, ["ui.design"]);
   assert.equal((await store.get("packages-v2/users/alice/apps/update.demo/meta")).schema, "bap-installed-v2");
   assert.equal((await store.get("packages-v2/users/bob/apps/update.demo/meta")).schema, "bap-installed-v2");
   assert.equal((await store.get("packages-v2/users/alice/apps/update.demo/meta")).ownerUid, "alice");
@@ -85,7 +80,7 @@ test("Kernel update migrates only the selected User package identity and leaves 
   assert.equal(env.core.installer.listPackages("bob").find(app => app.id === "update.demo")?.version, "1.0.0");
   assert.equal(JSON.parse(new TextDecoder().decode(await env.core.fs.readFile(bobBeforeUpdate, "settings/v1.json"))).owner, "bob");
   const aliceAfterUpdate = env.kernel.createSession({ appId: "update.demo", uid: "alice", packageDistribution: "user" });
-  assert.equal(env.kernel.hasGrant(aliceAfterUpdate, "files.user.read", { path: "app-data", mode: "read" }), true);
+
   assert.equal(env.kernel.hasGrant(aliceAfterUpdate, "audio.out.speaker", { path: "audio.out.speaker" }), false);
   assert.equal(env.kernel.hasGrant(aliceAfterUpdate, "ui.design"), false,
     "newly requested capabilities are never granted automatically");
@@ -118,13 +113,13 @@ test("Kernel update preserves user data and existing grants when the signed mani
 
   const updated = await updateV2(env, "update.demo", {
     dataMigration: undefined,
-    requested: ["files.user.read", "files.user.write"]
+    requested: []
   }, "alice", "user");
   assert.equal(updated.version, "2.0.0");
   const next = env.kernel.createSession({ appId: "update.demo", uid: "alice", packageDistribution: "user" });
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(next, "profile/current.json")), '{"theme":"dark"}');
   const grants = await store.list("security/package-grants-v3/user/alice/alice/update.demo/");
-  assert.equal(grants.some(row => row.value.appId === "update.demo" && row.value.capability === "files.user.read"), true);
+  assert.equal(grants.some(row => row.value.appId === "update.demo" && String(row.value.capability).startsWith("files.user.")), false);
 });
 
 test("Kernel update enforces anti-downgrade, exact migration versions and explicit confirmation", async () => {
@@ -312,4 +307,85 @@ test("BAP data migration copies only requested content and deletes blobs no long
   assert.ok(copyDescriptor?.blobKey);
   assert.notEqual(copyDescriptor.blobKey, beforeDescriptor.blobKey,
     "copy receives its own independently sealed blob descriptor");
+});
+
+test("BAP update preserves the app-window input baseline when the new manifest still requests it", async () => {
+  const store = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });
+  await env.ready;
+  const appId = "update.legacy-input";
+  await env.core.installer.install(await createDemoBap(env.systemServices, {
+    id: appId, name: "Legacy Input", version: "1.0.0", requested: ["input.events"]
+  }), true, { mode: "isolation", distribution: "user", ownerUid: "local", privilegeLevel: "normal" });
+
+  const metaKey = "packages-v2/users/local/apps/" + appId + "/meta";
+  const meta = await store.get(metaKey);
+  meta.autoGrantedCapabilities = ["input.events"];
+  const registryKey = await store.getOrCreateCryptoKey("security/app-registry-hmac-v2", globalThis.crypto);
+  const registryPayload = {
+    schema: meta.schema,
+    appId,
+    distribution: meta.distribution,
+    ownerUid: meta.ownerUid,
+    privilegeLevel: meta.privilegeLevel,
+    systemPackage: meta.systemPackage === true,
+    signature: meta.signature,
+    signatureBytesLength: meta.signatureBytesLength,
+    entryPaths: meta.entryPaths,
+    installMode: meta.installMode,
+    requestedCapabilities: meta.requestedCapabilities || [],
+    autoGrantedCapabilities: meta.autoGrantedCapabilities || [],
+    quarantineProfile: meta.quarantineProfile || null,
+    ...(Array.isArray(meta.fileDigests) ? {
+      manifestBytes: meta.manifestBytes,
+      fileDigests: meta.fileDigests,
+      fileSizes: meta.fileSizes,
+      fileStorage: meta.fileStorage || "legacy-package-files-v1"
+    } : {})
+  };
+  meta.seal = Array.from(new Uint8Array(await globalThis.crypto.subtle.sign(
+    "HMAC", registryKey, new TextEncoder().encode(JSON.stringify(registryPayload))
+  )), byte => byte.toString(16).padStart(2, "0")).join("");
+
+  const grant = {
+    schema: "permission-grant-v3",
+    uid: "local",
+    appId,
+    distribution: "user",
+    ownerUid: "local",
+    capability: "input.events",
+    scope: {},
+    source: "install-profile",
+    grantedAt: Date.now()
+  };
+  const grantKey = await store.getOrCreateCryptoKey("security/permission-grant-hmac-v2", globalThis.crypto);
+  const grantPayload = new TextEncoder().encode(JSON.stringify({
+    schema: grant.schema,
+    uid: grant.uid,
+    appId: grant.appId,
+    distribution: grant.distribution,
+    ownerUid: grant.ownerUid,
+    capability: grant.capability,
+    scope: grant.scope,
+    source: grant.source,
+    grantedAt: grant.grantedAt
+  }));
+  grant.seal = Array.from(new Uint8Array(await globalThis.crypto.subtle.sign(
+    "HMAC", grantKey, grantPayload
+  )), byte => byte.toString(16).padStart(2, "0")).join("");
+  await store.commit([
+    { type: "put", key: metaKey, value: meta },
+    { type: "put", key: "security/package-grants-v3/user/local/local/" + appId + "/input.events", value: grant }
+  ]);
+
+  const updated = await createDemoBap(env.systemServices, {
+    id: appId, name: "Legacy Input Updated", version: "2.0.0", requested: ["input.events"]
+  });
+  const result = await env.core.installer.update(updated, true);
+  assert.equal(result.version, "2.0.0");
+  assert.deepEqual(result.autoGrantedCapabilities, ["input.events"]);
+  assert.equal((await store.get(metaKey)).autoGrantedCapabilities.includes("input.events"), true);
+  assert.ok(await store.get("security/package-grants-v3/user/local/local/" + appId + "/input.events"));
+  const session = env.kernel.createSession({ appId, uid: "local", packageDistribution: "user" });
+  assert.equal(env.kernel.hasGrant(session, "input.events"), true);
 });

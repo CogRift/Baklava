@@ -2,6 +2,7 @@ import { createMd3Handler } from "../../modules/md3.js";
 import { createBareHandler } from "../../modules/bare.js";
 import { createGrayscaleHandler } from "../../modules/grayscale.js";
 import { executeUiDesignPlan } from "../../modules/visual-graph-runtime.js";
+import { expandSemanticRenderPayload } from "../../modules/render-payload-optimizer.js";
 
 /**
  * Trusted design priv-app. Its ordered stages are selected from the active
@@ -37,7 +38,10 @@ export async function startDesignService({ core, session }) {
       const cpuTicket = await core.process.beginCpuWork(context.session);
       let rendered;
       try {
-        rendered = await executeUiDesignPlan(context.visualGraphPlan, semanticTree, {
+        // The payload optimizer is transport-only: expand all interned nodes and
+        // property patches before the normal VisualGraph Renderer executes.
+        const sourceTree = expandSemanticRenderPayload(semanticTree);
+        rendered = await executeUiDesignPlan(context.visualGraphPlan, sourceTree, {
         raw(input, metadata = {}) {
           return {
             plugin: "com.system.bare",

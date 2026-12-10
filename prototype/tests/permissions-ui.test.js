@@ -8,6 +8,7 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import { startLocalizationService } from "../priv-app/com.system.localization/service.js";
+import { createApplicationApi, APPLICATION_API_SURFACE_BINDER } from "../modules/application-api.js";
 import { ensureSystemPermissions } from "../modules/system-permissions.js";
 import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
@@ -237,7 +238,7 @@ test("Permission Center boots and renders its application list without waiting f
 });
 
 
-test("Permissions UI exposes the five-level security switch and confirms elevated profiles through Design Popup", async () => {
+test("Permissions UI exposes the five-level security switch and confirms elevated profiles through UX Service", async () => {
   const documentRef = new FakeDocument();
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
@@ -264,7 +265,17 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
     const oldSession = env.kernel.createSession({ appId: app.id, uid: "local" });
 
     const root = new FakeElement("div", documentRef);
-    const dispose = await mountPermissions(root, { core: env.core, session: permissionsSession });
+    const applicationApi = createApplicationApi(env.core, {
+      appId: "com.system.permissions", requestedCapabilities: ["ui.design"]
+    });
+    const uxSurface = applicationApi[APPLICATION_API_SURFACE_BINDER]({ root, session: permissionsSession });
+    const ux = Object.freeze({
+      openPopup: (tree, options) => uxSurface.openPopup(permissionsSession, tree, options),
+      openDialog: (tree, options) => uxSurface.openDialog(permissionsSession, tree, options),
+      updatePopup: (handle, tree) => uxSurface.updatePopup(permissionsSession, handle.id, tree),
+      closePopup: handle => uxSurface.closePopup(permissionsSession, handle.id)
+    });
+    const dispose = await mountPermissions(root, { core: { ...env.core, ux }, session: permissionsSession });
     const pause = () => new Promise(resolve => setTimeout(resolve, 30));
     try {
       const select = root.findAll(element =>
@@ -288,7 +299,7 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
         element.dataset.component === "Button" && element.dataset.action === "confirm-security-mode"
       )[0];
       if (!confirmation) console.log("DEBUG SECURITY POPUP", root.textContent, root.findAll(element => element.dataset?.action).map(item => ({action:item.dataset.action,tag:item.tagName})), root.findAll(element => element.className === "system-error").map(item => item.textContent));
-      assert.ok(confirmation, "elevated mode opens a Design-owned modal popup with live action buttons");
+      assert.ok(confirmation, "elevated mode opens a UX-owned modal flow with live action buttons");
       const dialog = root.findAll(element => element.className === "md3-dialog-surface")[0];
       assert.ok(dialog);
       assert.match(dialog.textContent, /автоматически выдаст приложению все запрошенные разрешения/i);
@@ -302,7 +313,7 @@ test("Permissions UI exposes the five-level security switch and confirms elevate
       assert.equal(nextSession.sandboxMode, "standard");
       assert.equal(env.core.policy.check(nextSession, "audio.out.speaker"), true);
       assert.equal(root.findAll(element => element.className === "md3-popup-host").length, 0,
-        "the Design popup is closed before the refreshed app permissions view is rendered");
+        "the UX popup is closed before the refreshed app permissions view is rendered");
     } finally {
       dispose();
     }

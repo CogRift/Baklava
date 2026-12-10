@@ -89,6 +89,7 @@ export function Select(props = {}) {
     label: String(props.label ?? "Select"),
     value: String(props.value ?? options[0]?.value ?? ""),
     fieldKey: props.fieldKey,
+    anchorId: props.anchorId,
     disabled: props.disabled === true,
     options
   });

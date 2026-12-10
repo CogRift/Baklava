@@ -67,13 +67,13 @@ test("Audio Nodes registers app-owned effect templates through the ordinary Rout
   const registered = [];
   const core = {
     policy: { ensure: async capability => ({ status: "granted", capability }) },
-    router: {
+    kernel: { router: {
       registerToolboxNodes: async definitions => {
         registered.push(...definitions);
         return { status: "registered", count: definitions.length };
       },
       unregisterToolboxNode: async id => ({ status: "unregistered", id })
-    }
+    } }
   };
   const dispose = await mount(null, { core });
   try {
@@ -192,13 +192,13 @@ test("Audio Nodes mount completes while permission approval is pending", async (
     policy: {
       ensure: () => new Promise(resolve => { resolvePermission = resolve; })
     },
-    router: {
+    kernel: { router: {
       registerToolboxNodes: async definitions => {
         registered.push(...definitions);
         return { status: "registered", count: definitions.length };
       },
       unregisterToolboxNode: async () => ({ status: "unregistered" })
-    }
+    } }
   };
   const dispose = await mount(null, { core });
   assert.equal(typeof dispose, "function", "MOUNTED cleanup handle must be returned without waiting for user consent");
@@ -298,18 +298,18 @@ test("AudioProcessor provides bounded gain, clipping, bitcrush, tremolo and phas
 });
 
 
-test("ordinary repository catalogue publishes Audio Nodes 1.0.6 as a hidden-shortcut non-system BAP", async () => {
+test("ordinary repository catalogue publishes Audio Nodes 1.0.7 as a hidden-shortcut non-system BAP", async () => {
   const { readFile } = await import("node:fs/promises");
   const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.audio-nodes");
   assert.ok(item);
-  assert.equal(item.version, "1.0.6");
+  assert.equal(item.version, "1.0.7");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.audio-nodes-1.0.6.bap");
-  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.audio-nodes-1.0.6.bap", import.meta.url))]));
+  assert.equal(item.url, "/releases/com.baklava.audio-nodes-1.0.7.bap");
+  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.audio-nodes-1.0.7.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   assert.equal(manifest.desktop, false);
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.7");
   assert.deepEqual(manifest.requested, ["system-api.dynarouter.node.register"]);
   const source = new TextDecoder().decode(archive.entries.get("code/main.js"));
   assert.match(source, /audio\.output/);

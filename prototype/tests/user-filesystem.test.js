@@ -6,12 +6,7 @@ import { createDemoBap } from "../modules/system-installer.js";
 import { createApplicationApi } from "../modules/application-api.js";
 import { createApplicationApiShape, createApplicationRpcBroker } from "../modules/application-sandbox.js";
 
-async function grantAppFilesystem(env, appId, uid) {
-  await env.systemServices.setAppPermission(appId, "files.user.read", true,
-    { path: "app-data", mode: "read" }, uid);
-  await env.systemServices.setAppPermission(appId, "files.user.write", true,
-    { path: "app-data", mode: "write" }, uid);
-}
+async function grantAppFilesystem() {}
 
 async function installForUid(env, file, confirmed = true, options = {}) {
   return env.core.installer.install(file, confirmed, {
@@ -107,8 +102,6 @@ test("application can read and write only its own private tree without user cons
   const session = env.kernel.createSession({ appId: "filesystem.private", uid: "alice" });
   await env.core.fs.writeFile(session, "private.txt", "app-owned");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(session, "private.txt")), "app-owned");
-  await env.kernel.revokeGrant(session, "files.user.read");
-  await env.kernel.revokeGrant(session, "files.user.write");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(session, "private.txt")), "app-owned");
   await env.core.fs.writeFile(session, "private.txt", "still-app-owned");
   await assert.rejects(env.core.fs.readFile(session, "home/private.txt"), error => error.code === "EACCES");

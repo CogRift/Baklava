@@ -134,7 +134,7 @@ test("BAP: installer previews manifest in memory and requires explicit confirmat
   const preview = await env.core.installer.preview(file);
   assert.equal(preview.id, "demo.speaker");
   assert.equal(preview.trust, "unverified-preview");
-  assert.deepEqual(preview.requested, ["audio.out.speaker", "files.user.read", "files.user.write"]);
+  assert.deepEqual(preview.requested, ["audio.out.speaker"]);
   assert.equal(env.core.installer.list().length, 0);
   assert.equal(env.kernel.audit.length, before);
 
@@ -398,19 +398,19 @@ test("Permission grants persist across Kernel reconstruction and are revoked dur
   });
   await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true,
     { path: "speaker" }, "alice", "user");
-  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 1,
-    "only the explicit audio permission is stored; input.events is not auto-granted");
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 2,
+    "the explicit audio grant and baseline app-window input capability are stored");
 
   const second = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await second.ready;
   const session = second.kernel.createSession({ appId: "demo.speaker", uid: "alice", sandboxMode: "standard" });
   assert.equal(second.kernel.hasGrant(session, "audio.out.speaker"), true);
-  assert.equal(second.systemServices.permissionsSnapshot("alice").grants.length, 1,
-    "no implicit input grant is restored alongside the explicit audio grant");
-  assert.equal(second.kernel.hasGrant(session, "input.events"), false);
+  assert.equal(second.systemServices.permissionsSnapshot("alice").grants.length, 2,
+    "the baseline app-window input capability is restored alongside the explicit audio grant");
+  assert.equal(second.kernel.hasGrant(session, "input.events"), true);
   await second.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", false, {}, "alice", "user");
-  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 0,
-    "revoking the explicit audio grant leaves no hidden automatic input grant");
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 1,
+    "revoking the explicit audio grant preserves only the baseline app-window input capability");
 
   const third = createPrototypeEnvironment({ documentRef: null, durableStateStore: storage });
   await third.ready;
@@ -427,7 +427,7 @@ test("Permission recovery quarantines grants with a modified HMAC-sealed scope",
   });
   await first.systemServices.setAppPermission("demo.speaker", "audio.out.speaker", true,
     { path: "speaker" }, "alice", "user");
-  const grant = (await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/"))[0];
+  const grant = (await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).find(row => row.value.capability === "audio.out.speaker");
   await storage.commit([{
     type: "put", key: grant.key, value: { ...grant.value, scope: { path: "forged" } }
   }]);
@@ -436,8 +436,9 @@ test("Permission recovery quarantines grants with a modified HMAC-sealed scope",
   await recovered.ready;
   const session = recovered.kernel.createSession({ appId: "demo.speaker", uid: "alice", sandboxMode: "standard" });
   assert.equal(recovered.kernel.hasGrant(session, "audio.out.speaker"), false);
-  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 0,
-    "the failed explicit grant is quarantined without inventing an input grant");
+  assert.equal((await storage.list("security/package-grants-v3/user/alice/alice/demo.speaker/")).length, 1,
+    "the failed explicit grant is quarantined while the baseline app-window input capability remains");
+  assert.equal(recovered.kernel.hasGrant(session, "input.events"), true);
   assert.equal((await storage.list("security/quarantine/package-grants/")).length, 1);
 });
 
@@ -604,10 +605,6 @@ test("BAP: uninstall removes application and all UID-scoped app data", async () 
     mode: "isolation", distribution: "user", ownerUid: "alice"
   });
   const session = env.kernel.createSession({ appId: app.id, uid: "alice", packageDistribution: "user", sandboxMode: "standard" });
-  await env.systemServices.setAppPermission(app.id, "files.user.read", true,
-    { path: "app-data", mode: "read" }, "alice");
-  await env.systemServices.setAppPermission(app.id, "files.user.write", true,
-    { path: "app-data", mode: "write" }, "alice");
   const userDataPath = "/users/alice/scoped/user/alice/demo.speaker/data/profile.json";
   await env.kernel.writeFile(session, userDataPath, '{"theme":"dark"}');
   assert.equal((await env.kernel.readFile(session, userDataPath)).byteLength > 0, true);

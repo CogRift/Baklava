@@ -8,8 +8,6 @@ export const APP_PERMISSIONS = Object.freeze([
   { id: "audio.out.notification", label: "Звуковые уведомления" },
   { id: "audio.out.alarm", label: "Звуковые будильники" },
   { id: "audio.fx.process", label: "Обработка аудиосигнала" },
-  { id: "files.user.read", label: "Собственные данные приложения (совместимость)" },
-  { id: "files.user.write", label: "Собственные данные приложения (совместимость)" },
   { id: "files.home.read", label: "Чтение личных файлов" },
   { id: "files.home.write", label: "Изменение личных файлов" },
   { id: "files.app.read", label: "Чтение данных другого приложения" },
@@ -36,8 +34,6 @@ export const SYSTEM_ONLY_PERMISSIONS = Object.freeze([
 const fail = message => { throw Object.assign(new Error(message), { code:"EINVAL" }); };
 export function createPermissionScope(id, options = {}) {
   if (id === "audio.out.speaker" || id === "audio.out.notification" || id === "audio.out.alarm") return { path:id };
-  if (id === "files.user.read") return { path:"app-data", mode:"read" };
-  if (id === "files.user.write") return { path:"app-data", mode:"write" };
   if (id === "files.home.read" || id === "files.home.write") {
     return { path:"home", mode:id.endsWith(".read") ? "read" : "write" };
   }

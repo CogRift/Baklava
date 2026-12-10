@@ -162,27 +162,27 @@ const BUILTIN_API_NODES = Object.freeze([
   apiNode("system.device.location.read", "Геолокация · получить данные", "System API / Device",
     "device.location", "read", [{ name: "mockId", type: "String" }], { name: "location", type: "Location" }, ["device.location"]),
   apiNode("system.filesystem.read", "Файловая система · открыть чтение", "System API / Filesystem",
-    "system.filesystem", "beginRead", [{ name: "path", type: "String" }], { name: "file", type: "FileReference" }, ["files.user.read"]),
+    "system.filesystem", "beginRead", [{ name: "path", type: "String" }], { name: "file", type: "FileReference" }, []),
   apiNode("system.filesystem.read-chunk", "Файловая система · прочитать блок", "System API / Filesystem",
-    "system.filesystem", "readChunk", [{ name: "file", type: "FileReference" }, { name: "offset", type: "Number" }, { name: "length", type: "Number" }], { name: "chunk", type: "FileChunk" }, ["files.user.read"]),
+    "system.filesystem", "readChunk", [{ name: "file", type: "FileReference" }, { name: "offset", type: "Number" }, { name: "length", type: "Number" }], { name: "chunk", type: "FileChunk" }, []),
   apiNode("system.filesystem.write", "Файловая система · начать запись", "System API / Filesystem",
-    "system.filesystem", "beginWrite", [{ name: "path", type: "String" }, { name: "size", type: "Number" }], { name: "file", type: "FileWriteHandle" }, ["files.user.write"]),
+    "system.filesystem", "beginWrite", [{ name: "path", type: "String" }, { name: "size", type: "Number" }], { name: "file", type: "FileWriteHandle" }, []),
   apiNode("system.filesystem.write-chunk", "Файловая система · записать блок", "System API / Filesystem",
-    "system.filesystem", "writeChunk", [{ name: "file", type: "FileWriteHandle" }, { name: "offset", type: "Number" }, { name: "data", type: "Bytes" }], { name: "written", type: "WriteChunkResult" }, ["files.user.write"]),
+    "system.filesystem", "writeChunk", [{ name: "file", type: "FileWriteHandle" }, { name: "offset", type: "Number" }, { name: "data", type: "Bytes" }], { name: "written", type: "WriteChunkResult" }, []),
   apiNode("system.filesystem.commit", "Файловая система · зафиксировать запись", "System API / Filesystem",
-    "system.filesystem", "commitWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "committed", type: "FileWriteResult" }, ["files.user.write"]),
+    "system.filesystem", "commitWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "committed", type: "FileWriteResult" }, []),
   apiNode("system.filesystem.abort", "Файловая система · отменить запись", "System API / Filesystem",
-    "system.filesystem", "abortWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "aborted", type: "Boolean" }, ["files.user.write"]),
+    "system.filesystem", "abortWrite", [{ name: "file", type: "FileWriteHandle" }], { name: "aborted", type: "Boolean" }, []),
   apiNode("system.filesystem.list", "Файловая система · список", "System API / Filesystem",
-    "system.filesystem", "list", [{ name: "path", type: "String" }], { name: "entries", type: "Array<Any>" }, ["files.user.read"]),
+    "system.filesystem", "list", [{ name: "path", type: "String" }], { name: "entries", type: "Array<Any>" }, []),
   apiNode("system.filesystem.stat", "Файловая система · сведения", "System API / Filesystem",
-    "system.filesystem", "stat", [{ name: "path", type: "String" }], { name: "metadata", type: "FileStat" }, ["files.user.read"]),
+    "system.filesystem", "stat", [{ name: "path", type: "String" }], { name: "metadata", type: "FileStat" }, []),
   apiNode("system.filesystem.remove", "Файловая система · удалить", "System API / Filesystem",
-    "system.filesystem", "unlink", [{ name: "path", type: "String" }], { name: "removed", type: "Boolean" }, ["files.user.write"]),
+    "system.filesystem", "unlink", [{ name: "path", type: "String" }], { name: "removed", type: "Boolean" }, []),
   apiNode("system.filesystem.rename", "Файловая система · переименовать", "System API / Filesystem",
-    "system.filesystem", "rename", [{ name: "from", type: "String" }, { name: "to", type: "String" }], { name: "renamed", type: "Boolean" }, ["files.user.write"]),
+    "system.filesystem", "rename", [{ name: "from", type: "String" }, { name: "to", type: "String" }], { name: "renamed", type: "Boolean" }, []),
   apiNode("system.filesystem.mkdir", "Файловая система · создать каталог", "System API / Filesystem",
-    "system.filesystem", "mkdir", [{ name: "path", type: "String" }], { name: "created", type: "Boolean" }, ["files.user.write"])
+    "system.filesystem", "mkdir", [{ name: "path", type: "String" }], { name: "created", type: "Boolean" }, [])
 ]);
 
 function cloneRoutes(routes) {
@@ -268,6 +268,7 @@ export class KernelRouter {
   #visualGraphPlan = compileVisualGraph(graphSchema, 0);
   #executionGraphPlan = compileVisualRouterExecutionGraph(graphSchema, { generation: 0, knownRoutes: [...PATHS.keys()] });
   #visualGraphGeneration = 0;
+  #routeMutationQueue = Promise.resolve();
   #current = {
     generation: 1,
     routes: new Map(),
@@ -316,6 +317,15 @@ export class KernelRouter {
       },
       resolveHandler: (session, handlerId) => this.#resolveGraphHandler(session, handlerId)
     });
+  }
+
+  // Route map mutations must be serialized from snapshot through publication.
+  // Otherwise concurrent service attaches can each clone the same generation and
+  // the last commit silently drops every handler published by the other callers.
+  #withRouteMutation(operation) {
+    const task = this.#routeMutationQueue.then(operation);
+    this.#routeMutationQueue = task.catch(() => {});
+    return task;
   }
 
   // Attach the Worker/WASM executor to the Kernel-owned Router.
@@ -498,10 +508,17 @@ export class KernelRouter {
       handler,
       stateless: handler.stateless === true
     });
-    const routes = cloneRoutes(this.#current.routes);
-    routes.set(pathId, handlerRecord);
-    await this.#publish(routes);
-    return { handlerId: handlerRecord.id, generation: this.#current.generation };
+    return this.#withRouteMutation(async () => {
+      if (!path.delegatedAuthorization &&
+          !this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
+        await this.#services.auditDenied(session, "router.attach", pathId, "capability_revoked_before_publish");
+        throw new KernelError("EACCES", "Path capability was revoked before handler publication");
+      }
+      const routes = cloneRoutes(this.#current.routes);
+      routes.set(pathId, handlerRecord);
+      await this.#publish(routes);
+      return { handlerId: handlerRecord.id, generation: this.#current.generation };
+    });
   }
 
   // Attach a typed map node; parallel branches require an explicit splitter.
@@ -526,7 +543,6 @@ export class KernelRouter {
       throw new KernelError("EINVAL", "Map handler id is required");
     }
     const key = routeKey(pathId, handler.id);
-    if (this.#current.routes.has(key)) throw new KernelError("EEXIST", "Map handler already attached");
     const record = Object.freeze({
       id: handler.id,
       appId: session.appId,
@@ -537,10 +553,17 @@ export class KernelRouter {
       handler,
       stateless: handler.stateless === true
     });
-    const routes = cloneRoutes(this.#current.routes);
-    routes.set(key, record);
-    await this.#publish(routes);
-    return { handlerId: record.id, generation: this.#current.generation };
+    return this.#withRouteMutation(async () => {
+      if (!this.#kernel.hasGrant(session, pathId)) {
+        await this.#services.auditDenied(session, "router.attach", pathId, "capability_revoked_before_publish");
+        throw new KernelError("EACCES", "Path capability was revoked before handler publication");
+      }
+      if (this.#current.routes.has(key)) throw new KernelError("EEXIST", "Map handler already attached");
+      const routes = cloneRoutes(this.#current.routes);
+      routes.set(key, record);
+      await this.#publish(routes);
+      return { handlerId: record.id, generation: this.#current.generation };
+    });
   }
 
   // Attach an ordered network middleware node to the protected egress pipeline.
@@ -557,33 +580,35 @@ export class KernelRouter {
     }
     if (!Number.isInteger(order) || order < 0 || order > 10000) throw new KernelError("EINVAL", "Invalid pipeline order");
     const key = routeKey(pathId, handler.id);
-    return this.#kernel.commitWithCapability(session, path.configureCapability, async () => {
-      if (this.#current.routes.has(key)) throw new KernelError("EEXIST", "Pipeline node already attached");
-      const record = Object.freeze({
-        id: handler.id, appId: session.appId, uid: session.uid, pathId,
-        role: "mutator", handler, order, stateless: handler.stateless === true
-      });
-      const routes = cloneRoutes(this.#current.routes);
-      routes.set(key, record);
-      await this.#publish(routes);
-      return { handlerId: record.id, generation: this.#current.generation };
-    });
+    return this.#kernel.commitWithCapability(session, path.configureCapability, () =>
+      this.#withRouteMutation(async () => {
+        if (this.#current.routes.has(key)) throw new KernelError("EEXIST", "Pipeline node already attached");
+        const record = Object.freeze({
+          id: handler.id, appId: session.appId, uid: session.uid, pathId,
+          role: "mutator", handler, order, stateless: handler.stateless === true
+        });
+        const routes = cloneRoutes(this.#current.routes);
+        routes.set(key, record);
+        await this.#publish(routes);
+        return { handlerId: record.id, generation: this.#current.generation };
+      }));
   }
 
   async detachPipelineNode(session, pathId, handlerId) {
     const path = PATHS.get(pathId);
     if (!path || path.kind !== "pipeline") throw new KernelError("EINVAL", "Path is not a middleware pipeline");
     const key = routeKey(pathId, handlerId);
-    return this.#kernel.commitWithCapability(session, path.configureCapability, async () => {
-      const current = this.#current.routes.get(key);
-      if (!current || current.appId !== session.appId || current.uid !== session.uid) {
-        throw new KernelError("ENOENT", "Pipeline node not owned by session");
-      }
-      const routes = cloneRoutes(this.#current.routes);
-      routes.delete(key);
-      await this.#publish(routes);
-      return { generation: this.#current.generation, detached: true };
-    });
+    return this.#kernel.commitWithCapability(session, path.configureCapability, () =>
+      this.#withRouteMutation(async () => {
+        const current = this.#current.routes.get(key);
+        if (!current || current.appId !== session.appId || current.uid !== session.uid) {
+          throw new KernelError("ENOENT", "Pipeline node not owned by session");
+        }
+        const routes = cloneRoutes(this.#current.routes);
+        routes.delete(key);
+        await this.#publish(routes);
+        return { generation: this.#current.generation, detached: true };
+      }));
   }
 
   // Pin one graph generation across request middleware, kernel transport and response middleware.
@@ -668,60 +693,72 @@ export class KernelRouter {
 
   // Replace a stateless line handler using an atomic graph generation swap.
   async replaceStateless(session, pathId, nextHandler) {
-    const current = this.#current.routes.get(pathId);
-    if (!current || current.appId !== session.appId || current.uid !== session.uid) {
-      throw new KernelError("ENOENT", "Handler not owned by session");
-    }
-    if (!current.stateless || nextHandler?.stateless !== true || typeof nextHandler.process !== "function") {
-      throw new KernelError("EINVAL", "Both handlers must declare stateless=true");
-    }
     if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.replace", pathId, "capability_missing_or_scope_mismatch");
       throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
     }
-    const routes = cloneRoutes(this.#current.routes);
-    routes.set(pathId, Object.freeze({
-      id: "handler-" + this.#nextHandler++,
-      appId: session.appId,
-      uid: session.uid,
-      pathId,
-      role: "mutator",
-      handler: nextHandler,
-      stateless: true
-    }));
-    await this.#publish(routes);
-    return { generation: this.#current.generation, swapped: true };
+    return this.#withRouteMutation(async () => {
+      if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
+        await this.#services.auditDenied(session, "router.replace", pathId, "capability_revoked_before_publish");
+        throw new KernelError("EACCES", "Path capability was revoked before handler replacement");
+      }
+      const current = this.#current.routes.get(pathId);
+      if (!current || current.appId !== session.appId || current.uid !== session.uid) {
+        throw new KernelError("ENOENT", "Handler not owned by session");
+      }
+      if (!current.stateless || nextHandler?.stateless !== true || typeof nextHandler.process !== "function") {
+        throw new KernelError("EINVAL", "Both handlers must declare stateless=true");
+      }
+      const routes = cloneRoutes(this.#current.routes);
+      routes.set(pathId, Object.freeze({
+        id: "handler-" + this.#nextHandler++,
+        appId: session.appId,
+        uid: session.uid,
+        pathId,
+        role: "mutator",
+        handler: nextHandler,
+        stateless: true
+      }));
+      await this.#publish(routes);
+      return { generation: this.#current.generation, swapped: true };
+    });
   }
 
   // Atomically replace one branch node without disturbing sibling branches.
   async replaceMapBranch(session, pathId, handlerId, nextHandler) {
     const key = routeKey(pathId, handlerId);
-    const current = this.#current.routes.get(key);
-    if (!current || current.appId !== session.appId || current.uid !== session.uid) {
-      throw new KernelError("ENOENT", "Map handler not owned by session");
-    }
-    if (!current.stateless || nextHandler?.stateless !== true || current.role !== nextHandler.role) {
-      throw new KernelError("EINVAL", "Map branch replacement requires same role and stateless handlers");
-    }
     if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
       await this.#services.auditDenied(session, "router.replace-map", pathId, "capability_missing_or_scope_mismatch");
       throw new KernelError("EACCES", "Path capability revoked or scope mismatch");
     }
-    const nextId = nextHandler.id || handlerId;
-    if (!/^[a-z0-9][a-z0-9._-]{1,63}$/i.test(nextId)) throw new KernelError("EINVAL", "Invalid replacement handler id");
-    const nextKey = routeKey(pathId, nextId);
-    if (nextKey !== key && this.#current.routes.has(nextKey)) throw new KernelError("EEXIST", "Replacement handler id already exists");
-    const record = Object.freeze({
-      ...current,
-      id: nextId,
-      handler: nextHandler,
-      stateless: true
+    return this.#withRouteMutation(async () => {
+      if (!this.#kernel.hasGrant(session, requiredPathCapability(pathId), requiredPathScope(pathId, session))) {
+        await this.#services.auditDenied(session, "router.replace-map", pathId, "capability_revoked_before_publish");
+        throw new KernelError("EACCES", "Path capability was revoked before map handler replacement");
+      }
+      const current = this.#current.routes.get(key);
+      if (!current || current.appId !== session.appId || current.uid !== session.uid) {
+        throw new KernelError("ENOENT", "Map handler not owned by session");
+      }
+      if (!current.stateless || nextHandler?.stateless !== true || current.role !== nextHandler.role) {
+        throw new KernelError("EINVAL", "Map branch replacement requires same role and stateless handlers");
+      }
+      const nextId = nextHandler.id || handlerId;
+      if (!/^[a-z0-9][a-z0-9._-]{1,63}$/i.test(nextId)) throw new KernelError("EINVAL", "Invalid replacement handler id");
+      const nextKey = routeKey(pathId, nextId);
+      if (nextKey !== key && this.#current.routes.has(nextKey)) throw new KernelError("EEXIST", "Replacement handler id already exists");
+      const record = Object.freeze({
+        ...current,
+        id: nextId,
+        handler: nextHandler,
+        stateless: true
+      });
+      const routes = cloneRoutes(this.#current.routes);
+      routes.delete(key);
+      routes.set(nextKey, record);
+      await this.#publish(routes);
+      return { generation: this.#current.generation, swapped: true, handlerId: nextId };
     });
-    const routes = cloneRoutes(this.#current.routes);
-    routes.delete(key);
-    routes.set(nextKey, record);
-    await this.#publish(routes);
-    return { generation: this.#current.generation, swapped: true, handlerId: nextId };
   }
 
   // Detach one path handler; map handlers are selected by handlerId.
@@ -730,14 +767,16 @@ export class KernelRouter {
       throw new KernelError("EACCES", "System pipeline nodes must be changed through the protected Network API");
     }
     const key = handlerId ? routeKey(pathId, handlerId) : pathId;
-    const current = this.#current.routes.get(key);
-    if (!current || current.appId !== session.appId || current.uid !== session.uid) {
-      throw new KernelError("ENOENT", "Handler not owned by session");
-    }
-    const routes = cloneRoutes(this.#current.routes);
-    routes.delete(key);
-    await this.#publish(routes);
-    return { generation: this.#current.generation, detached: true };
+    return this.#withRouteMutation(async () => {
+      const current = this.#current.routes.get(key);
+      if (!current || current.appId !== session.appId || current.uid !== session.uid) {
+        throw new KernelError("ENOENT", "Handler not owned by session");
+      }
+      const routes = cloneRoutes(this.#current.routes);
+      routes.delete(key);
+      await this.#publish(routes);
+      return { generation: this.#current.generation, detached: true };
+    });
   }
 
   async #preparePublish(
@@ -1287,25 +1326,30 @@ export class KernelRouter {
       const plan = includeRouteCompilationErrors(visualPlan, executionPlan);
       if (stored.generation !== this.#visualGraphGeneration ||
           executionPlan.fingerprint !== this.#executionGraphPlan.fingerprint) {
-        const previousPlan = this.#visualGraphPlan;
-        const previousExecutionPlan = this.#executionGraphPlan;
-        const previousGeneration = this.#visualGraphGeneration;
-        try {
-          const prepared = await this.#preparePublish(
-            cloneRoutes(this.#current.routes), plan, executionPlan,
-            { isolateWorkerFailures: true }
-          );
-          prepared.commit();
-          this.#visualGraphPlan = plan;
-          this.#executionGraphPlan = executionPlan;
-          this.#visualGraphGeneration = stored.generation;
-          this.#notifyVisualGraph({ generation: stored.generation, routerGeneration: this.#current.generation, source: "restore" });
-        } catch (error) {
-          this.#visualGraphPlan = previousPlan;
-          this.#executionGraphPlan = previousExecutionPlan;
-          this.#visualGraphGeneration = previousGeneration;
-          throw error;
-        }
+        await this.#withRouteMutation(async () => {
+          if (stored.generation < this.#visualGraphGeneration ||
+              (stored.generation === this.#visualGraphGeneration &&
+               executionPlan.fingerprint === this.#executionGraphPlan.fingerprint)) return;
+          const previousPlan = this.#visualGraphPlan;
+          const previousExecutionPlan = this.#executionGraphPlan;
+          const previousGeneration = this.#visualGraphGeneration;
+          try {
+            const prepared = await this.#preparePublish(
+              cloneRoutes(this.#current.routes), plan, executionPlan,
+              { isolateWorkerFailures: true }
+            );
+            prepared.commit();
+            this.#visualGraphPlan = plan;
+            this.#executionGraphPlan = executionPlan;
+            this.#visualGraphGeneration = stored.generation;
+            this.#notifyVisualGraph({ generation: stored.generation, routerGeneration: this.#current.generation, source: "restore" });
+          } catch (error) {
+            this.#visualGraphPlan = previousPlan;
+            this.#executionGraphPlan = previousExecutionPlan;
+            this.#visualGraphGeneration = previousGeneration;
+            throw error;
+          }
+        });
       }
     }
     return stored;
@@ -1329,44 +1373,46 @@ export class KernelRouter {
       nextGraph, nextVisualGeneration, [...PATHS.keys()]
     );
     const nextPlan = includeRouteCompilationErrors(visualPlan, nextExecutionPlan);
-    const prepared = await this.#preparePublish(
-      cloneRoutes(this.#current.routes), nextPlan, nextExecutionPlan,
-      { isolateWorkerFailures: true }
-    );
-    const previousPlan = this.#visualGraphPlan;
-    const previousExecutionPlan = this.#executionGraphPlan;
-    const previousVisualGeneration = this.#visualGraphGeneration;
-
-    try {
-      const committed = await this.#kernel.commitWithCapability(
-        session,
-        "system-api.dynarouter.edit",
-        async () => {
-          const stored = await this.#services.visualGraphCommit(nextGraph, expectedGeneration);
-          // Both candidate graph and all candidate Workers are ready before the
-          // Kernel generation gate is released to readers or another committer.
-          prepared.commit();
-          return stored;
-        }
+    return this.#withRouteMutation(async () => {
+      const prepared = await this.#preparePublish(
+        cloneRoutes(this.#current.routes), nextPlan, nextExecutionPlan,
+        { isolateWorkerFailures: true }
       );
-      this.#visualGraphPlan = nextPlan;
-      this.#executionGraphPlan = nextExecutionPlan;
-      this.#visualGraphGeneration = committed.generation;
-      this.#notifyVisualGraph({ generation: committed.generation, routerGeneration: this.#current.generation, source: "apply" });
-      return {
-        ...committed,
-        routerGeneration: this.#current.generation,
-        executionGraphGeneration: this.#visualGraphGeneration,
-        executionGraph: this.#executionGraphPlan,
-        visualGraphPlan: this.#visualGraphPlan
-      };
-    } catch (error) {
-      prepared.rollback();
-      this.#visualGraphPlan = previousPlan;
-      this.#executionGraphPlan = previousExecutionPlan;
-      this.#visualGraphGeneration = previousVisualGeneration;
-      throw error;
-    }
+      const previousPlan = this.#visualGraphPlan;
+      const previousExecutionPlan = this.#executionGraphPlan;
+      const previousVisualGeneration = this.#visualGraphGeneration;
+
+      try {
+        const committed = await this.#kernel.commitWithCapability(
+          session,
+          "system-api.dynarouter.edit",
+          async () => {
+            const stored = await this.#services.visualGraphCommit(nextGraph, expectedGeneration);
+            // Both candidate graph and all candidate Workers are ready before the
+            // Kernel generation gate is released to readers or another committer.
+            prepared.commit();
+            return stored;
+          }
+        );
+        this.#visualGraphPlan = nextPlan;
+        this.#executionGraphPlan = nextExecutionPlan;
+        this.#visualGraphGeneration = committed.generation;
+        this.#notifyVisualGraph({ generation: committed.generation, routerGeneration: this.#current.generation, source: "apply" });
+        return {
+          ...committed,
+          routerGeneration: this.#current.generation,
+          executionGraphGeneration: this.#visualGraphGeneration,
+          executionGraph: this.#executionGraphPlan,
+          visualGraphPlan: this.#visualGraphPlan
+        };
+      } catch (error) {
+        prepared.rollback();
+        this.#visualGraphPlan = previousPlan;
+        this.#executionGraphPlan = previousExecutionPlan;
+        this.#visualGraphGeneration = previousVisualGeneration;
+        throw error;
+      }
+    });
   }
 
   #resolveGraphHandler(session, handlerId) {

@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.permission-center",
   "name": "Центр разрешений",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "execution_model": "main",
   "requested": [
     "input.events",
@@ -13,8 +13,6 @@
     "audio.out.notification",
     "audio.out.alarm",
     "audio.fx.process",
-    "files.user.read",
-    "files.user.write",
     "files.home.read",
     "files.home.write",
     "files.app.read",

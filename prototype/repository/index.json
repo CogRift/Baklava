@@ -1,15 +1,15 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T23:04:22.556Z",
+  "generatedAt": "2026-12-05T23:53:39.247Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
       "name": "Ноды аудиообработки",
       "description": "Фоновая активность регистрирует ноды обработки и системного вывода звуковых сигналов в Toolbox.",
       "category": "multimedia",
-      "version": "1.0.6",
-      "filename": "com.baklava.audio-nodes-1.0.6.bap",
-      "url": "/releases/com.baklava.audio-nodes-1.0.6.bap",
+      "version": "1.0.7",
+      "filename": "com.baklava.audio-nodes-1.0.7.bap",
+      "url": "/releases/com.baklava.audio-nodes-1.0.7.bap",
       "systemPackage": false
     },
     {
@@ -17,9 +17,9 @@
       "name": "Baklava Files",
       "description": "Secure user file manager for Baklava OS.",
       "category": "productivity",
-      "version": "1.0.15",
-      "filename": "com.baklava.files-1.0.15.bap",
-      "url": "/releases/com.baklava.files-1.0.15.bap",
+      "version": "1.0.18",
+      "filename": "com.baklava.files-1.0.18.bap",
+      "url": "/releases/com.baklava.files-1.0.18.bap",
       "systemPackage": false
     },
     {
@@ -27,9 +27,9 @@
       "name": "Kernel Stress Lab",
       "description": "Bounded stability and backpressure tests for the Baklava Kernel.",
       "category": "development",
-      "version": "1.0.1",
-      "filename": "com.baklava.kernel-stress-lab-1.0.1.bap",
-      "url": "/releases/com.baklava.kernel-stress-lab-1.0.1.bap",
+      "version": "1.0.2",
+      "filename": "com.baklava.kernel-stress-lab-1.0.2.bap",
+      "url": "/releases/com.baklava.kernel-stress-lab-1.0.2.bap",
       "systemPackage": false
     },
     {
@@ -37,9 +37,9 @@
       "name": "Центр разрешений",
       "description": "",
       "category": "security",
-      "version": "1.0.8",
-      "filename": "com.baklava.permission-center-1.0.8.bap",
-      "url": "/releases/com.baklava.permission-center-1.0.8.bap",
+      "version": "1.0.9",
+      "filename": "com.baklava.permission-center-1.0.9.bap",
+      "url": "/releases/com.baklava.permission-center-1.0.9.bap",
       "systemPackage": false
     },
     {
@@ -57,9 +57,9 @@
       "name": "Privilege Boundary Probe",
       "description": "",
       "category": "security",
-      "version": "1.0.2",
-      "filename": "com.baklava.privilege-probe-1.0.2.bap",
-      "url": "/releases/com.baklava.privilege-probe-1.0.2.bap",
+      "version": "1.0.3",
+      "filename": "com.baklava.privilege-probe-1.0.3.bap",
+      "url": "/releases/com.baklava.privilege-probe-1.0.3.bap",
       "systemPackage": false
     },
     {
@@ -67,9 +67,9 @@
       "name": "Red-Team Lab",
       "description": "",
       "category": "security",
-      "version": "1.2.6",
-      "filename": "com.baklava.redteam-lab-1.2.6.bap",
-      "url": "/releases/com.baklava.redteam-lab-1.2.6.bap",
+      "version": "1.2.7",
+      "filename": "com.baklava.redteam-lab-1.2.7.bap",
+      "url": "/releases/com.baklava.redteam-lab-1.2.7.bap",
       "systemPackage": false
     },
     {
@@ -77,9 +77,9 @@
       "name": "Тональный генератор",
       "description": "Запрашивает разрешение на аудиовыход и воспроизводит одну тестовую тональность.",
       "category": "multimedia",
-      "version": "1.0.3",
-      "filename": "com.baklava.tone-player-1.0.3.bap",
-      "url": "/releases/com.baklava.tone-player-1.0.3.bap",
+      "version": "1.0.4",
+      "filename": "com.baklava.tone-player-1.0.4.bap",
+      "url": "/releases/com.baklava.tone-player-1.0.4.bap",
       "systemPackage": false
     },
     {
@@ -87,7 +87,7 @@
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.7",
+      "version": "0.2.8",
       "filename": "com.system.app-manager.bap",
       "url": "/system-packages/com.system.app-manager.bap",
       "systemPackage": true
@@ -117,7 +117,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.4",
+      "version": "0.2.6",
       "filename": "com.system.design.bap",
       "url": "/system-packages/com.system.design.bap",
       "systemPackage": true
@@ -157,7 +157,7 @@
       "name": "Application Installer",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.11",
+      "version": "0.2.13",
       "filename": "com.system.installer.bap",
       "url": "/system-packages/com.system.installer.bap",
       "systemPackage": true
@@ -187,7 +187,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "com.system.permissions.bap",
       "url": "/system-packages/com.system.permissions.bap",
       "systemPackage": true
@@ -237,7 +237,7 @@
       "name": "Громкость",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "filename": "com.system.volume.bap",
       "url": "/system-packages/com.system.volume.bap",
       "systemPackage": true

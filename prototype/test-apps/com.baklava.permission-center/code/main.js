@@ -5,8 +5,7 @@ const page = document.createElement("section");
 const LABEL_KEYS = Object.freeze({
   "device.location":"permLocation", "device.camera":"permCamera",
   "process.detached.multiple":"permDetachedMultiple",
-  "audio.out.speaker":"permAudio", "files.user.read":"permFilesRead",
-  "files.user.write":"permFilesWrite", "files.home.read":"permHomeRead",
+  "audio.out.speaker":"permAudio", "files.home.read":"permHomeRead",
   "files.home.write":"permHomeWrite", "files.app.read":"permAppRead",
   "files.app.write":"permAppWrite", "application.screen.embed":"permScreenEmbed",
   "fs.io.transform":"permFileTransform", "ui.design":"permDesign", "network.egress":"permNetwork",

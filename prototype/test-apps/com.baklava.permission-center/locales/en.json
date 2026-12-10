@@ -16,8 +16,6 @@
   "permLocation": "Location",
   "permCamera": "Camera",
   "permAudio": "Audio output",
-  "permFilesRead": "App-owned data (compatibility)",
-  "permFilesWrite": "App-owned data (compatibility)",
   "permFileTransform": "File transformation",
   "permDesign": "UI rendering",
   "permNetwork": "Outgoing network requests",

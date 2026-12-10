@@ -1,6 +1,6 @@
-import { encodeRtosEnvelope } from "./rtos-wire-format.js";
+import { encodeRtosEnvelope, DEFAULT_MAX_RTOS_PAYLOAD_BYTES } from "./rtos-wire-format.js?v=0.9.11";
 import { KernelError } from "./contracts.js";
-import { compileRouterThread } from "./wasm-router-compiler.js";
+import { compileRouterThread } from "./wasm-router-compiler.js?v=0.2.0";
 
 const routePattern = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const clone = value => value === undefined ? undefined : structuredClone(value);
@@ -9,20 +9,39 @@ const toError = error => ({
   message: String(error?.message || error || "Router thread failed").slice(0, 2000)
 });
 
-function attachWorkerListeners(worker, onMessage, onError, onExit) {
+function workerErrorFromEvent(event, routePath) {
+  const sourceError = event instanceof Error ? event : event?.error;
+  const message = String(sourceError?.message || event?.message || "Worker error").slice(0, 2000);
+  const filename = typeof event?.filename === "string" ? event.filename : "";
+  const line = Number(event?.lineno ?? event?.lineNumber ?? 0);
+  const column = Number(event?.colno ?? event?.columnNumber ?? 0);
+  const position = filename
+    ? `${filename}${line > 0 ? `:${line}` : ""}${column > 0 ? `:${column}` : ""}`
+    : line > 0 ? `line ${line}${column > 0 ? `:${column}` : ""}` : "";
+  const error = new Error(
+    `Router Worker "${routePath}" failed: ${message}${position ? ` (${position})` : ""}`,
+    sourceError ? { cause: sourceError } : undefined
+  );
+  error.name = sourceError?.name || "WorkerError";
+  error.code = typeof sourceError?.code === "string" ? sourceError.code : "EWORKER";
+  if (typeof sourceError?.stack === "string") error.stack = sourceError.stack;
+  return error;
+}
+
+function attachWorkerListeners(worker, onMessage, onError, onExit, routePath) {
   if (typeof worker.addEventListener === "function") {
     worker.addEventListener("message", event => onMessage(event.data));
-    worker.addEventListener("error", event => onError(event.error || new Error(event.message || "Worker error")));
+    worker.addEventListener("error", event => onError(workerErrorFromEvent(event, routePath)));
     return;
   }
   if (typeof worker.on === "function") {
     worker.on("message", onMessage);
-    worker.on("error", onError);
+    worker.on("error", error => onError(workerErrorFromEvent(error, routePath)));
     worker.on("exit", code => onExit?.(code));
     return;
   }
   worker.onmessage = event => onMessage(event.data);
-  worker.onerror = event => onError(event.error || new Error(event.message || "Worker error"));
+  worker.onerror = event => onError(workerErrorFromEvent(event, routePath));
 }
 
 async function settleMapWithLimit(items, limit, mapper) {
@@ -68,6 +87,9 @@ export class RtosRouterRuntime {
   #deferredResponseBytes = 0;
   #maxDeferredResponseBytes = 64 * 1024 * 1024;
   #maxDeferredResponseBytesPerCall = 16 * 1024 * 1024;
+  #deferredRequestBytes = 0;
+  #maxDeferredRequestBytes = 64 * 1024 * 1024;
+  #maxDeferredRequestBytesPerCall = 8 * 1024 * 1024;
   #setTimeout;
   #clearTimeout;
   #onFailure;
@@ -82,7 +104,7 @@ export class RtosRouterRuntime {
     watchdogMs = 3000,
     callTimeoutMs = 5000,
     maxConcurrentBoots = 2,
-    maxPayloadBytes = 32 * 1024,
+    maxPayloadBytes = DEFAULT_MAX_RTOS_PAYLOAD_BYTES,
     setTimeoutFn = globalThis.setTimeout,
     clearTimeoutFn = globalThis.clearTimeout,
     onFailure = () => {},
@@ -105,8 +127,9 @@ export class RtosRouterRuntime {
     if (!Number.isInteger(maxConcurrentBoots) || maxConcurrentBoots < 1 || maxConcurrentBoots > 16) {
       throw new RangeError("Router Worker boot concurrency must be within 1..16");
     }
-    if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 || maxPayloadBytes > 32 * 1024) {
-      throw new RangeError("Router thread payload budget must be within 1..32768 bytes");
+    if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 1 ||
+        maxPayloadBytes > 4 * 64 * 1024 - 1024) {
+      throw new RangeError("Router thread payload budget must fit within four bounded WASM pages");
     }
     this.#threadgen = threadgen;
     this.#dispatcher = dispatcher;
@@ -179,7 +202,8 @@ export class RtosRouterRuntime {
     }
 
     const descriptor = Object.freeze({
-      routePath, capability, generation, memoryPages: 1,
+      routePath, capability, generation,
+      memoryPages: Math.ceil((this.#maxPayloadBytes + 1024) / (64 * 1024)),
       maxPayloadBytes: this.#maxPayloadBytes, compilerVersion,
       inputType, outputType, executionChannel, schedulingClass, failurePolicy, statePolicy
     });
@@ -201,7 +225,7 @@ export class RtosRouterRuntime {
     try {
       worker = this.#workerFactory
         ? this.#workerFactory(descriptor)
-        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js?v=0.9.1", import.meta.url), {
+        : new this.#WorkerCtor(new URL("./rtos-thread-worker.js?v=0.9.2", import.meta.url), {
           type: "module",
           name: "baklava-rtos-" + routePath
         });
@@ -245,7 +269,8 @@ export class RtosRouterRuntime {
           if (thread.state === "ready" && !thread.retired) {
             this.#failThread(thread, new KernelError("EIO", "Router Worker exited unexpectedly: " + code));
           }
-        }
+        },
+        thread.routePath
       );
       await new Promise((resolve, reject) => {
         thread.resolveBoot = resolve;
@@ -417,17 +442,60 @@ export class RtosRouterRuntime {
       throw reason;
     }
 
-    try { encodeRtosEnvelope(payload, this.#maxPayloadBytes); }
-    catch (error) {
-      throw new KernelError(error instanceof RangeError ? "E2BIG" : "EINVAL",
-        `Router request "${routePath}": ${error?.message || "payload cannot cross the RTOS IPC boundary"}`);
+    const callId = this.#nextCall++;
+    const requestEnvelope = {
+      callId, routePath, generation: thread.generation,
+      capability: thread.capability, payload
+    };
+    let workerPayload = payload;
+    let deferredRequest = null;
+    try {
+      encodeRtosEnvelope(requestEnvelope, this.#maxPayloadBytes);
+    } catch (error) {
+      if (!(error instanceof RangeError) || routePath !== "ui.design") {
+        throw new KernelError(error instanceof RangeError ? "E2BIG" : "EINVAL",
+          `Router request "${routePath}": ${error?.message || "payload cannot cross the RTOS IPC boundary"}`);
+      }
+      let retainedPayload;
+      let retainedBytes;
+      try {
+        retainedPayload = clone(payload);
+        const encodedPayload = encodeRtosEnvelope(retainedPayload, this.#maxDeferredRequestBytesPerCall);
+        retainedBytes = new TextEncoder().encode(encodedPayload).byteLength;
+      } catch (largeError) {
+        throw new KernelError(largeError instanceof RangeError ? "E2BIG" : "EINVAL",
+          "Router request ui.design exceeds the bounded supervisor request capacity: " +
+          (largeError?.message || "invalid payload"));
+      }
+      if (this.#deferredRequestBytes + retainedBytes > this.#maxDeferredRequestBytes) {
+        throw new KernelError("ENOBUFS", "Kernel deferred Router request memory budget is exhausted");
+      }
+      const reference = thread.id + ":" + thread.generation + ":" + callId + ":request";
+      deferredRequest = {
+        payload: retainedPayload,
+        bytes: retainedBytes,
+        reference
+      };
+      this.#deferredRequestBytes += retainedBytes;
+      workerPayload = { __baklavaSupervisorRequestRef: reference };
+      try {
+        encodeRtosEnvelope({ ...requestEnvelope, payload: workerPayload }, this.#maxPayloadBytes);
+      } catch (referenceError) {
+        this.#deferredRequestBytes = Math.max(0, this.#deferredRequestBytes - retainedBytes);
+        throw new KernelError("E2BIG", "Router request reference exceeds the configured IPC budget");
+      }
     }
 
-    const callId = this.#nextCall++;
     thread.inFlight += 1;
     return await new Promise((resolve, reject) => {
       const pending = {
         resolve, reject, timer: null, session, signal, onAbort: null,
+        hasDeferredRequest: Boolean(deferredRequest),
+        deferredRequestPayload: deferredRequest?.payload || null,
+        deferredRequestBytes: deferredRequest?.bytes || 0,
+        deferredRequestRef: deferredRequest?.reference || null,
+        deferredRequestDispatching: false,
+        deferredRequestReleasePending: false,
         hasDeferredResponse: false, deferredResponseValue: null,
         deferredResponseBytes: 0, deferredResponseRef: null
       };
@@ -439,6 +507,7 @@ export class RtosRouterRuntime {
         if (typeof reason.code !== "string") reason.code = "ECANCELED";
         thread.pending.delete(callId);
         this.#releaseDeferredResponse(pending);
+        this.#releaseDeferredRequest(pending);
         this.#clearTimeout(pending.timer);
         signal?.removeEventListener("abort", pending.onAbort);
         thread.ipc.get(callId)?.abort(reason);
@@ -461,11 +530,12 @@ export class RtosRouterRuntime {
         return;
       }
       try {
-        thread.worker.postMessage({ type: "DISPATCH", callId, payload: clone(payload) });
+        thread.worker.postMessage({ type: "DISPATCH", callId, payload: clone(workerPayload) });
       } catch (error) {
         this.#clearTimeout(pending.timer);
         signal?.removeEventListener("abort", pending.onAbort);
         thread.pending.delete(callId);
+        this.#releaseDeferredRequest(pending);
         thread.inFlight = Math.max(0, thread.inFlight - 1);
         reject(error);
         this.#drainRetired(thread);
@@ -516,6 +586,8 @@ export class RtosRouterRuntime {
       active: threads.length,
       staged: this.#staged.size,
       retired: this.#retired.size,
+      deferredRequestBytes: this.#deferredRequestBytes,
+      deferredResponseBytes: this.#deferredResponseBytes,
       threads
     });
   }
@@ -558,6 +630,24 @@ export class RtosRouterRuntime {
     pending.deferredResponseValue = null;
     pending.deferredResponseBytes = 0;
     pending.deferredResponseRef = null;
+  }
+
+  #releaseDeferredRequest(pending) {
+    if (!pending?.hasDeferredRequest) return;
+    // Once the supervisor has resolved the reference, the dispatcher owns this
+    // private copy until its async work settles. Keep it charged against the
+    // aggregate budget even if the caller aborts during that work.
+    if (pending.deferredRequestDispatching) {
+      pending.deferredRequestReleasePending = true;
+      return;
+    }
+    this.#deferredRequestBytes = Math.max(
+      0, this.#deferredRequestBytes - pending.deferredRequestBytes
+    );
+    pending.hasDeferredRequest = false;
+    pending.deferredRequestPayload = null;
+    pending.deferredRequestBytes = 0;
+    pending.deferredRequestRef = null;
   }
 
   #onWorkerMessage(thread, message) {
@@ -603,6 +693,7 @@ export class RtosRouterRuntime {
       const pending = thread.pending.get(message.callId);
       if (!pending) return;
       thread.pending.delete(message.callId);
+      this.#releaseDeferredRequest(pending);
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       thread.inFlight = Math.max(0, thread.inFlight - 1);
@@ -651,7 +742,23 @@ export class RtosRouterRuntime {
     const controller = new AbortController();
     thread.ipc.set(callId, controller);
     try {
-      const result = await this.#dispatcher(pending.session, thread.routePath, clone(message.payload), {
+      let dispatchPayload = message.payload;
+      let useDeferredRequest = false;
+      if (pending.hasDeferredRequest) {
+        const reference = message.payload?.__baklavaSupervisorRequestRef;
+        if (reference !== pending.deferredRequestRef ||
+            Object.keys(message.payload || {}).length !== 1) {
+          throw new KernelError("EACCES", "Router Worker supplied an invalid supervisor request reference");
+        }
+        dispatchPayload = pending.deferredRequestPayload;
+        pending.deferredRequestDispatching = true;
+        useDeferredRequest = true;
+      } else if (message.payload && typeof message.payload === "object" &&
+          Object.hasOwn(message.payload, "__baklavaSupervisorRequestRef")) {
+        throw new KernelError("EACCES", "Unexpected supervisor request reference");
+      }
+      const result = await this.#dispatcher(pending.session, thread.routePath,
+        useDeferredRequest ? dispatchPayload : clone(dispatchPayload), {
         generation: thread.generation,
         capability: thread.capability,
         signal: controller.signal,
@@ -696,6 +803,10 @@ export class RtosRouterRuntime {
       this.#replyKernelIpc(thread, callId, false, undefined, error);
     } finally {
       thread.ipc.delete(callId);
+      if (pending.deferredRequestDispatching) {
+        pending.deferredRequestDispatching = false;
+        this.#releaseDeferredRequest(pending);
+      }
     }
   }
 
@@ -726,6 +837,7 @@ export class RtosRouterRuntime {
     thread.ipc.clear();
     for (const pending of thread.pending.values()) {
       this.#releaseDeferredResponse(pending);
+      this.#releaseDeferredRequest(pending);
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);
@@ -748,6 +860,7 @@ export class RtosRouterRuntime {
     for (const controller of thread.ipc.values()) controller.abort(error);
     for (const pending of thread.pending.values()) {
       this.#releaseDeferredResponse(pending);
+      this.#releaseDeferredRequest(pending);
       this.#clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.onAbort);
       pending.reject(error);

@@ -354,32 +354,44 @@ export class ActivityManager {
     const parentHost = this.#windows.getActivityHost?.(callerSession.processId) || null;
     const parentWindowId = parentHost?.windowId || null;
     let openedWindowId = null;
-    const createWindowOptions = () => ({
-      ...runtime.windowProcessOptions(runtime.session, args),
+    const createWindowOptions = (targetRuntime = runtime) => ({
+      ...targetRuntime.windowProcessOptions(targetRuntime.session, args),
       onActivityClosed: () => {
         const hasOtherActivityInstances = (this.#windows.list?.() || [])
-          .some(item => item.activities?.includes(runtime.record.id));
-        if (!hasOtherActivityInstances && !this.hasMountedScreen(runtime.record.id, {
-          distribution: runtime.session.packageDistribution,
-          ownerUid: runtime.session.packageOwnerUid,
-          userUid: runtime.session.userUid
-        })) return runtime.onLastWindowClosed?.();
+          .some(item => item.activities?.includes(targetRuntime.record.id));
+        if (!hasOtherActivityInstances && !this.hasMountedScreen(targetRuntime.record.id, {
+          distribution: targetRuntime.session.packageDistribution,
+          ownerUid: targetRuntime.session.packageOwnerUid,
+          userUid: targetRuntime.session.userUid
+        })) return targetRuntime.onLastWindowClosed?.();
       },
       onBack: parentWindowId ? async () => {
         if (openedWindowId) await this.#windows.close(openedWindowId);
         this.#windows.focus(parentWindowId);
       } : null,
-      onRestart: createWindowOptions,
+      onRestart: async () => {
+        // Closing a crashed window may release an otherwise-idle package and
+        // unregister its WindowManager entry. Resolve the package again before
+        // WindowManager.launch() attempts to reuse that entry.
+        const resolved = await this.#resolve(callerSession, intent);
+        if (resolved.activity.id !== activity.id) {
+          throw appError("ESTALE", "The Activity changed while its crashed window was restarting");
+        }
+        // Package re-resolution may create a new app-container Kernel session.
+        // Build every process option and lifecycle callback from that fresh
+        // runtime rather than the stale runtime captured by the failed window.
+        return createWindowOptions(resolved.runtime);
+      },
       onLastWindowClosed: () => {
-        const activityWindowIds = new Set(runtime.windowIds.values());
+        const activityWindowIds = new Set(targetRuntime.windowIds.values());
         const hasOtherActivityWindows = (this.#windows.list?.() || [])
           .some(item => activityWindowIds.has(item.appId));
-        if (!hasOtherActivityWindows && !this.hasMountedScreen(runtime.record.id, {
-          distribution: runtime.session.packageDistribution,
-          ownerUid: runtime.session.packageOwnerUid,
-          userUid: runtime.session.userUid
+        if (!hasOtherActivityWindows && !this.hasMountedScreen(targetRuntime.record.id, {
+          distribution: targetRuntime.session.packageDistribution,
+          ownerUid: targetRuntime.session.packageOwnerUid,
+          userUid: targetRuntime.session.userUid
         })) {
-          return runtime.onLastWindowClosed?.();
+          return targetRuntime.onLastWindowClosed?.();
         }
       },
       singleton: activity.launchMode === "singleTask"
@@ -413,18 +425,67 @@ export class ActivityManager {
     throw appError("ENOSYS", "Activity window lifecycle is unavailable");
   }
 
+  canBackScreen(processId) {
+    const mount = [...this.#screenMounts.values()].find(item =>
+      item.childSession.processId === processId && !item.closing
+    );
+    return mount ? this.canBackSystemTask(mount.childSession) : false;
+  }
+
+  async backScreen(processId) {
+    const mount = [...this.#screenMounts.values()].find(item =>
+      item.childSession.processId === processId && !item.closing
+    );
+    if (!mount) return false;
+    return this.backSystemTask(mount.childSession);
+  }
+
+  canBackSystemTask(session) {
+    const processId = session?.processId;
+    if (!processId) return false;
+    if (this.#core.design?.canGoBack?.(session) === true) return true;
+    return [...this.#surfaces.values()].some(item => item.parentProcessId === processId && !item.closing) ||
+      [...this.#screenMounts.values()].some(item => item.parentProcessId === processId && !item.closing);
+  }
+
+  async backSystemTask(session) {
+    await this.#assertActive(session);
+    if (this.#core.design?.back?.(session) === true) return true;
+    const processId = session?.processId;
+    const childSurface = [...this.#surfaces.values()].reverse().find(item =>
+      item.parentProcessId === processId && !item.closing
+    );
+    if (childSurface) return this.#closeSurface(childSurface.id, "back");
+    const childScreen = [...this.#screenMounts.values()].reverse().find(item =>
+      item.parentProcessId === processId && !item.closing
+    );
+    if (childScreen) return this.#closeScreenMount(childScreen.id, "back");
+    return false;
+  }
+
   async backActivity(session) {
     await this.#assertActive(session);
+    if (this.#core.design?.back?.(session) === true) return true;
+    const processId = session?.processId;
+    // Back unwinds the most recently embedded child before leaving its parent
+    // Activity. Map insertion order is the supervisor-owned navigation order;
+    // app code cannot nominate or close another process by supplying an ID.
+    const childSurface = [...this.#surfaces.values()].reverse().find(item =>
+      item.parentProcessId === processId && !item.closing
+    );
+    if (childSurface) return this.#closeSurface(childSurface.id, "back");
+    const childScreen = [...this.#screenMounts.values()].reverse().find(item =>
+      item.parentProcessId === processId && !item.closing
+    );
+    if (childScreen) return this.#closeScreenMount(childScreen.id, "back");
     const surface = [...this.#surfaces.values()].find(item =>
-      item.processId === session?.processId
+      item.processId === processId && !item.closing
     );
     if (surface) return this.#closeSurface(surface.id, "back");
-    const screenMount = [...this.#screenMounts.values()].find(item =>
-      item.childSession.processId === session?.processId
-    );
-    if (screenMount) return this.#closeScreenMount(screenMount.id, "back");
+    // A desktop-provider screen is the root task surface, not a dismissible
+    // child Activity. Only its embedded descendants are unwound by Back.
     if (typeof this.#windows.backProcess === "function") {
-      return this.#windows.backProcess(session?.processId);
+      return this.#windows.backProcess(processId);
     }
     return false;
   }
@@ -548,6 +609,7 @@ export class ActivityManager {
       closing: false
     };
     this.#surfaces.set(surfaceId, surface);
+    this.#windows.refreshBackState?.();
     surface.detachParent = this.#registerParentCleanup(parentProcessId,
       () => this.#closeSurface(surfaceId, "parent_closed"));
     try {
@@ -633,6 +695,7 @@ export class ActivityManager {
       userUid: runtime.session.userUid || runtime.session.uid,
       activityId,
       root,
+      parentProcessId: runtime.session.processId,
       childSession,
       disposeMount: null,
       releaseModule: null,
@@ -640,6 +703,7 @@ export class ActivityManager {
       closing: false
     };
     this.#screenMounts.set(mountId, mountRecord);
+    this.#windows.refreshBackState?.();
 
     try {
       let bundle = null;
@@ -736,6 +800,7 @@ export class ActivityManager {
     }
     mount.childCleanups.clear();
     this.#screenMounts.delete(mountId);
+    this.#windows.refreshBackState?.();
     const runtime = this.#packages.get(mount.packageKey);
     if (runtime && typeof mount.disposeMount?.setLocale === "function") {
       runtime.localeTargets.delete(mount.disposeMount.setLocale);
@@ -911,6 +976,7 @@ export class ActivityManager {
     }
     surface.childCleanups.clear();
     this.#surfaces.delete(surfaceId);
+    this.#windows.refreshBackState?.();
     surface.detachParent?.();
     surface.detachParent = null;
     const runtime = this.#packages.get(surface.targetPackageKey);

@@ -1,6 +1,6 @@
 import { KernelError } from "./contracts.js";
 import { readBapArchive, createStoredZip } from "./bap-archive.js";
-import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.4";
+import { validateBapManifest } from "./bap-manifest-validator.js?v=0.1.5";
 import { normalizeInstallProfileOptions } from "./package-identity.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -119,7 +119,7 @@ export async function createDemoBap(systemServices, {
   id = "demo.speaker",
   name = "Speaker Demo",
   version = "1.0.0",
-  requested = ["audio.out.speaker", "files.user.read", "files.user.write"],
+  requested = ["audio.out.speaker"],
   defaultRoles = undefined,
   dataMigration = undefined,
   activities = undefined,

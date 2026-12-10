@@ -16,12 +16,6 @@ test("system permission prompt shows exact origin and methods for scoped grants"
     "Адрес: https://api.example.test · Методы: GET, POST"
   );
   assert.equal(
-    permissionScopeDescription("files.user.write", {
-      path: "app-data", mode: "write"
-    }, "ru"),
-    "Устаревшая область совместимости: собственные данные уже принадлежат приложению"
-  );
-  assert.equal(
     permissionScopeDescription("audio.out.speaker", {
       path: "audio.out.speaker"
     }, "en"),

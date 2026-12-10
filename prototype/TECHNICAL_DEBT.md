@@ -34,7 +34,7 @@
 ### 4. User-scoped filesystem: browser-backed implementation
 
 - **Статус:** PARTIAL; browser-backed user/app filesystem implemented over Durable State Store; no native VFS mount.
-- **Реализация:** core.fs exposes app-relative read/write/unlink/rename/list/stat/lstat/mkdir/rmdir/symlink/readlink/mkfifo/fsync. File contents use SHA-256 and HMAC-sealed records; directory/symlink/FIFO metadata is HMAC sealed; IndexedDB recovery restores valid entries and quarantines corrupt/orphaned ones. Per-app limits: 16 MiB/file, 64 MiB total and 1024 nodes. files.user.read and files.user.write are separate deny-by-default grants checked on every syscall. RPC app facade never accepts physical /users/... paths.
+- **Реализация:** core.fs exposes app-relative read/write/unlink/rename/list/stat/lstat/mkdir/rmdir/symlink/readlink/mkfifo/fsync. File contents use SHA-256 and HMAC-sealed records; directory/symlink/FIFO metadata is HMAC sealed; IndexedDB recovery restores valid entries and quarantines corrupt/orphaned ones. Per-app limits: 16 MiB/file, 64 MiB total and 1024 nodes. own app-data access is derived from package identity and checked on every syscall. RPC app facade never accepts physical /users/... paths.
 - **Проверено:** own/cross-app and cross-UID denial, traversal and encoded separators, symlink confinement, atomic file/directory rename, corrupted-record quarantine, reconstruction and real Chrome IndexedDB page-reload recovery. FIFO metadata survives reload; queue and FDs do not. App+user-FS durable fencing leases serialize operations with package updates and grant changes; a two-Kernel regression verifies revoke/re-grant visibility.
 - **Не доказано:** native POSIX mount, host ACL per syscall, filesystem permission bit model and full crash/fault injection during every mutation.
 - **Критерий готовности:** native VFS adapter or an explicitly browser-only target; comprehensive crash injection and native backend ACL tests.
@@ -157,7 +157,7 @@ desktop.js подписывается на события App Manager и доп�
 ## P1.1 — User-scoped filesystem: browser-backed implementation
 
 - core.fs now provides app-relative Kernel filesystem operations; app code cannot supply /users/<uid>/... physical paths.
-- files.user.read and files.user.write are separate deny-by-default grants over {path:"app-data", mode:"read"|"write"}. Kernel rechecks each operation after session/namespace validation.
+- Own app-data access follows the authenticated package identity. Kernel rechecks session identity, namespace and path on every operation.
 - IndexedDB records contain SHA-256 file content digests and HMAC-sealed metadata; recovery validates UID/app/path/key, installed package, quota and integrity; corrupt/orphaned records are quarantined.
 - Atomic rename covers files and directory trees; directory metadata, symlinks and FIFO node metadata persist. FIFO queue/open FDs are ephemeral on restart.
 - Browser smoke verifies file+directory+symlink+FIFO recovery across Page.reload, fsync persistent=true, grant restore/revoke and filesystem cleanup on uninstall.

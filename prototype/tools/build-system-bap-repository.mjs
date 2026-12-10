@@ -2,11 +2,12 @@
 import { createPrivateKey, sign as signBytes, webcrypto } from "node:crypto";
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import { resolve, relative, dirname, isAbsolute, sep, extname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { createStoredZip, packageSignaturePayload, readBapArchive } from "../modules/bap-archive.js";
 
-const projectRoot = resolve("prototype");
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputRoot = resolve(projectRoot, "system-packages");
 const keyPath = process.env.BAKLAVA_BAP_PRIVATE_KEY ||
   resolve(homedir(), ".config/baklava/keys/dev-publisher-private.pem");
@@ -50,6 +51,34 @@ const roles = {
 
 const descriptors = [];
 await mkdir(outputRoot, { recursive: true });
+
+async function writeIfChanged(path, bytes) {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  try {
+    const previous = await readFile(path);
+    if (previous.equals(Buffer.from(data))) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const temp = path + "." + process.pid + ".tmp";
+  await writeFile(temp, data, { mode: 0o644 });
+  const { rename } = await import("node:fs/promises");
+  await rename(temp, path);
+  return true;
+}
+
+async function writeCatalogueIfChanged(path, value) {
+  let previous = null;
+  try { previous = JSON.parse(await readFile(path, "utf8")); }
+  catch (error) { if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; }
+  const samePackages = previous &&
+    JSON.stringify(previous.packages || []) === JSON.stringify(value.packages || []);
+  const next = {
+    ...value,
+    generatedAt: samePackages && previous.generatedAt ? previous.generatedAt : value.generatedAt
+  };
+  return writeIfChanged(path, Buffer.from(JSON.stringify(next, null, 2) + "\n"));
+}
 
 function normalizeSpecifier(specifier) {
   return specifier.split(/[?#]/, 1)[0];
@@ -190,7 +219,7 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
   const archive = createStoredZip(entries);
   const filename = id + ".bap";
   const output = resolve(outputRoot, filename);
-  await writeFile(output, new Uint8Array(await archive.arrayBuffer()), { mode: 0o644 });
+  const written = await writeIfChanged(output, new Uint8Array(await archive.arrayBuffer()));
   descriptors.push({
     id,
     name: manifest.name,
@@ -201,7 +230,7 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
     url: "/system-packages/" + filename,
     systemPackage: true
   });
-  console.log("Built", filename, entries.size, "entries", (await stat(output)).size, "bytes");
+  console.log(written ? "Built" : "Unchanged", filename, entries.size, "entries", (await stat(output)).size, "bytes");
 }
 
 const catalogue = {
@@ -209,7 +238,7 @@ const catalogue = {
   generatedAt: new Date().toISOString(),
   packages: descriptors.sort((a, b) => a.id.localeCompare(b.id))
 };
-await writeFile(resolve(outputRoot, "index.json"), JSON.stringify(catalogue, null, 2) + "\n");
+const systemIndexChanged = await writeCatalogueIfChanged(resolve(outputRoot, "index.json"), catalogue);
 
 // Publish signed application releases alongside system packages. Metadata comes
 // from the signed package manifest, not from filenames or user-controlled UI labels.
@@ -243,10 +272,10 @@ for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(p
   }
 }
 await mkdir(resolve(projectRoot, "repository"), { recursive: true });
-await writeFile(resolve(projectRoot, "repository/index.json"), JSON.stringify({
+const repositoryIndexChanged = await writeCatalogueIfChanged(resolve(projectRoot, "repository/index.json"), {
   schema: "baklava-bap-repository-v1",
   generatedAt: new Date().toISOString(),
   packages: repositoryPackages.sort((a, b) => a.id.localeCompare(b.id))
-}, null, 2) + "\n");
-console.log("Wrote system package catalogue with", descriptors.length,
-  "system packages and repository index with", repositoryPackages.length, "packages");
+});
+console.log("System packages:", descriptors.length, "(index", systemIndexChanged ? "updated" : "unchanged", "); repository packages:", repositoryPackages.length,
+  "(index", repositoryIndexChanged ? "updated" : "unchanged", ")");

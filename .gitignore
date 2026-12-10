@@ -29,7 +29,21 @@ prototype/certs/
 .env.*
 !.env.example
 
-# Historical snapshots are retained locally; Git becomes the source history
+# Local operating-system metadata and Python caches
+.directory
+**/__pycache__/
+
+# Retired standalone shell/build tree; prototype/ is the only active runtime
 /backup/
-# Local debugging snapshots and generated scratch artifacts
+/src/
+/dist/
+/tools/
+/tests/
+/visual-audit/
+/index.html
+/baklava stable.html
+/prototype/prototype/
+
+# Local certificates, runtime artifacts and debug snapshots
+/prototype/certs/
 /prototype/artifacts/

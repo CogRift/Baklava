@@ -36,6 +36,6 @@ test("WindowManager owns a per-window Activity stack with isolated process lifec
   assert.match(windowManager, /previous\.root\.hidden = true/);
   assert.match(windowManager, /entry\.options\?\.core\?\.design\?\.releaseSession\?\.\(entry\.processSession\)/);
   assert.match(windowManager, /entry\.terminateProcess\?\.\(entry\.processSession, "activity_finished"\)/);
-  assert.match(windowManager, /if \(record\.activityStack\?\.length > 1\) return this\.popActivity\(id\)/);
+  assert.match(windowManager, /if \(record\.activityStack\?\.length > 1\) return this\.popActivity\(record\.id\)/);
   assert.match(windowManager, /activities: \(activityStack \|\| \[\]\)\.map\(entry => entry\.appId\)/);
 });

@@ -88,14 +88,14 @@ test("dangerous Root and System execution require the matching confirmed install
     mode: "root", distribution: "user", ownerUid: "local",
     privilegeLevel: "root", privilegeConfirmed: true
   });
-  assert.deepEqual(rootInstalled.autoGrantedCapabilities, ["system-api.root.console"]);
+  assert.deepEqual(rootInstalled.autoGrantedCapabilities, ["system-api.root.console", "input.events"]);
   const rootSession = env.kernel.createSession({
     appId: rootInstalled.id, uid: "local", packageDistribution: "user"
   });
   assert.equal(rootSession.sandboxMode, "root");
   assert.equal(env.kernel.hasGrant(rootSession, "system-api.root.console"), true);
-  assert.equal(env.kernel.hasGrant(rootSession, "input.events"), false,
-    "Root execution never substitutes for consent to the global input stream");
+  assert.equal(env.kernel.hasGrant(rootSession, "input.events"), true,
+    "Root profile retains the baseline input stream only inside its own app window");
   assert.equal(env.kernel.hasGrant(rootSession, "system-api.execution.unsandboxed"), false);
   assert.equal(createApplicationApi(env.core, {
     appId: rootInstalled.id, session: rootSession
