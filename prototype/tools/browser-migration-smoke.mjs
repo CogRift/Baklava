@@ -106,7 +106,7 @@ try {
 
   const appDatabase = database + "-app-registry";
   const appFirst = await evaluate(`(async()=>{
-    const {createPrototypeEnvironment}=await import('/bootstrap.js?app-smoke=${nonce}-a');
+    const {createPrototypeEnvironment}=await import('/runtime/bootstrap.js?app-smoke=${nonce}-a');
     const {createDemoBap}=await import('/modules/system-installer.js?app-smoke=${nonce}-a');
     const {IndexedDbDurableStateStore}=await import('/modules/durable-state-store.js?app-smoke=${nonce}-a');
     const store=new IndexedDbDurableStateStore({dbName:'${appDatabase}',version:3});
@@ -150,7 +150,7 @@ try {
   await call("Page.reload", { ignoreCache: true });
   await new Promise(resolve => setTimeout(resolve, 1200));
   const appSecond = await evaluate(`(async()=>{
-    const {createPrototypeEnvironment}=await import('/bootstrap.js?app-smoke=${nonce}-b');
+    const {createPrototypeEnvironment}=await import('/runtime/bootstrap.js?app-smoke=${nonce}-b');
     const {IndexedDbDurableStateStore}=await import('/modules/durable-state-store.js?app-smoke=${nonce}-b');
     const store=new IndexedDbDurableStateStore({dbName:'${appDatabase}',version:3});
     const env=createPrototypeEnvironment({documentRef:null,durableStateStore:store});

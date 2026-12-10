@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 import { EventEmitter } from "node:events";
 import { compileRouterThread, inspectRouterThreadModule } from "../modules/wasm-router-compiler.js";
 import { RtosRouterRuntime } from "../modules/rtos-router-runtime.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createDemoUserSession, installDemoUserPackage, startSignedSystemProcess } from "./helpers/system-packages.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";

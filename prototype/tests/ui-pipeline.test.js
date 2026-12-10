@@ -1,7 +1,7 @@
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import {
   createDesignShowcase, Dialog, AnchoredDialog, Text, Select, Divider, Button, Column, Row,

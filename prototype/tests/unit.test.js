@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { computeFlow, createNestedFlowModel } from "../modules/flow.js";
 import { getSharedElementTransform, springKeyframes } from "../modules/animation.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createAudioProviderSession } from "./helpers/audio-provider.js";
-import { createCore } from "../core.js";
+import { createCore } from "../runtime/core.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createDemoUserSession } from "./helpers/system-packages.js";
 

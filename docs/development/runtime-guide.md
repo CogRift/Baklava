@@ -4,13 +4,13 @@ Independent Phase 6 application/runtime prototype. It does not import, initializ
 
 ## Run
 
-From this directory:
+From the repository root:
 
 ```sh
-./run.sh
-# or
 npm run dev
 ```
+
+Alternatively, run `cd prototype && ./run.sh`.
 
 The development server listens on all network interfaces by default. Open it on this computer at the loopback URL printed at startup, or on another device connected to the same LAN at the **Baklava LAN** URL printed by the server (for example, `http://192.168.1.41:8765/`).
 
@@ -25,13 +25,13 @@ The runtime supports both HTTP and HTTPS. On HTTP it uses the local CryptoProvid
 From the repository root, use the unified build commands:
 
 ```sh
-npm run build:apps       # compare/sign changed ordinary apps from test-apps/
+npm run build:apps       # compare/sign changed ordinary apps from `prototype/test-apps/`
 npm run build:system     # rebuild signed system BAPs and both package indexes
 npm run build            # run both build stages
-npm run verify:packages  # verify Ed25519 signatures in releases/ and system-packages/
+npm run verify:packages  # verify Ed25519 signatures in prototype/packages/releases/ and prototype/packages/system/
 ```
 
-`build:apps` skips byte-identical releases. If app sources change without a version bump and the current version is already published, it automatically increments the patch version in `manifest.json`; it never overwrites a different archive for an existing version. Major/minor upgrades should be set explicitly. `build:system` uses the versions in `modules/system-package-manifests.js` and only rewrites package/index files when their bytes or catalogue entries actually change.
+`build:apps` skips byte-identical releases. If app sources change without a version bump and the current version is already published, it automatically increments the patch version in `manifest.json`; it never overwrites a different archive for an existing version. Major/minor upgrades should be set explicitly. `build:system` uses the versions in `prototype/modules/system-package-manifests.js` and only rewrites package/index files when their bytes or catalogue entries actually change.
 
 The default signing key is `~/.config/baklava/keys/dev-publisher-private.pem`; override it with `BAKLAVA_BAP_PRIVATE_KEY`. The key must be Ed25519, remain outside the repository and have restrictive filesystem permissions. Post-build verification is mandatory; the builder fails if the archive cannot be re-read and its signature verified.
 
@@ -45,28 +45,34 @@ npm run verify
 npm run verify:browser
 ```
 
-Runtime has no npm dependencies or runtime CDN requests. TweetNaCl is vendored locally under vendor/; see vendor/README.md and LICENSE.tweetnacl.
+Runtime has no npm dependencies or runtime CDN requests. TweetNaCl is vendored locally under `prototype/vendor/`; see `prototype/vendor/README.md` and `prototype/vendor/LICENSE.tweetnacl`.
 
 ## Architecture
 
 ```
-index.html
-  ├── priv-app/com.system.dynarouter.ui/graph-editor.js + graph-editor.css
-  ├── modules/editor-field.js (system EditorField component + camera)
-  └── bootstrap.js → Core facade
-        ├── policy → MockKernel capability table
-        ├── Dynarouter
-        │     ├── line routes
-        │     ├── map routes
-        │     └── network.egress pipeline
-        ├── NetworkService
-        │     ├── Permissions Gate
-        │     ├── ordered VPN/proxy/filter middleware
-        │     ├── trusted Kernel Network Driver
-        │     └── SHA-256 ChecksumCache with LRU quota
-        ├── FS / VDOM / app-manager
-        └── MD3 design pipeline
+prototype/
+├── web/
+│   ├── index.html                 # served at /
+│   ├── styles.css
+│   └── favicon.svg
+├── runtime/
+│   ├── desktop.js                 # browser shell entry
+│   ├── bootstrap.js → Core facade
+│   ├── core.js
+│   └── main.js
+├── modules/                       # Kernel/API/Router/VDOM/UX modules
+├── priv-app/                      # system app and service sources
+├── test-apps/                     # ordinary first-party app sources
+├── packages/
+│   ├── system/                    # signed system BAPs
+│   ├── releases/                  # immutable app releases
+│   └── repository/                # package catalogues
+├── tests/
+├── tools/
+└── vendor/
 ```
+
+The runtime boot path is `web/index.html` → `runtime/desktop.js` → `runtime/bootstrap.js`. The development server keeps `/` as the public entry URL; assets and package URLs are served from the prototype root.
 
 ## Network API
 
@@ -80,21 +86,21 @@ Network GET 2xx payloads are content-addressed by SHA-256. Reads verify the chec
 
 ## Security scope
 
-This remains an executable contract demonstrator, not a production Kernel. Strict WASM/Worker app execution, full graph-to-WASM compilation, deterministic RTOS scheduling/state migration, hardware anti-rollback, publisher key enrollment/revocation/rotation, signed boot, hardware-backed master key, Merkle seal and durable network cache are not implemented. The Kernel has an HMAC-linked append-only audit journal, but no retention/rotation or hardware monotonic anchor. User-scoped filesystem data has an IndexedDB-backed browser implementation with HMAC-sealed records, app-relative API, independently scoped read/write capabilities, app+user-FS fencing, atomic rename, bounded symlinks/FIFO metadata, quarantine and uninstall cleanup; it is still not a mounted native POSIX filesystem. Signed BAP updates validate manifests, enforce anti-downgrade, and atomically publish package, grant revocation and optional user-data migration. Kernel Nucleus/Module Manager, System Extension Manager and Durable State/Migration Runner remain partial prototypes. See SPEC-COMPLIANCE.md and TECHNICAL_DEBT.md for exact boundaries.
+This remains an executable contract demonstrator, not a production Kernel. Strict WASM/Worker app execution, full graph-to-WASM compilation, deterministic RTOS scheduling/state migration, hardware anti-rollback, publisher key enrollment/revocation/rotation, signed boot, hardware-backed master key, Merkle seal and durable network cache are not implemented. The Kernel has an HMAC-linked append-only audit journal, but no retention/rotation or hardware monotonic anchor. User-scoped filesystem data has an IndexedDB-backed browser implementation with HMAC-sealed records, app-relative API, independently scoped read/write capabilities, app+user-FS fencing, atomic rename, bounded symlinks/FIFO metadata, quarantine and uninstall cleanup; it is still not a mounted native POSIX filesystem. Signed BAP updates validate manifests, enforce anti-downgrade, and atomically publish package, grant revocation and optional user-data migration. Kernel Nucleus/Module Manager, System Extension Manager and Durable State/Migration Runner remain partial prototypes. See [`docs/status/SPEC-COMPLIANCE.md`](../status/SPEC-COMPLIANCE.md) and [`docs/status/TECHNICAL_DEBT.md`](../status/TECHNICAL_DEBT.md) for exact boundaries.
 
 ## BAP publisher signatures (prototype)
 
-The Kernel accepts Ed25519 publisher signatures from its pinned trust map. This checkout includes the local development publisher `baklava-dev-local`; its public key is pinned in `modules/kernel-mock.js`. The private key is stored outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (mode 0600). Never bundle that private key. Use `node tools/sign-bap.mjs <source-dir> <output.bap>` to build and sign a local package. HMAC signing remains available only for same-process MockKernel unit tests and the in-memory demo package.
+The Kernel accepts Ed25519 publisher signatures from its pinned trust map. This checkout includes the local development publisher `baklava-dev-local`; its public key is pinned in `prototype/modules/kernel-mock.js`. The private key is stored outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (mode 0600). Never bundle that private key. Use `node prototype/tools/sign-bap.mjs <source-dir> <output.bap>` to build and sign a local package. HMAC signing remains available only for same-process MockKernel unit tests and the in-memory demo package.
 
 The pinned key is a local development trust anchor, not a production publisher PKI. Production must provision a trust store and define publisher enrollment, revocation and key rotation.
 
 ## Desktop shell 0.3.0
 
-The desktop mounts system applications through core.windows and the Window Manager. priv-app/com.system.dynarouter.ui uses the shared system EditorField component for its root Dataflow canvas and every nested CodeSpace; one EditorFieldCamera owns pointer-anchored wheel zoom, middle/Space pan, touch pan/pinch and graph/client coordinate conversion per field. DOM nodes and SVG Bezier edges share one graph-space scene and one transform. The editor uses batched DOM mounts, per-frame port-anchor caching and lazy Toolbox previews to reduce startup and redraw work. It also provides Data/Execution channels, draggable nodes and an always-expanded Multi-Execution frame containing real editable child nodes. The nested CodeSpace has independent coordinates, scroll and pan/zoom; its childrenGraph is recursively compiled into immutable runtime indexes without topology validation and shares recursive Undo/Redo history with the root graph (toolbar and Ctrl/Meta+Z/Y shortcuts). A successful Apply is reported only after Kernel visualGraphCommit acknowledges the new generation. The editor does not run validity checks before Apply: every serializable graph is compiled into immutable per-route plans and saved even when nodes, ports, types or wires are broken. Diagnostics are evaluated only when the affected route is actually executed; one route's ENOTCONN does not prevent sibling routes from running. Kernel Router publishes built-in camera, location and filesystem nodes; `core.fs` is routed through `system.filesystem` and continues to enforce Kernel VFS capabilities. Applying a changed VisualGraph notifies subscribers, so the current ui.design mount is automatically re-rendered without another render request. A broken active UI route clears its mount and aborts only its WASM Worker. Kernel/Router/IPC/supervisor are trusted infrastructure outside VisualGraph and are not graph nodes. Node definitions are loaded from modules/router-graph-nodes.json. Drawflow and its adapters have been removed.
+The desktop mounts system applications through core.windows and the Window Manager. `prototype/priv-app/com.system.dynarouter.ui` uses the shared system EditorField component for its root Dataflow canvas and every nested CodeSpace; one EditorFieldCamera owns pointer-anchored wheel zoom, middle/Space pan, touch pan/pinch and graph/client coordinate conversion per field. DOM nodes and SVG Bezier edges share one graph-space scene and one transform. The editor uses batched DOM mounts, per-frame port-anchor caching and lazy Toolbox previews to reduce startup and redraw work. It also provides Data/Execution channels, draggable nodes and an always-expanded Multi-Execution frame containing real editable child nodes. The nested CodeSpace has independent coordinates, scroll and pan/zoom; its childrenGraph is recursively compiled into immutable runtime indexes without topology validation and shares recursive Undo/Redo history with the root graph (toolbar and Ctrl/Meta+Z/Y shortcuts). A successful Apply is reported only after Kernel visualGraphCommit acknowledges the new generation. The editor does not run validity checks before Apply: every serializable graph is compiled into immutable per-route plans and saved even when nodes, ports, types or wires are broken. Diagnostics are evaluated only when the affected route is actually executed; one route's ENOTCONN does not prevent sibling routes from running. Kernel Router publishes built-in camera, location and filesystem nodes; `core.fs` is routed through `system.filesystem` and continues to enforce Kernel VFS capabilities. Applying a changed VisualGraph notifies subscribers, so the current ui.design mount is automatically re-rendered without another render request. A broken active UI route clears its mount and aborts only its WASM Worker. Kernel/Router/IPC/supervisor are trusted infrastructure outside VisualGraph and are not graph nodes. Node definitions are loaded from `prototype/modules/router-graph-nodes.json`. Drawflow and its adapters have been removed.
 
 ## Запуск
 
-Не открывай index.html напрямую через file://: браузер блокирует ES-модули системы. Запускай `./run.sh` или `npm run dev` из этой папки. Сервер доступен на компьютере и другим устройствам той же локальной сети; точный LAN-адрес выводится при запуске.
+Не открывай `prototype/web/index.html` напрямую через `file://`: браузер блокирует ES-модули системы. Из корня репозитория запускай `npm run dev` или выполни `cd prototype && ./run.sh`. Сервер доступен на компьютере и другим устройствам той же локальной сети; точный LAN-адрес выводится при запуске.
 
 ## RTOS Router paths (prototype 0.8.0)
 
@@ -132,7 +138,7 @@ fixtures do not grant access to native browser hardware.
 ## Preinstalled system test apps
 
 The desktop boot supervisor provisions the signed first-party package from
-`system-packages/com.baklava.redteam-lab.bap` into the Kernel app registry.
+`prototype/packages/system/com.baklava.redteam-lab.bap` into the Kernel app registry.
 Provisioning verifies the BAP publisher signature, installs it on first boot,
 and uses the atomic package update path for older installed versions. It never
 downgrades a newer version. The Red-Team Lab package remains in the ordinary

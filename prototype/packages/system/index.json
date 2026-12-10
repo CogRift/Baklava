@@ -1,87 +1,7 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T23:53:39.247Z",
+  "generatedAt": "2026-12-05T23:53:39.243Z",
   "packages": [
-    {
-      "id": "com.baklava.audio-nodes",
-      "name": "Ноды аудиообработки",
-      "description": "Фоновая активность регистрирует ноды обработки и системного вывода звуковых сигналов в Toolbox.",
-      "category": "multimedia",
-      "version": "1.0.7",
-      "filename": "com.baklava.audio-nodes-1.0.7.bap",
-      "url": "/releases/com.baklava.audio-nodes-1.0.7.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.files",
-      "name": "Baklava Files",
-      "description": "Secure user file manager for Baklava OS.",
-      "category": "productivity",
-      "version": "1.0.18",
-      "filename": "com.baklava.files-1.0.18.bap",
-      "url": "/releases/com.baklava.files-1.0.18.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.kernel-stress-lab",
-      "name": "Kernel Stress Lab",
-      "description": "Bounded stability and backpressure tests for the Baklava Kernel.",
-      "category": "development",
-      "version": "1.0.2",
-      "filename": "com.baklava.kernel-stress-lab-1.0.2.bap",
-      "url": "/releases/com.baklava.kernel-stress-lab-1.0.2.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.permission-center",
-      "name": "Центр разрешений",
-      "description": "",
-      "category": "security",
-      "version": "1.0.9",
-      "filename": "com.baklava.permission-center-1.0.9.bap",
-      "url": "/releases/com.baklava.permission-center-1.0.9.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.permission-lab",
-      "name": "Permission Lab",
-      "description": "",
-      "category": "security",
-      "version": "1.0.1",
-      "filename": "com.baklava.permission-lab-1.0.1.bap",
-      "url": "/releases/com.baklava.permission-lab-1.0.1.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.privilege-probe",
-      "name": "Privilege Boundary Probe",
-      "description": "",
-      "category": "security",
-      "version": "1.0.3",
-      "filename": "com.baklava.privilege-probe-1.0.3.bap",
-      "url": "/releases/com.baklava.privilege-probe-1.0.3.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.redteam-lab",
-      "name": "Red-Team Lab",
-      "description": "",
-      "category": "security",
-      "version": "1.2.7",
-      "filename": "com.baklava.redteam-lab-1.2.7.bap",
-      "url": "/releases/com.baklava.redteam-lab-1.2.7.bap",
-      "systemPackage": false
-    },
-    {
-      "id": "com.baklava.tone-player",
-      "name": "Тональный генератор",
-      "description": "Запрашивает разрешение на аудиовыход и воспроизводит одну тестовую тональность.",
-      "category": "multimedia",
-      "version": "1.0.4",
-      "filename": "com.baklava.tone-player-1.0.4.bap",
-      "url": "/releases/com.baklava.tone-player-1.0.4.bap",
-      "systemPackage": false
-    },
     {
       "id": "com.system.app-manager",
       "name": "Application Manager Service",
@@ -89,7 +9,7 @@
       "category": "system",
       "version": "0.2.8",
       "filename": "com.system.app-manager.bap",
-      "url": "/system-packages/com.system.app-manager.bap",
+      "url": "/packages/system/com.system.app-manager.bap",
       "systemPackage": true
     },
     {
@@ -99,7 +19,7 @@
       "category": "system",
       "version": "0.1.2",
       "filename": "com.system.cache.bap",
-      "url": "/system-packages/com.system.cache.bap",
+      "url": "/packages/system/com.system.cache.bap",
       "systemPackage": true
     },
     {
@@ -109,7 +29,7 @@
       "category": "system",
       "version": "0.1.4",
       "filename": "com.system.defaults.bap",
-      "url": "/system-packages/com.system.defaults.bap",
+      "url": "/packages/system/com.system.defaults.bap",
       "systemPackage": true
     },
     {
@@ -119,7 +39,7 @@
       "category": "development",
       "version": "0.2.6",
       "filename": "com.system.design.bap",
-      "url": "/system-packages/com.system.design.bap",
+      "url": "/packages/system/com.system.design.bap",
       "systemPackage": true
     },
     {
@@ -129,7 +49,7 @@
       "category": "system",
       "version": "1.0.5",
       "filename": "com.system.desktop.compact.bap",
-      "url": "/system-packages/com.system.desktop.compact.bap",
+      "url": "/packages/system/com.system.desktop.compact.bap",
       "systemPackage": true
     },
     {
@@ -139,7 +59,7 @@
       "category": "system",
       "version": "1.0.5",
       "filename": "com.system.desktop.grid.bap",
-      "url": "/system-packages/com.system.desktop.grid.bap",
+      "url": "/packages/system/com.system.desktop.grid.bap",
       "systemPackage": true
     },
     {
@@ -149,7 +69,7 @@
       "category": "development",
       "version": "0.3.20",
       "filename": "com.system.dynarouter.ui.bap",
-      "url": "/system-packages/com.system.dynarouter.ui.bap",
+      "url": "/packages/system/com.system.dynarouter.ui.bap",
       "systemPackage": true
     },
     {
@@ -159,7 +79,7 @@
       "category": "system",
       "version": "0.2.13",
       "filename": "com.system.installer.bap",
-      "url": "/system-packages/com.system.installer.bap",
+      "url": "/packages/system/com.system.installer.bap",
       "systemPackage": true
     },
     {
@@ -169,7 +89,7 @@
       "category": "system",
       "version": "0.1.2",
       "filename": "com.system.localization.bap",
-      "url": "/system-packages/com.system.localization.bap",
+      "url": "/packages/system/com.system.localization.bap",
       "systemPackage": true
     },
     {
@@ -179,7 +99,7 @@
       "category": "system",
       "version": "0.1.2",
       "filename": "com.system.network.bap",
-      "url": "/system-packages/com.system.network.bap",
+      "url": "/packages/system/com.system.network.bap",
       "systemPackage": true
     },
     {
@@ -189,7 +109,7 @@
       "category": "security",
       "version": "0.2.9",
       "filename": "com.system.permissions.bap",
-      "url": "/system-packages/com.system.permissions.bap",
+      "url": "/packages/system/com.system.permissions.bap",
       "systemPackage": true
     },
     {
@@ -199,7 +119,7 @@
       "category": "system",
       "version": "0.2.5",
       "filename": "com.system.process-monitor.bap",
-      "url": "/system-packages/com.system.process-monitor.bap",
+      "url": "/packages/system/com.system.process-monitor.bap",
       "systemPackage": true
     },
     {
@@ -209,7 +129,7 @@
       "category": "development",
       "version": "0.2.4",
       "filename": "com.system.root-console.bap",
-      "url": "/system-packages/com.system.root-console.bap",
+      "url": "/packages/system/com.system.root-console.bap",
       "systemPackage": true
     },
     {
@@ -219,7 +139,7 @@
       "category": "system",
       "version": "0.1.7",
       "filename": "com.system.settings.bap",
-      "url": "/system-packages/com.system.settings.bap",
+      "url": "/packages/system/com.system.settings.bap",
       "systemPackage": true
     },
     {
@@ -229,7 +149,7 @@
       "category": "system",
       "version": "0.1.6",
       "filename": "com.system.ux.bap",
-      "url": "/system-packages/com.system.ux.bap",
+      "url": "/packages/system/com.system.ux.bap",
       "systemPackage": true
     },
     {
@@ -239,7 +159,7 @@
       "category": "system",
       "version": "0.1.8",
       "filename": "com.system.volume.bap",
-      "url": "/system-packages/com.system.volume.bap",
+      "url": "/packages/system/com.system.volume.bap",
       "systemPackage": true
     },
     {
@@ -249,7 +169,7 @@
       "category": "system",
       "version": "0.1.2",
       "filename": "com.system.window-manager.bap",
-      "url": "/system-packages/com.system.window-manager.bap",
+      "url": "/packages/system/com.system.window-manager.bap",
       "systemPackage": true
     },
     {
@@ -259,7 +179,7 @@
       "category": "system",
       "version": "0.1.5",
       "filename": "com.system.windows.bap",
-      "url": "/system-packages/com.system.windows.bap",
+      "url": "/packages/system/com.system.windows.bap",
       "systemPackage": true
     }
   ]

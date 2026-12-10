@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { mountPermissions, permissionCatalogText } from "../priv-app/com.system.permissions/entry.js";
 import { APP_PERMISSION_CATALOG } from "../modules/permissions-catalog.js";

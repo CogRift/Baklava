@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { ActivityManager } from "../modules/activity-manager.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 
 function fixture({ grant = true, embeddableTo = ["com.consumer"], lazyModules = false, multipleScreens = false, parentActivityHost = false } = {}) {
@@ -252,7 +252,7 @@ test("crashed-window restart re-resolves a package released after its last windo
 });
 
 test("system desktop icon launch dispatches ordinary apps through the Activity Manager API", async () => {
-  const source = await readFile(new URL("../desktop.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("../runtime/desktop.js", import.meta.url), "utf8");
   assert.match(source, /desktop: createDesktopApi\(context\.session\)/);
   const legacyMountResolvers = source.match(/const mount = context\.module\?\.mount \|\| context\.module\?\.\[record\.system\.uiExport\];/g) || [];
   assert.equal(legacyMountResolvers.length, 2,
@@ -652,7 +652,7 @@ test("shared system desktop screen resolves technical system UID and active user
   const env = createPrototypeEnvironment({ documentRef: null, privilegedAppManifests: [] });
   await env.ready;
   const id = "com.system.desktop.grid";
-  const bytes = await readFile(new URL("../system-packages/" + id + ".bap", import.meta.url));
+  const bytes = await readFile(new URL("../packages/system/" + id + ".bap", import.meta.url));
   const record = await env.core.installer.installSystemPackage(new Blob([bytes]));
   const packageSession = env.kernel.createSession({
     appId: id, uid: "system", userUid: "local",

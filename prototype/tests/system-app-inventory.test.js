@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js";
 import { getPermissionMockOptions } from "../modules/permission-mock-data.js";

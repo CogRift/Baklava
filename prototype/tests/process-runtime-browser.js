@@ -1,4 +1,4 @@
-import { createPrototypeEnvironment } from "../bootstrap.js?v=0.9.19";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js?v=0.9.19";
 
 const output = document.querySelector("#result");
 const debug = {

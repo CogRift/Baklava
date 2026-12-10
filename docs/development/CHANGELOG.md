@@ -1,3 +1,12 @@
+## 2026-12-11 — Repository layout (refactor)
+
+- Centralized project documentation under `docs/`, grouped into architecture, status and development references.
+- Moved the browser entrypoint and public assets into `prototype/web/`; the development server still serves `web/index.html` at `/` and `/index.html`.
+- Moved boot and desktop entry modules into `prototype/runtime/` and updated imports and test references.
+- Consolidated signed system packages, ordinary app releases and repository indexes under `prototype/packages/`; updated catalogue URLs, package builders, signature verification, installer allowlists and boot validation.
+- Kept `modules/`, `priv-app/` and `test-apps/` as distinct source/security boundaries; BAP archive-internal paths and signed application source layouts were not flattened or merged.
+- Verification: `npm run build` verified 63 signed BAP archives; `npm test` passed 698/698; HTTP route smoke verified `/`, `/index.html`, runtime, web assets, vendor, catalogue and representative system/user BAP URLs.
+
 ## 2026-12-10 — инкрементальная сборка и единая структура репозитория
 
 ### Added
@@ -6,7 +15,7 @@
 - Системный BAP builder теперь находит корень относительно собственного файла, выполняет атомарную запись и не меняет неизменённые пакеты/каталоги.
 
 ### Changed
-- `prototype/` — единственный активный runtime. Корневые команды разработки делегируют ему; README и §47 `spec.md` описывают каноническое дерево.
+- `prototype/` — единственный активный runtime. Корневые команды разработки делегируют ему; README и §47 `docs/architecture/spec.md` описывают каноническое дерево.
 - Старый standalone shell, его `src/`, `dist/`, `tools/`, исторические snapshots и локальные debug artifacts удалены после полной резервной копии вне репозитория.
 
 ### Verification
@@ -451,7 +460,7 @@
 
 ### Verification
 - Added regressions for Design API capability exposure, session binding, nested popup lifecycle, RPC schema coverage, Files manifest/permissions/system dialog integration, and boot console safety/layout.
-- Focused application/bridge/boot tests: 27/27 pass. Full verification: 526/528 pass; the two unrelated existing failures and the real Chromium installation/dialog/VFS smoke are recorded in SPEC-COMPLIANCE.md.
+- Focused application/bridge/boot tests: 27/27 pass. Full verification: 526/528 pass; the two unrelated existing failures and the real Chromium installation/dialog/VFS smoke are recorded in docs/status/SPEC-COMPLIANCE.md.
 
 ## Unreleased — Local HTTPS development server reliability
 
@@ -507,7 +516,7 @@
 - Refresh the live installed inventory before comparing repository versions. The update checker now distinguishes an empty successful result (`Все приложения актуальны`) from an actual catalogue/fetch failure.
 - Replaced sandbox-hosted `window.confirm()` dependencies for privileged installation, namespace moves and repository updates with explicit semantic Dialog confirmations inside the app window.
 - Advanced the signed Application Installer BAP to 0.2.4 and rebuilt the repository archive/catalogue.
-- Removed the completed-image early return from system package boot. Every online boot now refreshes only `/repository/index.json` before system providers start; unchanged packages reuse cached signed BAPs, and only outdated packages download and pass through the Kernel's pinned-publisher/atomic update path. If the repository is unavailable, a completed durable image still boots offline.
+- Removed the completed-image early return from system package boot. Every online boot now refreshes only `/packages/repository/index.json` before system providers start; unchanged packages reuse cached signed BAPs, and only outdated packages download and pass through the Kernel's pinned-publisher/atomic update path. If the repository is unavailable, a completed durable image still boots offline.
 - Advanced the system package boot import cache revision to 0.1.7.
 - Clarified first-boot package progress: the main stage now describes system-package preparation, the detail line shows the actual per-package operation (checking, download, signature verification or deployment), and the progress caption shows the current operation group instead of duplicating the package ID.
 
@@ -942,7 +951,7 @@
 ### Verification
 - Added RPC cancellation/session-close, network transport cancellation/cache prevention and per-call RTOS cancellation regression tests.
 - Added .bsm package parser, digest/signature, preview, confirmation and tamper-rejection tests; trust registry enrollment/revocation/rotation/HMAC tests; and dynamic .bap publisher revocation integration coverage.
-- Full regression result is recorded in SPEC-COMPLIANCE.md after the release verification run.
+- Full regression result is recorded in docs/status/SPEC-COMPLIANCE.md after the release verification run.
 
 ## 0.8.0 — Durable user-scoped filesystem, audit journal and atomic BAP updates
 
@@ -967,7 +976,7 @@
 ### Verification
 - npm run verify: 247 Node tests passed; npm run check passed.
 - Chrome IndexedDB reload smoke passed: data and non-extractable CryptoKeys survived reload; lease contention returned EBUSY; BAP update 1.0.0 → 2.0.0 and data migration committed; grants restored/revoked correctly; FS recovery and uninstall cleanup passed; audit chain integrity verified; zero browser runtime exceptions.
-- See SPEC-COMPLIANCE.md for current partial/complete boundaries and remaining blockers.
+- See docs/status/SPEC-COMPLIANCE.md for current partial/complete boundaries and remaining blockers.
 
 
 

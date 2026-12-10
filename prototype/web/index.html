@@ -2,12 +2,12 @@
 <html lang="ru" data-theme="dark">
 <head>
   <meta charset="utf-8">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="icon" type="image/svg+xml" href="/web/favicon.svg">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Baklava</title>
-  <link rel="stylesheet" href="./styles.css?v=0.8.16">
-  <link rel="stylesheet" href="./modules/editor-field.css?v=0.1.2">
+  <link rel="stylesheet" href="/web/styles.css?v=0.8.16">
+  <link rel="stylesheet" href="/modules/editor-field.css?v=0.1.2">
 </head>
 <body>
   <section id="first-boot-screen" class="first-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Baklava">
@@ -144,7 +144,7 @@
       </details>
     </section>
   </div>
-  <script src="./vendor/nacl-fast.min.js"></script>
+  <script src="/vendor/nacl-fast.min.js"></script>
   <script>
     (() => {
     (() => {
@@ -581,7 +581,7 @@
         showRuntimeError(event.reason);
       });
 
-      import("./desktop.js?v=0.9.97").catch(error => {
+      import("/runtime/desktop.js?v=0.9.97").catch(error => {
         window.BaklavaBoot?.degrade?.(
           normalizeError(error, "Ошибка импорта ./desktop.js"),
           "desktop-shell",

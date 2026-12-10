@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { createDemoBap } from "../modules/system-installer.js";
 

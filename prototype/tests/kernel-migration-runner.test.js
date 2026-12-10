@@ -262,7 +262,7 @@ test("Migration runner refuses bad authorization and an incomplete journal targe
 });
 
 test("Bootstrap waits for trusted migrations before reporting Nucleus ready", async () => {
-  const { createPrototypeEnvironment } = await import("../bootstrap.js");
+  const { createPrototypeEnvironment } = await import("../runtime/bootstrap.js");
   const source = "bootstrap schema migration v1 to v2";
   const script = await makeScript({
     root: "kernel",

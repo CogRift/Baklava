@@ -90,8 +90,8 @@ test("a per-user package shadows the same appId in the shared System distributio
 });
 
 test("trusted Desktop Host imports both inventory helpers before serving system app shortcuts", async () => {
-  const source = await readFile(new URL("../desktop.js", import.meta.url), "utf8");
-  assert.match(source, /import\s*\{\s*buildDesktopAppInventory\s*,\s*findDesktopApp\s*\}\s*from\s*["']\.\/modules\/desktop-launcher\.js(?:\?v=[^"']+)?["']/);
+  const source = await readFile(new URL("../runtime/desktop.js", import.meta.url), "utf8");
+  assert.match(source, /import\s*\{\s*buildDesktopAppInventory\s*,\s*findDesktopApp\s*\}\s*from\s*["']\.\.\/modules\/desktop-launcher\.js(?:\?v=[^"']+)?["']/);
   assert.match(source, /async listApps\(\)\s*\{\s*const inventory\s*=\s*buildDesktopAppInventory\(/);
   assert.match(source, /const launchRecordForId\s*=\s*appId\s*=>\s*findDesktopApp\(/);
 });

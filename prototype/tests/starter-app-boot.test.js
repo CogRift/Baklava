@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { provisionStarterUserApps, STARTER_USER_APPS } from "../modules/starter-app-boot.js";
@@ -10,7 +10,7 @@ import { buildDesktopAppInventory } from "../modules/desktop-launcher.js";
 function releaseFetcher() {
   return async url => {
     const filename = new URL(url).pathname.split("/").at(-1);
-    const bytes = await readFile(new URL("../releases/" + filename, import.meta.url));
+    const bytes = await readFile(new URL("../packages/releases/" + filename, import.meta.url));
     return {
       ok: true,
       status: 200,

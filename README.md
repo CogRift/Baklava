@@ -1,22 +1,40 @@
 # Baklava Micro-OS
 
-Baklava is a browser-hosted micro-OS/runtime prototype. The active implementation is maintained in `prototype/`; the retired standalone shell is not part of the executable project.
+Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only active executable implementation; the retired standalone shell is not part of the project.
 
-## Repository map
+## Repository layout
 
-- `spec.md` — canonical project specification and source of truth.
-- `SPEC.md` — approved Phase 6 architecture addendum.
-- `SPEC-COMPLIANCE.md` — implementation status and verification evidence.
-- `prototype/` — the only active runnable runtime.
-  - `modules/` — Kernel-facing services, Router, VDOM, APIs and runtime modules.
-  - `priv-app/` — privileged system application/service sources.
-  - `system-packages/` — signed system base-image `.bap` packages and index.
-  - `test-apps/` — ordinary app sources and manifests.
-  - `releases/` — immutable, publisher-signed app releases.
-  - `repository/` — app/system package catalogue exposed by the development server.
-  - `tests/` — unit and integration tests.
-  - `tools/` — package builders, signature verification and browser smoke tests.
-  - `vendor/` — locally vendored dependencies; no runtime CDN dependency.
+```text
+.
+├── docs/
+│   ├── architecture/   # canonical specification, Phase 6 addendum, API contract
+│   ├── status/         # specification compliance and technical debt
+│   └── development/    # runtime guide, changelog and app-development notes
+├── prototype/          # single runnable runtime
+│   ├── web/            # HTML entrypoint and browser-facing assets
+│   ├── runtime/        # bootstrapping and desktop shell entry modules
+│   ├── modules/        # Kernel/API/Router/VDOM/UX implementation modules
+│   ├── priv-app/       # privileged application and service sources
+│   ├── test-apps/      # first-party ordinary application sources
+│   ├── packages/       # signed BAP artifacts and package catalogues
+│   │   ├── system/     # signed system base image
+│   │   ├── releases/   # immutable signed ordinary-app releases
+│   │   └── repository/ # repository catalogue
+│   ├── tests/          # unit and integration tests
+│   ├── tools/          # build, signing, verification and browser smoke tools
+│   └── vendor/         # locally vendored runtime dependencies
+├── package.json        # root developer command facade
+└── README.md
+```
+
+## Source of truth
+
+- [`docs/architecture/spec.md`](docs/architecture/spec.md) is the canonical project specification.
+- [`docs/architecture/SPEC.md`](docs/architecture/SPEC.md) contains approved Phase 6 architecture additions.
+- [`docs/architecture/API.md`](docs/architecture/API.md) documents the prototype API surface.
+- [`docs/status/SPEC-COMPLIANCE.md`](docs/status/SPEC-COMPLIANCE.md) records implementation status and verification evidence.
+- [`docs/status/TECHNICAL_DEBT.md`](docs/status/TECHNICAL_DEBT.md) tracks known limitations and remaining work.
+- [`docs/development/CHANGELOG.md`](docs/development/CHANGELOG.md) records changes and migration notes.
 
 ## Run
 
@@ -24,41 +42,26 @@ Baklava is a browser-hosted micro-OS/runtime prototype. The active implementatio
 npm run dev
 ```
 
-Or run `./run.sh` from `prototype/`. The development server listens on HTTP port `8765` and HTTPS port `8766` by default. It is intended for trusted local-network development, not direct internet exposure.
+Or run `./run.sh` from `prototype/`. The development server serves `prototype/web/index.html` at `/` and listens on HTTP port `8765` and HTTPS port `8766` by default. It is intended for trusted local-network development, not direct internet exposure.
 
-## Build and sign packages
+See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for runtime details and browser verification requirements.
 
-The publisher's Ed25519 private key must be available outside the repository at:
+## Build and verify
 
-```text
-~/.config/baklava/keys/dev-publisher-private.pem
-```
-
-Set `BAKLAVA_BAP_PRIVATE_KEY` to use another key path. Keep the key private (mode `0600`) and never commit or bundle it.
+The Ed25519 publisher private key must remain outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (or be specified with `BAKLAVA_BAP_PRIVATE_KEY`). Keep it owner-only and never commit or bundle it.
 
 ```sh
-npm run build:apps       # rebuild/sign changed ordinary apps from prototype/test-apps
-npm run build:system     # rebuild/sign system packages and regenerate both indexes
-npm run build            # run both stages
-npm run verify:packages  # verify every release and system-package Ed25519 signature
+npm run build:apps       # rebuild/sign changed ordinary apps
+npm run build:system     # rebuild/sign system packages and update catalogues
+npm run build            # run both stages and verify all signed BAP files
+npm run verify:packages  # verify every release and system-package signature
+npm run check            # JavaScript syntax checks
+npm test                 # unit and integration suite
+npm run verify           # check + tests + package verification
 ```
 
-The app builder compares source files with the current signed release. Unchanged apps are skipped. When source content changes while the current version already exists, the builder increments the patch version in that app's `manifest.json`, creates a new immutable `.bap` release and verifies its signature. It never silently overwrites a different package published under an existing version. Major/minor changes can be set explicitly in the manifest before building. System-package versions are controlled by `prototype/modules/system-package-manifests.js`; changed system payloads are rebuilt in place as part of the signed base image.
+## Architectural constraints
 
-The system builder writes files atomically and leaves byte-identical package archives and unchanged indexes untouched. `repository/index.json` is regenerated from the signed app releases and system packages.
+Keep the Kernel, system services and applications in separate execution/security boundaries. Application packages remain signed `.bap` archives. No browser CDN dependencies or direct app-level network/hardware access are introduced. `prototype/` remains the only runtime; do not recreate a second root-level application shell.
 
-## Verify
-
-```sh
-npm run check
-npm test
-npm run verify
-```
-
-Browser smoke tests are available with `npm run verify:browser`; they require the browser session described in `prototype/README.md`.
-
-## Project rules
-
-The implementation must follow `spec.md` and the Phase 6 additions in `SPEC.md`. Keep the Kernel, app services and applications in their separate execution/security boundaries. Application packages remain `.bap` archives. No browser CDN or direct app-level network/hardware access is introduced.
-
-The repository intentionally excludes local certificates, private signing keys, runtime state, dependency folders, scratch artifacts and backup archives. Backups belong outside the repository; signed BAP releases are versioned project assets and remain in Git.
+Local certificates, private signing keys, runtime state, dependency folders, scratch artifacts and backup archives are excluded from Git. Backups belong outside the repository.

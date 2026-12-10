@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("first boot layout has a separate live console beside the progress card", async () => {
-  const html = await read("../index.html");
+  const html = await read("../web/index.html");
   assert.match(html, /class="first-boot-layout"/);
   assert.match(html, /<aside class="first-boot-console"[^>]*aria-label="Консоль загрузки"/);
   assert.match(html, /id="first-boot-console-feed"[^>]*role="log"/);
@@ -18,7 +18,7 @@ test("first boot layout has a separate live console beside the progress card", a
 });
 
 test("boot journal logs actual phase operations and bounds retained DOM lines", async () => {
-  const html = await read("../index.html");
+  const html = await read("../web/index.html");
   assert.match(html, /const maxLogLines = 240/);
   assert.match(html, /log\(phaseLabels\[phase\] \+ " — " \+ operation, "info"\)/);
   assert.match(html, /progress\.packageName/);
@@ -32,7 +32,7 @@ test("boot journal logs actual phase operations and bounds retained DOM lines", 
 });
 
 test("boot terminal is responsive and respects reduced-motion preference", async () => {
-  const css = await read("../styles.css");
+  const css = await read("../web/styles.css");
   assert.match(css, /\.first-boot-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(360px, \.82fr\)/s);
   assert.match(css, /@media \(max-width: 900px\)\s*\{[^}]*\.first-boot-layout[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
   assert.match(css, /\.first-boot-console-feed\s*\{[^}]*overflow:\s*auto/s);

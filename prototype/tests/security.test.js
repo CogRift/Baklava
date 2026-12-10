@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { ChecksumCache } from "../modules/checksum-cache.js";
 import { createDemoUserSession } from "./helpers/system-packages.js";
 

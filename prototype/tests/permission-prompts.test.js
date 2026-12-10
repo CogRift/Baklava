@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startPermissionsService } from "../priv-app/com.system.permissions/service.js";
 import { permissionScopeDescription, mountPermissionPrompts } from "../modules/permission-prompts.js";

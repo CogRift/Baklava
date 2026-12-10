@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { KernelProcessManager } from "../modules/process-manager.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 
 const limits = overrides => ({
   memoryBytes: 1024 * 1024,
@@ -624,7 +624,7 @@ test("system process inventory is restricted to the built-in Resource Monitor ca
   );
   const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
   await env.ready;
-  const packageBytes = await readFile(new URL("../system-packages/com.system.process-monitor.bap", import.meta.url));
+  const packageBytes = await readFile(new URL("../packages/system/com.system.process-monitor.bap", import.meta.url));
   await env.core.installer.installSystemPackage(new Blob([packageBytes]));
   const monitor = env.kernel.createSession({
     appId: "com.system.process-monitor", uid: "system", sandboxMode: "strict"

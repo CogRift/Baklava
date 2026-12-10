@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { provisionSystemPackages } from "../modules/system-package-boot.js";
 import { createStoredZip, readBapArchive } from "../modules/bap-archive.js";
@@ -322,10 +322,10 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
 test("boot rejects a cached BAP whose manifest does not match its repository cache key", async () => {
   const cache = memoryArchiveCache();
   const files = await Promise.all([
-    readFile(resolve(prototypeRoot, "system-packages/com.system.installer.bap")),
-    readFile(resolve(prototypeRoot, "system-packages/com.system.localization.bap"))
+    readFile(resolve(prototypeRoot, "packages/system/com.system.installer.bap")),
+    readFile(resolve(prototypeRoot, "packages/system/com.system.localization.bap"))
   ]);
-  await cache.put("catalogue", JSON.parse(await readFile(resolve(prototypeRoot, "system-packages/index.json"), "utf8")));
+  await cache.put("catalogue", JSON.parse(await readFile(resolve(prototypeRoot, "packages/system/index.json"), "utf8")));
   await cache.put("package:com.system.installer", {
     version: "0.2.3", filename: "com.system.installer.bap", bytes: new Uint8Array(files[1])
   });
@@ -353,7 +353,7 @@ test("ordinary package installation cannot claim a signed system package role", 
     privilegedAppManifests: []
   });
   await env.ready;
-  const bytes = await readFile(resolve(prototypeRoot, "system-packages/com.system.localization.bap"));
+  const bytes = await readFile(resolve(prototypeRoot, "packages/system/com.system.localization.bap"));
   const file = new File([bytes], "com.system.localization.bap");
   await assert.rejects(
     env.core.installer.install(file, true, { mode: "isolation", distribution: "system" }),
@@ -373,10 +373,10 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     documentRef: null, durableStateStore: durableStore, privilegedAppManifests: []
   });
   await env.ready;
-  const catalogue = JSON.parse(await readFile(resolve(prototypeRoot, "system-packages/index.json"), "utf8"));
+  const catalogue = JSON.parse(await readFile(resolve(prototypeRoot, "packages/system/index.json"), "utf8"));
   const legacyPackages = catalogue.packages.filter(item => item.id !== "com.system.volume");
   for (const descriptor of legacyPackages) {
-    const bytes = await readFile(resolve(prototypeRoot, "system-packages", descriptor.filename));
+    const bytes = await readFile(resolve(prototypeRoot, "packages/system", descriptor.filename));
     await env.core.installer.installSystemPackage(new File([bytes], descriptor.filename));
   }
   await durableStore.commit([{
@@ -391,8 +391,8 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    const path = url.pathname === "/repository/index.json"
-      ? resolve(prototypeRoot, "repository/index.json")
+    const path = url.pathname === "/packages/repository/index.json"
+      ? resolve(prototypeRoot, "packages/repository/index.json")
       : resolve(prototypeRoot, "." + url.pathname);
     try { return new Response(await readFile(path), { status: 200 }); }
     catch { return new Response("Not found", { status: 404 }); }
@@ -409,8 +409,8 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   assert.equal(result.packages.length, 18);
   assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.8"));
   assert.deepEqual(requests, [
-    "/repository/index.json",
-    "/system-packages/com.system.volume.bap"
+    "/packages/repository/index.json",
+    "/packages/system/com.system.volume.bap"
   ], "existing signed packages are reused; only the new system package is downloaded");
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
@@ -423,10 +423,10 @@ test("an existing signed system image is incrementally migrated when a new UX se
     documentRef: null, durableStateStore: durableStore, privilegedAppManifests: []
   });
   await env.ready;
-  const catalogue = JSON.parse(await readFile(resolve(prototypeRoot, "system-packages/index.json"), "utf8"));
+  const catalogue = JSON.parse(await readFile(resolve(prototypeRoot, "packages/system/index.json"), "utf8"));
   const previousPackages = catalogue.packages.filter(item => item.id !== "com.system.ux");
   for (const descriptor of previousPackages) {
-    const bytes = await readFile(resolve(prototypeRoot, "system-packages", descriptor.filename));
+    const bytes = await readFile(resolve(prototypeRoot, "packages/system", descriptor.filename));
     await env.core.installer.installSystemPackage(new File([bytes], descriptor.filename));
   }
   await durableStore.commit([{
@@ -440,8 +440,8 @@ test("an existing signed system image is incrementally migrated when a new UX se
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    const path = url.pathname === "/repository/index.json"
-      ? resolve(prototypeRoot, "repository/index.json")
+    const path = url.pathname === "/packages/repository/index.json"
+      ? resolve(prototypeRoot, "packages/repository/index.json")
       : resolve(prototypeRoot, "." + url.pathname);
     try { return new Response(await readFile(path), { status: 200 }); }
     catch { return new Response("Not found", { status: 404 }); }
@@ -453,20 +453,20 @@ test("an existing signed system image is incrementally migrated when a new UX se
   });
   assert.equal(result.packages.length, 18);
   assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.6"));
-  assert.deepEqual(requests, ["/repository/index.json", "/system-packages/com.system.ux.bap"],
+  assert.deepEqual(requests, ["/packages/repository/index.json", "/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
 });
 
 test("completed system images boot offline and never download packages implicitly", async () => {
-  const systemCatalogue = JSON.parse(await readFile(resolve(prototypeRoot, "system-packages/index.json"), "utf8"));
-  const repositoryCatalogue = JSON.parse(await readFile(resolve(prototypeRoot, "repository/index.json"), "utf8"));
+  const systemCatalogue = JSON.parse(await readFile(resolve(prototypeRoot, "packages/system/index.json"), "utf8"));
+  const repositoryCatalogue = JSON.parse(await readFile(resolve(prototypeRoot, "packages/repository/index.json"), "utf8"));
   const archiveCache = memoryArchiveCache();
   await archiveCache.put("catalogue", systemCatalogue);
 
   const packageBytes = new Map();
   const records = [];
   for (const descriptor of systemCatalogue.packages) {
-    const bytes = new Uint8Array(await readFile(resolve(prototypeRoot, "system-packages", descriptor.filename)));
+    const bytes = new Uint8Array(await readFile(resolve(prototypeRoot, "packages/system", descriptor.filename)));
     packageBytes.set(descriptor.id, bytes);
     await archiveCache.put("package:" + descriptor.id, {
       version: descriptor.version, filename: descriptor.filename, bytes
@@ -537,7 +537,7 @@ test("completed system images boot offline and never download packages implicitl
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
   installerDescriptor.version = "0.2.14";
   installerDescriptor.filename = "com.system.installer-0.2.14.bap";
-  installerDescriptor.url = "/system-packages/com.system.installer-0.2.14.bap";
+  installerDescriptor.url = "/packages/system/com.system.installer-0.2.14.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
@@ -553,7 +553,7 @@ test("completed system images boot offline and never download packages implicitl
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    if (url.pathname === "/repository/index.json") {
+    if (url.pathname === "/packages/repository/index.json") {
       return new Response(JSON.stringify(repositoryCatalogue), { status: 200 });
     }
     if (url.pathname === installerDescriptor.url) {

@@ -1,8 +1,8 @@
 import { createPrototypeEnvironment } from "./bootstrap.js";
-import { HandlerWorkerClient } from "./modules/handler-worker-client.js";
-import { WebAudioSpeaker } from "./modules/speaker.js";
-import { createDesignShowcase } from "./modules/semantic-components.js";
-import { launchInstaller } from "./priv-app/com.system.installer/entry.js";
+import { HandlerWorkerClient } from "../modules/handler-worker-client.js";
+import { WebAudioSpeaker } from "../modules/speaker.js";
+import { createDesignShowcase } from "../modules/semantic-components.js";
+import { launchInstaller } from "../priv-app/com.system.installer/entry.js";
 
 const env = createPrototypeEnvironment({ platformAnchor: false });
 await env.ready;

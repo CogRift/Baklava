@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startDesignService } from "../priv-app/com.system.design/service.js";
 import { encodeRtosEnvelope } from "../modules/rtos-wire-format.js";

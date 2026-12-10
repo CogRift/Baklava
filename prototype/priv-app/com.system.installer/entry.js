@@ -66,7 +66,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
     other: "categoryOther"
   };
   const categoryOptions = ["all", "productivity", "development", "multimedia", "security", "system", "utilities", "other"];
-  const repositoryUrl = new URL("/repository/index.json", documentRef.defaultView?.location?.href || "http://localhost/");
+  const repositoryUrl = new URL("/packages/repository/index.json", documentRef.defaultView?.location?.href || "http://localhost/");
 
   function getFetcher() {
     const view = documentRef.defaultView;
@@ -78,11 +78,11 @@ export async function mountInstaller(root, { core, session, activity = null, int
   function packageUrlFromDescriptor(item) {
     const url = new URL(item.url, repositoryUrl);
     if (url.origin !== repositoryUrl.origin ||
-        !/^\/(?:system-packages|releases)\/[a-z0-9._/-]+\.bap$/i.test(url.pathname) ||
+        !/^\/packages\/(?:system|releases)\/[a-z0-9._/-]+\.bap$/i.test(url.pathname) ||
         url.pathname.split("/").some(part => part === ".." || part === ".")) {
       throw new Error("Repository package URL is outside the trusted package directories");
     }
-    if (item.systemPackage === true && !url.pathname.startsWith("/system-packages/")) {
+    if (item.systemPackage === true && !url.pathname.startsWith("/packages/system/")) {
       throw new Error("A System package must be hosted in the signed system package directory");
     }
     return url;

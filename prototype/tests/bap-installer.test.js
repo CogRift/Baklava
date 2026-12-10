@@ -2,7 +2,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as signBytes, webcrypto } from "node:crypto";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createStoredZip, readBapArchive, normalizeBapPath, packageSignaturePayload } from "../modules/bap-archive.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
@@ -107,7 +107,7 @@ test("BAP: trusted app-manager Router serves the active package locale", async (
   entries.set("signature.sig", await env.systemServices.signDemoPackage(entries));
   await env.core.installer.install(named(createStoredZip(entries)), true);
 
-  const managerArchive = await readFile(new URL("../system-packages/com.system.app-manager.bap", import.meta.url));
+  const managerArchive = await readFile(new URL("../packages/system/com.system.app-manager.bap", import.meta.url));
   await env.core.installer.installSystemPackage(new Blob([managerArchive]));
   const managerSession = env.systemServices.processStart({
     appId: "com.system.app-manager", uid: "system", sandboxMode: "strict"

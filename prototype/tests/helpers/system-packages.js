@@ -11,7 +11,7 @@ export async function installSignedSystemPackage(env, appId) {
   const existing = env.core.installer.listPackages("local").find(record =>
     record.id === appId && record.distribution === "system" && record.ownerUid === "system");
   if (existing) return existing;
-  const archive = await readFile(new URL(`../../system-packages/${appId}.bap`, import.meta.url));
+  const archive = await readFile(new URL(`../../packages/system/${appId}.bap`, import.meta.url));
   return env.core.installer.installSystemPackage(new Blob([archive], {
     type: "application/vnd.baklava.app+zip"
   }));

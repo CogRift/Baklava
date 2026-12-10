@@ -8,7 +8,7 @@ import { SYSTEM_PACKAGE_MANIFESTS } from "../modules/system-package-manifests.js
 import { createStoredZip, packageSignaturePayload, readBapArchive } from "../modules/bap-archive.js";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const outputRoot = resolve(projectRoot, "system-packages");
+const outputRoot = resolve(projectRoot, "packages/system");
 const keyPath = process.env.BAKLAVA_BAP_PRIVATE_KEY ||
   resolve(homedir(), ".config/baklava/keys/dev-publisher-private.pem");
 const privateKey = createPrivateKey(await readFile(keyPath));
@@ -227,7 +227,7 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
     category: manifest.category || "other",
     version: manifest.version,
     filename,
-    url: "/system-packages/" + filename,
+    url: "/packages/system/" + filename,
     systemPackage: true
   });
   console.log(written ? "Built" : "Unchanged", filename, entries.size, "entries", (await stat(output)).size, "bytes");
@@ -250,7 +250,7 @@ for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(p
   try { app = JSON.parse(await readFile(sourceManifestPath, "utf8")); }
   catch (error) { if (error?.code === "ENOENT") continue; throw error; }
   const filename = app.id + "-" + app.version + ".bap";
-  const path = resolve(projectRoot, "releases", filename);
+  const path = resolve(projectRoot, "packages/releases", filename);
   try {
     const archive = await readBapArchive(new Blob([await readFile(path)]));
     const signedManifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(archive.entries.get("manifest.json")));
@@ -264,15 +264,15 @@ for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(p
       category: signedManifest.category || "other",
       version: signedManifest.version,
       filename,
-      url: "/releases/" + filename,
+      url: "/packages/releases/" + filename,
       systemPackage: false
     });
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
 }
-await mkdir(resolve(projectRoot, "repository"), { recursive: true });
-const repositoryIndexChanged = await writeCatalogueIfChanged(resolve(projectRoot, "repository/index.json"), {
+await mkdir(resolve(projectRoot, "packages/repository"), { recursive: true });
+const repositoryIndexChanged = await writeCatalogueIfChanged(resolve(projectRoot, "packages/repository/index.json"), {
   schema: "baklava-bap-repository-v1",
   generatedAt: new Date().toISOString(),
   packages: repositoryPackages.sort((a, b) => a.id.localeCompare(b.id))

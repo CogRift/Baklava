@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { startDefaultAppsService } from "../priv-app/com.system.defaults/service.js";
 
 async function installSystemPackage(env, id) {
-  const bytes = await readFile(new URL("../system-packages/" + id + ".bap", import.meta.url));
+  const bytes = await readFile(new URL("../packages/system/" + id + ".bap", import.meta.url));
   const blob = new Blob([bytes]);
   const installed = await env.core.installer.installSystemPackage(blob);
   assert.equal(installed.id, id);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { packageDataRoot, packageRegistryKey } from "../modules/package-identity.js";
 import { ScopedStore } from "../modules/scoped-store.js";
 

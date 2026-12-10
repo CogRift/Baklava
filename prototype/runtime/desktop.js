@@ -1,25 +1,25 @@
 import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.50";
-import { createApplicationApi } from "./modules/application-api.js?v=0.8.18";
-import { mountPermissionPrompts } from "./modules/permission-prompts.js?v=0.8.5";
+import { createApplicationApi } from "../modules/application-api.js?v=0.8.18";
+import { mountPermissionPrompts } from "../modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "./modules/application-sandbox.js?v=0.9.27";
-import { provisionSystemPackages } from "./modules/system-package-boot.js?v=0.1.19";
-import { provisionStarterUserApps } from "./modules/starter-app-boot.js?v=0.1.2";
-import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "./modules/system-package-runtime.js?v=0.2.1";
-import { createRegistrationCoordinator } from "./modules/registration-coordinator.js?v=0.1.1";
-import { createSystemAppProcessRegistry } from "./modules/system-app-processes.js?v=0.1.0";
-import { ActivityManager } from "./modules/activity-manager.js?v=0.1.9";
-import { createBackgroundActivityManager } from "./modules/background-activities.js?v=0.1.0";
-import { loadPackageLocalization } from "./modules/localization.js?v=0.1.1";
-import { checkBootDependencies, runBootTasks } from "./modules/boot-orchestrator.js?v=0.1.1";
-import { createInstalledPackageSourceCache } from "./modules/installed-package-cache.js?v=0.1.0";
-import { getSystemAppIcon } from "./modules/system-app-icons.js";
-import { buildDesktopAppInventory, findDesktopApp } from "./modules/desktop-launcher.js?v=0.1.2";
-import { MemoryDurableStateStore } from "./modules/durable-state-store.js";
-import { WebAudioSpeaker } from "./modules/speaker.js?v=0.1.1";
-import { AudioProcessor } from "./modules/audio-dsp.js?v=0.1.1";
-import { AudioMixer } from "./modules/audio-mixer.js?v=0.1.1";
+} from "../modules/application-sandbox.js?v=0.9.27";
+import { provisionSystemPackages } from "../modules/system-package-boot.js?v=0.1.19";
+import { provisionStarterUserApps } from "../modules/starter-app-boot.js?v=0.1.2";
+import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "../modules/system-package-runtime.js?v=0.2.1";
+import { createRegistrationCoordinator } from "../modules/registration-coordinator.js?v=0.1.1";
+import { createSystemAppProcessRegistry } from "../modules/system-app-processes.js?v=0.1.0";
+import { ActivityManager } from "../modules/activity-manager.js?v=0.1.9";
+import { createBackgroundActivityManager } from "../modules/background-activities.js?v=0.1.0";
+import { loadPackageLocalization } from "../modules/localization.js?v=0.1.1";
+import { checkBootDependencies, runBootTasks } from "../modules/boot-orchestrator.js?v=0.1.1";
+import { createInstalledPackageSourceCache } from "../modules/installed-package-cache.js?v=0.1.0";
+import { getSystemAppIcon } from "../modules/system-app-icons.js";
+import { buildDesktopAppInventory, findDesktopApp } from "../modules/desktop-launcher.js?v=0.1.2";
+import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
+import { WebAudioSpeaker } from "../modules/speaker.js?v=0.1.1";
+import { AudioProcessor } from "../modules/audio-dsp.js?v=0.1.1";
+import { AudioMixer } from "../modules/audio-mixer.js?v=0.1.1";
 
 const reportBoot = progress => window.BaklavaBoot?.update(progress);
 reportBoot({ phase: "kernel", percent: 3, title: "Запуск ядра", detail: "Создание системного окружения" });

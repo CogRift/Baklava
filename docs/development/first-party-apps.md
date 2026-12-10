@@ -33,10 +33,10 @@ The prototype's pinned development publisher is **baklava-dev-local**. Its priva
 
 Re-sign the user-installable Permission Center app after changing its source:
 
-    mkdir -p releases
-    node tools/sign-bap.mjs test-apps/com.baklava.permission-center releases/com.baklava.permission-center-1.0.4.bap
+    npm run build:apps
+    # Output: prototype/packages/releases/com.baklava.permission-center-<version>.bap
 
-The resulting `.bap` is a standalone install package. It is intentionally not listed in `modules/system-image-packages.js`, so it is not installed during first boot; install it manually through System Installer. The signer hashes every package file except signature.sig, signs the canonical BAP payload with Ed25519, and writes the signature envelope. Never bundle the private key. This is a local development trust anchor, not a production publisher PKI.
+The generated `.bap` is a standalone install package. It is intentionally not listed in `prototype/modules/system-image-packages.js`, so it is not installed during first boot; install it manually through System Installer. The signer hashes every package file except signature.sig, signs the canonical BAP payload with Ed25519, and writes the signature envelope. Never bundle the private key. This is a local development trust anchor, not a production publisher PKI.
 
 
 ### Red-Team Lab 1.2.1
@@ -64,9 +64,9 @@ The app hard-limits each run to 30 seconds and 40 API calls per second. It sampl
 
 Build the installable package from the project root:
 
-    node prototype/tools/sign-bap.mjs prototype/test-apps/com.baklava.kernel-stress-lab prototype/artifacts/com.baklava.kernel-stress-lab.bap
+    npm run build:apps
 
-Install `prototype/artifacts/com.baklava.kernel-stress-lab.bap` through System Installer using the default Quarantine profile (strict sandbox; the declared safe Router-read default is granted, while audio permission remains user-controlled). The package requests `system-api.dynarouter.read` and `audio.out.speaker`; the sound capability is used only by the permission-queue scenario and is not required for the other tests.
+Install the generated `prototype/packages/releases/com.baklava.kernel-stress-lab-<version>.bap` through System Installer using the default Quarantine profile (strict sandbox; the declared safe Router-read default is granted, while audio permission remains user-controlled). The package requests `system-api.dynarouter.read` and `audio.out.speaker`; the sound capability is used only by the permission-queue scenario and is not required for the other tests.
 
 ## Baklava Files 1.0.11 — full Root VFS editor and application inventory
 
@@ -84,9 +84,11 @@ The manifest also requests `ui.design`. The capability-gated sandbox bridge expo
 
 Build the standalone, publisher-signed release:
 
-    node prototype/tools/sign-bap.mjs prototype/test-apps/com.baklava.files prototype/releases/com.baklava.files-1.0.11.bap
+    npm run build:apps
 
-The signed release is served at `/releases/com.baklava.files-1.0.11.bap`; the ordinary repository descriptor points to 1.0.11. In System Installer choose **Добавить пакет** and select that BAP. Choose the privilege level separately. Normal installation suppresses privileged-only requests. For full filesystem access choose **Root** privilege level and **Root** security profile and confirm the warning. Package updates do not silently auto-grant newly requested capabilities; confirm the profile and review new grants explicitly.
+For a one-off manual package, `prototype/tools/sign-bap.mjs` accepts a source directory and output archive path; the incremental builder is preferred for normal development.
+
+The signed release is served at `/packages/releases/com.baklava.files-1.0.11.bap`; the ordinary repository descriptor points to 1.0.11. In System Installer choose **Добавить пакет** and select that BAP. Choose the privilege level separately. Normal installation suppresses privileged-only requests. For full filesystem access choose **Root** privilege level and **Root** security profile and confirm the warning. Package updates do not silently auto-grant newly requested capabilities; confirm the profile and review new grants explicitly.
 
 ## Audio applications
 

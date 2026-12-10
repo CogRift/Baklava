@@ -8,7 +8,7 @@ import { readBapArchive } from "../modules/bap-archive.js";
 import { hasDesktopIcon, hasMainActivity } from "../modules/desktop-launcher.js";
 import { createVisualGraph, withExecutionPorts } from "../modules/graph-model.js";
 import { createDemoBap } from "../modules/system-installer.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { GraphExecutionEngine } from "../modules/graph-runtime.js";
 import { AudioProcessor } from "../modules/audio-dsp.js";
 import { mount, AUDIO_TOOLBOX_NODES } from "../test-apps/com.baklava.audio-nodes/code/main.js";
@@ -300,13 +300,13 @@ test("AudioProcessor provides bounded gain, clipping, bitcrush, tremolo and phas
 
 test("ordinary repository catalogue publishes Audio Nodes 1.0.7 as a hidden-shortcut non-system BAP", async () => {
   const { readFile } = await import("node:fs/promises");
-  const catalogue = JSON.parse(await readFile(new URL("../repository/index.json", import.meta.url), "utf8"));
+  const catalogue = JSON.parse(await readFile(new URL("../packages/repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.audio-nodes");
   assert.ok(item);
   assert.equal(item.version, "1.0.7");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/releases/com.baklava.audio-nodes-1.0.7.bap");
-  const archive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.audio-nodes-1.0.7.bap", import.meta.url))]));
+  assert.equal(item.url, "/packages/releases/com.baklava.audio-nodes-1.0.7.bap");
+  const archive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.audio-nodes-1.0.7.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   assert.equal(manifest.desktop, false);
   assert.equal(manifest.version, "1.0.7");

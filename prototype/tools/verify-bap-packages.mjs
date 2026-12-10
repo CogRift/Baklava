@@ -14,7 +14,7 @@ const publicKey = createPublicKey(privateKey);
 const decoder = new TextDecoder("utf-8", { fatal: true });
 let verified = 0;
 
-for (const directory of ["system-packages", "releases"]) {
+for (const directory of ["packages/system", "packages/releases"]) {
   const root = resolve(projectRoot, directory);
   const names = (await readdir(root)).filter(name => name.endsWith(".bap")).sort();
   for (const name of names) {
@@ -30,10 +30,10 @@ for (const directory of ["system-packages", "releases"]) {
     if (!verifyBytes(null, Buffer.from(payload), publicKey, Buffer.from(signature.signature, "hex"))) {
       throw new Error(`${directory}/${name}: signature verification failed`);
     }
-    if (directory === "system-packages" && manifest.id + ".bap" !== name) {
+    if (directory === "packages/system" && manifest.id + ".bap" !== name) {
       throw new Error(`${directory}/${name}: filename does not match package id ${manifest.id}`);
     }
-    if (directory === "releases" && name !== `${manifest.id}.bap` &&
+    if (directory === "packages/releases" && name !== `${manifest.id}.bap` &&
         !name.startsWith(`${manifest.id}-`)) {
       throw new Error(`${directory}/${name}: filename does not match package id ${manifest.id}`);
     }

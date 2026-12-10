@@ -85,7 +85,7 @@ test("system package runtime resolves a side-effect CSS import without import.me
 
 
 test("signed Resource Monitor BAP contains its Worker entry and isolated polling model", async () => {
-  const path = new URL("../system-packages/com.system.process-monitor.bap", import.meta.url);
+  const path = new URL("../packages/system/com.system.process-monitor.bap", import.meta.url);
   const archive = await readBapArchive(new Blob([await readFile(path)]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const workerEntryPath = "code/worker.js";
@@ -109,7 +109,7 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
 });
 
 test("signed Graph Editor BAP consumes the System Design EditorField API without bundling its camera", async () => {
-  const path = new URL("../system-packages/com.system.dynarouter.ui.bap", import.meta.url);
+  const path = new URL("../packages/system/com.system.dynarouter.ui.bap", import.meta.url);
   const bytes = await readFile(path);
   const archive = await readBapArchive(new Blob([bytes]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
@@ -139,7 +139,7 @@ test("signed Graph Editor BAP consumes the System Design EditorField API without
 
 
 test("signed Design Service BAP contains the post-compositor Display Effects implementation", async () => {
-  const path = new URL("../system-packages/com.system.design.bap", import.meta.url);
+  const path = new URL("../packages/system/com.system.design.bap", import.meta.url);
   const archive = await readBapArchive(new Blob([await readFile(path)]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const servicePath = "code/priv-app/com.system.design/service.js";
@@ -161,7 +161,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
 
 
 test("signed Volume system activity uses the horizontal channel layout and Design API vertical faders", async () => {
-  const path = new URL("../system-packages/com.system.volume.bap", import.meta.url);
+  const path = new URL("../packages/system/com.system.volume.bap", import.meta.url);
   const archive = await readBapArchive(new Blob([await readFile(path)]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const entry = new TextDecoder().decode(archive.entries.get(
@@ -183,7 +183,7 @@ test("signed Volume system activity uses the horizontal channel layout and Desig
   assert.ok(entry.includes("VerticalSlider"));
   assert.ok(entry.includes("audio-channel:"));
   assert.ok(entry.includes("audio-app:"));
-  const styles = await readFile(new URL("../styles.css", import.meta.url), "utf8");
+  const styles = await readFile(new URL("../web/styles.css", import.meta.url), "utf8");
   assert.match(styles, /\.volume-panel > \.design-row\.volume-panel-channels\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(styles, /\.md3-vertical-slider-track/);
   assert.match(styles, /\.md3-vertical-slider-fill/);
@@ -319,7 +319,7 @@ test("concurrent package prewarm and demand load share module reads without fals
 
 
 test("signed Installer BAP imports the system AnchoredDialog semantic API", async () => {
-  const path = new URL("../system-packages/com.system.installer.bap", import.meta.url);
+  const path = new URL("../packages/system/com.system.installer.bap", import.meta.url);
   const archive = await readBapArchive(new Blob([await readFile(path)]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const entry = new TextDecoder().decode(archive.entries.get(
@@ -349,7 +349,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
 
 test("signed UX Service BAP ships the adaptive split layout and pointer-resize fix", async () => {
   const archive = await readBapArchive(new Blob([await readFile(
-    new URL("../system-packages/com.system.ux.bap", import.meta.url)
+    new URL("../packages/system/com.system.ux.bap", import.meta.url)
   )]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const layouts = new TextDecoder().decode(archive.entries.get("code/modules/ux-layouts.js") || new Uint8Array());
@@ -358,6 +358,6 @@ test("signed UX Service BAP ships the adaptive split layout and pointer-resize f
   assert.ok(layouts.includes('element.style.height = "100%"'));
   assert.ok(layouts.includes('applyRatio(vertical ?'));
   assert.ok(layouts.includes('column-gap:var(--ux-gap)'));
-  const catalogue = JSON.parse(await readFile(new URL("../system-packages/index.json", import.meta.url), "utf8"));
+  const catalogue = JSON.parse(await readFile(new URL("../packages/system/index.json", import.meta.url), "utf8"));
   assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.6");
 });

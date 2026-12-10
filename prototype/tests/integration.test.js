@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createAudioProviderSession } from "./helpers/audio-provider.js";
 import { ChecksumCache } from "../modules/checksum-cache.js";
 import { createDemoBap } from "../modules/system-installer.js";

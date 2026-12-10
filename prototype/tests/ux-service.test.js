@@ -6,7 +6,7 @@ import { readBapArchive } from "../modules/bap-archive.js";
 import { startUxService } from "../priv-app/com.system.ux/service.js";
 import { startDefaultAppsService } from "../priv-app/com.system.defaults/service.js";
 import { createApplicationApiShape, sandboxDocument } from "../modules/application-sandbox.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 test("installed signed UX provider registers its delegated Router path without a synthetic permission", async t => {
@@ -105,14 +105,14 @@ test("application RPC shape exposes default-app and UX service methods to ordina
 
 
 test("signed UX service and Files release publish the implemented UX and text-editor contracts", async () => {
-  const uxArchive = await readBapArchive(new Blob([await readFile(new URL("../system-packages/com.system.ux.bap", import.meta.url))]));
+  const uxArchive = await readBapArchive(new Blob([await readFile(new URL("../packages/system/com.system.ux.bap", import.meta.url))]));
   const uxManifest = JSON.parse(new TextDecoder().decode(uxArchive.entries.get("manifest.json")));
   assert.equal(uxManifest.id, "com.system.ux");
   assert.equal(uxManifest.version, "0.1.6");
   assert.equal(uxManifest.system.serviceExport, "startUxService");
   assert.ok([...uxArchive.entries.keys()].some(path => path.endsWith("/modules/ux-layouts.js")));
 
-  const filesArchive = await readBapArchive(new Blob([await readFile(new URL("../releases/com.baklava.files-1.0.18.bap", import.meta.url))]));
+  const filesArchive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.files-1.0.18.bap", import.meta.url))]));
   const filesManifest = JSON.parse(new TextDecoder().decode(filesArchive.entries.get("manifest.json")));
   const editor = filesManifest.activities.find(item => item.id === "editor");
   assert.ok(filesManifest.defaultRoles.includes("text-editor"));

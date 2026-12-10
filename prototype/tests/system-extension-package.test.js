@@ -10,7 +10,7 @@ import {
 } from "../modules/system-extension-package.js";
 import { SystemExtensionManager } from "../modules/system-extension-manager.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 
 const encoder = new TextEncoder();
 const publisher = "com.test.publisher";

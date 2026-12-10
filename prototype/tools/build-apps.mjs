@@ -8,7 +8,7 @@ import { createStoredZip, packageSignaturePayload, readBapArchive } from "../mod
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceRoot = resolve(projectRoot, "test-apps");
-const releasesRoot = resolve(projectRoot, "releases");
+const releasesRoot = resolve(projectRoot, "packages/releases");
 const keyPath = process.env.BAKLAVA_BAP_PRIVATE_KEY ||
   resolve(homedir(), ".config/baklava/keys/dev-publisher-private.pem");
 const publisher = process.env.BAKLAVA_BAP_PUBLISHER || "com.baklava.dev";
@@ -187,7 +187,7 @@ for (const appDirName of apps) {
 // Refresh ordinary-app descriptors immediately so `build:apps` is independently
 // publishable. Keep system and externally managed entries; replace IDs backed by
 // the current test-app source tree with metadata from their signed archive.
-const repositoryPath = resolve(projectRoot, "repository", "index.json");
+const repositoryPath = resolve(projectRoot, "packages/repository", "index.json");
 let previousRepository = { schema: "baklava-bap-repository-v1", packages: [] };
 try { previousRepository = JSON.parse(await readFile(repositoryPath, "utf8")); }
 catch (error) { if (error?.code !== "ENOENT") throw error; }
@@ -210,7 +210,7 @@ for (const appDirName of apps) {
     category: signedManifest.category || "other",
     version: signedManifest.version,
     filename,
-    url: "/releases/" + filename,
+    url: "/packages/releases/" + filename,
     systemPackage: false
   });
 }

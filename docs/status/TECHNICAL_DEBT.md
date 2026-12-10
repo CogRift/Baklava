@@ -103,7 +103,7 @@ desktop.js подписывается на события App Manager и доп�
 
 ## P1.4 — Process resource model and application execution contracts (PARTIAL)
 
-Реальное текущее состояние после §49 spec.md:
+Реальное текущее состояние после §49 docs/architecture/spec.md:
 
 - **Process tree and quotas — IMPLEMENTED prototype:** Kernel ведёт PID/parent-child lifecycle, наследует memory/RenderObject/CPU limits по ancestor chain, ограничивает число потомков и глубину; выделения через Kernel-managed heap и explicit reservations проверяются до выделения. Выход родителя закрывает дерево и освобождает allocations.
 - **Worker preemption — IMPLEMENTED for measured synchronous slices:** Dedicated Worker сообщает START/END по приватному MessagePort; Kernel-owned timer завершает Worker, если он не возвращает управление до остатка CPU budget. Это не watchdog для всех Promise/microtask continuation paths и не hard real-time scheduler.
@@ -123,7 +123,7 @@ desktop.js подписывается на события App Manager и доп�
 - **Kernel Nucleus / Module Manager / Module Bus:** PARTIAL prototype. Есть versioned descriptors, ABI/semver/dependencies, method allowlists, capability checks, watchdog, health check, staged publication, in-flight drain, rollback, persistent registry recovery and quarantine. Не хватает isolated runtime/loader, trust administration UI/root enrollment ceremony и production trust governance.
 - **System Modules / Patches / Overlays:** PARTIAL prototype. Есть отдельные manifest types, signature/digest gates, declarative reversible patches, extension-point preconditions, deterministic overlays, dependency/conflict checks, Safe Mode, rollback and persistent recovery. Добавлены отдельный .bsm ZIP parser, Ed25519 signature envelope, archive preview, confirmed-install backend, offline CLI signer и HMAC-sealed Publisher Trust Store. Не хватает production installer UI/loader, trust admin/root enrollment governance, filesystem mounts и изолированного module runtime.
 - **Durable migrations:** PARTIAL runnable implementation. IndexedDB strict transactions, HMAC-signed pre-migration snapshots, deterministic N→N+1 steps, journal resume, stale rollback denial and durable cross-instance leases. HMAC-linked append-only Kernel audit journal is also implemented. Не хватает hardware-backed master key/KDF, Merkle seal, audit retention/rotation and automated browser crash/fault suite.
-- **Статус:** это работающий прототип с тестами, не production Kernel и не завершённый installer/trust stack. Подробности и критерии: `../spec.md`, §§39–40.
+- **Статус:** это работающий прототип с тестами, не production Kernel и не завершённый installer/trust stack. Подробности и критерии: `../architecture/spec.md`, §§39–40.
 
 
 ## P3.1 — RTOS Worker/WASM runtime: partially implemented

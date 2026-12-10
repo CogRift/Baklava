@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCore } from "../core.js";
+import { createCore } from "../runtime/core.js";
 
 function noop() {}
 function moduleSet() {

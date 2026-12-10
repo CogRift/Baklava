@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createKernelHarness } from "../modules/kernel-mock.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { createDemoBap } from "../modules/system-installer.js";
 import { createApplicationApi } from "../modules/application-api.js";
-import { createCore } from "../core.js";
+import { createCore } from "../runtime/core.js";
 import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
 test("Kernel owns a non-application principal with narrowly bootstrapped capabilities", () => {

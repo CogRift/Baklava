@@ -100,7 +100,7 @@ test("audio mixer restores and persists channel and per-app levels", () => {
 
 
 test("Kernel Router registers the protected system audio mixer endpoint", async () => {
-  const { createPrototypeEnvironment } = await import("../bootstrap.js");
+  const { createPrototypeEnvironment } = await import("../runtime/bootstrap.js");
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const descriptor = env.core.router.list().find(item => item.id === "system.audio-mixer");

@@ -1,6 +1,6 @@
-# SPEC.md — Phase 6 architecture addendum
+# docs/architecture/SPEC.md — Phase 6 architecture addendum
 
-> This checkout did not contain the supplied baseline SPEC.md. This file records the approved additive requirements §§26–29 and the Phase 6 delivery delta; it does not pretend to reproduce or replace §§0–25 of the supplied canonical SPEC.
+> This checkout did not contain the supplied baseline docs/architecture/SPEC.md. This file records the approved additive requirements §§26–29 and the Phase 6 delivery delta; it does not pretend to reproduce or replace §§0–25 of the supplied canonical SPEC.
 
 ## 24.13. Phase 6 prototype — amended acceptance
 
@@ -20,7 +20,7 @@ Required prototype demonstrations:
 11. MD3 Button, Card, TextField and TopAppBar semantic components, plus Card → Dialog shared-element transition.
 12. System Installer UI for the shared `com.system.installer` System application, including package preview, explicit `System`/`User` distribution selection, independent privilege profile, confirmation, progress, installed-package list and uninstall.
 
-The prototype may mock the Kernel, but the mock must enforce the public contracts being demonstrated. Legacy `privAppOnly` manifest declarations are capability eligibility markers, not package-placement requirements: normal-profile installs omit them from the effective request set and do not show permission prompts. Priv-app patch-code remains an explicit fail-closed stub; Router RTOS uses the bounded Worker/WASM dispatcher prototype described in spec.md §38.
+The prototype may mock the Kernel, but the mock must enforce the public contracts being demonstrated. Legacy `privAppOnly` manifest declarations are capability eligibility markers, not package-placement requirements: normal-profile installs omit them from the effective request set and do not show permission prompts. Priv-app patch-code remains an explicit fail-closed stub; Router RTOS uses the bounded Worker/WASM dispatcher prototype described in docs/architecture/spec.md §38.
 
 ## 26. Maintainability
 
@@ -28,10 +28,10 @@ The prototype may mock the Kernel, but the mock must enforce the public contract
 The public prototype API uses `0.x.y`. A minor release may contain only backward-compatible changes. Breaking changes require a major version.
 
 ### 26.2. Deprecation
-Deprecation is permitted during `0.x` without a long deprecation window, but every deprecation must be recorded in `CHANGELOG.md` with a migration path.
+Deprecation is permitted during `0.x` without a long deprecation window, but every deprecation must be recorded in `docs/development/CHANGELOG.md` with a migration path.
 
 ### 26.3. Breaking change protocol
-Every public API change, including in `0.x`, must have a `CHANGELOG.md` entry classified as `breaking`, `feature`, or `fix`.
+Every public API change, including in `0.x`, must have a `docs/development/CHANGELOG.md` entry classified as `breaking`, `feature`, or `fix`.
 
 ### 26.4. Replaceable modules
 Any prototype module must be replaceable without modifying `core`. If replacing `animation`, `layout`, `router`, `design`, `cache`, or another module requires edits to `core`, the module boundary is violated.
@@ -202,7 +202,7 @@ A Kernel Dedicated Worker may send a bounded semantic VDOM transaction to its tr
 
 ### 26.13. Dependency-aware boot and version-aware signed system package refresh
 
-- The durable Kernel package registry remains the source of truth for a completed signed system image. Every online boot refreshes only the small `/repository/index.json` descriptor before starting system providers, compares semantic versions, and downloads only archives whose installed revision is older. An unchanged image performs one metadata request and zero BAP archive downloads. A missing/corrupt package enters recovery/provisioning. User uninstall tombstones remain authoritative.
+- The durable Kernel package registry remains the source of truth for a completed signed system image. Every online boot refreshes only the small `/packages/repository/index.json` descriptor before starting system providers, compares semantic versions, and downloads only archives whose installed revision is older. An unchanged image performs one metadata request and zero BAP archive downloads. A missing/corrupt package enters recovery/provisioning. User uninstall tombstones remain authoritative.
 - If the repository is unavailable, a completed image boots from its durable package store and last cached catalogue/archive bytes where available. Cached bytes remain untrusted until their BAP identity and pinned Ed25519 signature are revalidated by Kernel. An incomplete first boot still requires a usable package catalogue and signed archives.
 - Package module loads are memoized as in-flight promises per boot so concurrent consumers share one verified module load.
 - System service startup is represented as a dependency graph. Missing dependencies and cycles are reported before execution; independent services start concurrently. A failed prerequisite does not veto its dependents: after bounded recovery attempts, dependent components are still attempted in isolated mode and report their own failure if they require the unavailable prerequisite.
@@ -367,7 +367,7 @@ Once the signed BAP base image and durable bootstrap marker are valid, normal bo
 
 - В системный образ добавлен подписанный пакет com.system.volume 0.1.4 с desktop shortcut и активностью mountVolumePanel.
 - Ревизия bootstrap marker повышена с v3 до v4. Старая установка один раз сверяет новый каталог и устанавливает отсутствующие либо обновляет устаревшие подписанные системные пакеты; пакеты с актуальной версией повторно не скачиваются. После фиксации v4 дальнейшая загрузка снова полностью офлайн.
-- Проверка миграции: 16 ранее установленных пакетов сохранены, в тестовом образе запрошены только /repository/index.json и /system-packages/com.system.volume.bap; marker v4 фиксирует 17 системных пакетов. Если установленная версия системного пакета устарела, provisioner также скачивает только её обновлённый BAP.
+- Проверка миграции: 16 ранее установленных пакетов сохранены, в тестовом образе запрошены только /packages/repository/index.json и /packages/system/com.system.volume.bap; marker v4 фиксирует 17 системных пакетов. Если установленная версия системного пакета устарела, provisioner также скачивает только её обновлённый BAP.
 
 - Панель громкости располагает каналы «Медиа», «Уведомления» и «Будильник» в одной горизонтальной сетке из трёх колонок. На узком экране сохраняется компактная сетка из трёх колонок, а не превращение фейдеров в длинный вертикальный список.
 - VerticalSlider рисует системные дорожку, активную заливку и бегунок поверх доступного range-контрола; оформление не зависит от стандартного вида ползунка браузера. Значение обновляется во время перетаскивания, управление с клавиатуры и ARIA-значения сохраняются.

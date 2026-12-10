@@ -7,7 +7,7 @@
 
 # SPEC Compliance Audit — 2026-12-05
 
-Scope: executable prototype against SPEC.md v1.0, spec.md §§1–42 and the v1.1–v1.7 follow-ups. Status describes implemented code, not target architecture.
+Scope: executable prototype against docs/architecture/SPEC.md v1.0, docs/architecture/spec.md §§1–42 and the v1.1–v1.7 follow-ups. Status describes implemented code, not target architecture.
 
 ## First-boot system package revision repair
 
@@ -164,7 +164,7 @@ The application cache facade uses an app-specific logical-key prefix and a 4 MiB
 
 - §46 / SPEC §26.8 — Red-Team probes respect the app CSP without spawning Workers; ESTALE stops session-bound checks and makes the audit inconclusive. Focused Red-Team/sandbox/RTOS tests 49/49 and signed BAP/provisioning/install tests 40/40 passed; provisioned package version 1.2.4.
 
-- §47 / SPEC §26.9 — Installed-app async registration is revision-pinned across BAP updates/uninstalls; runtime attach is awaited and sandbox cleanup handles ESTALE. See CHANGELOG.md and registration-coordinator regression tests.
+- §47 / SPEC §26.9 — Installed-app async registration is revision-pinned across BAP updates/uninstalls; runtime attach is awaited and sandbox cleanup handles ESTALE. See `../development/CHANGELOG.md` and the registration-coordinator regression tests.
 
 - §48 / SPEC §26.10 — Graph Editor stylesheet is packaged as a signed CSS module, not resolved relative to import.meta.url on a Blob URL; package runtime regression added.
 
@@ -223,7 +223,7 @@ The application cache facade uses an app-specific logical-key prefix and a 4 MiB
 - Added Baklava Files 1.0.2 as a publisher-signed ordinary `apps` BAP. The package uses the Kernel `core.fs` API exclusively, separates personal-home grants from exact-target app-data grants, and preserves UID-scoped implicit access to its own app-data namespace. The manifest explicitly requests `ui.design`; no wildcard cross-app access or `priv-app` placement is used.
 - Added the manifest-gated sandbox `core.design` bridge (`application-sandbox.js?v=0.9.12`). The host binds it to the real window root and exact authenticated process session; application RPC cannot select a DOM node/host target. `openPopup/openDialog/updatePopup/closePopup` use opaque handles, validate same-session nested parents, cap live handles and recursively clean nested handle bookkeeping. Only bounded scalar interaction details and a native `isTrusted` flag cross the MessagePort.
 - Replaced Files' native `<dialog>` with system Design `Dialog`/`TextField`/`Button`. Verified in headless Chromium: launch while home-read permission is pending still reaches sandbox `mounted`; allow home read; click New Folder; open real Design-owned popup portal; enter `FolderSmoke`; trusted Continue action closes the portal and raises the separate home-write request; approve it; VFS lists the created folder. A second folder was created after a page reload using the updated sandbox bridge, and the first folder persisted across reload. Browser exception/console error list remained empty.
-- The signed package is available at `/releases/com.baklava.files-1.0.2.bap` (HTTP 200; 56,328 bytes) and has an ordinary, non-system repository descriptor. Installation smoke used System Installer → Add package, selected Quarantine and `/apps`, installed the 1.0.2 package and observed 17/17 inventory and a desktop tile. This installation was performed in a temporary isolated Chromium profile; no existing user browser profile or its file data was modified. Initial install instructions are documented in `prototype/test-apps/README.md`.
+- The signed package is available at `/packages/releases/com.baklava.files-1.0.2.bap` (HTTP 200; 56,328 bytes) and has an ordinary, non-system repository descriptor. Installation smoke used System Installer → Add package, selected Quarantine and `/apps`, installed the 1.0.2 package and observed 17/17 inventory and a desktop tile. This installation was performed in a temporary isolated Chromium profile; no existing user browser profile or its file data was modified. Initial install instructions are documented in `docs/development/first-party-apps.md`.
 - First-boot live console uses a two-column progress-card + operation-log layout on wide screens and stacks on narrow screens. It retains at most 240 text-only log entries, mirrors changed phase/package operations plus boot warnings/errors, follows output only when near the bottom, and respects reduced-motion preference. Chromium startup smoke reached `data-state=complete`, hid the boot screen after desktop startup, emitted 101 entries in the full first run, and reported zero JavaScript exceptions or console errors. After a reload from the complete local image, the boot journal captured the shorter cached startup sequence as expected.
 - Focused application/bridge/boot tests: **27/27 passed**. Full `npm run verify`: **526/528 passed**. The two remaining unrelated test failures are `kernel-stress-lab.test.js` (manifest icon points to a missing asset) and `priv-app-bootstrap.test.js` (the test requests a capability not declared as a critical bootstrap permission). All JavaScript syntax checks completed by `verify` passed; `git diff --check` passed.
 
@@ -296,7 +296,7 @@ The application cache facade uses an app-specific logical-key prefix and a 4 MiB
 
 - В системный образ добавлен подписанный пакет com.system.volume 0.1.4 с desktop shortcut и активностью mountVolumePanel.
 - Ревизия bootstrap marker повышена с v3 до v4. Старая установка один раз сверяет новый каталог и устанавливает отсутствующие либо обновляет устаревшие подписанные системные пакеты; пакеты с актуальной версией повторно не скачиваются. После фиксации v4 дальнейшая загрузка снова полностью офлайн.
-- Проверка миграции: 16 ранее установленных пакетов сохранены, в тестовом образе запрошены только /repository/index.json и /system-packages/com.system.volume.bap; marker v4 фиксирует 17 системных пакетов. Если установленная версия системного пакета устарела, provisioner также скачивает только её обновлённый BAP.
+- Проверка миграции: 16 ранее установленных пакетов сохранены, в тестовом образе запрошены только /packages/repository/index.json и /packages/system/com.system.volume.bap; marker v4 фиксирует 17 системных пакетов. Если установленная версия системного пакета устарела, provisioner также скачивает только её обновлённый BAP.
 
 - Панель громкости располагает каналы «Медиа», «Уведомления» и «Будильник» в одной горизонтальной сетке из трёх колонок. На узком экране сохраняется компактная сетка из трёх колонок, а не превращение фейдеров в длинный вертикальный список.
 - VerticalSlider рисует системные дорожку, активную заливку и бегунок поверх доступного range-контрола; оформление не зависит от стандартного вида ползунка браузера. Значение обновляется во время перетаскивания, управление с клавиатуры и ARIA-значения сохраняются.
@@ -362,3 +362,11 @@ An unconnected data input is not a graph compilation or execution error. The exe
 - Добавлен инкрементальный `build-apps.mjs`: сравнение source tree с подписанным BAP, проверка immutable version, автоматический patch bump при изменении исходников, Ed25519 signing, atomic write и post-build verification.
 - `build-system-bap-repository.mjs` разрешает root относительно `import.meta.url`, пишет атомарно и оставляет byte-identical пакеты и unchanged indexes нетронутыми. `build-all.mjs` объединяет обе стадии; `verify-bap-packages.mjs` проверяет signatures всех архивов.
 - Проверка на ПК: 8/8 ordinary app packages — unchanged; 18/18 system packages — unchanged; 63 BAP signatures valid. Изолированный smoke test проверил автоматический переход Tone Player 1.0.4 → 1.0.5 после изменения источника; тестовая директория удалена.
+
+
+## 2026-12-11 — Repository structure refactor
+
+- Centralized documentation under `docs/architecture/`, `docs/status/` and `docs/development/`; `docs/architecture/spec.md` remains the canonical specification.
+- Separated `prototype/web/` (HTML and browser assets) from `prototype/runtime/` (boot entry modules). The development server maps `/` and `/index.html` to `web/index.html` without changing the public launch URL.
+- Consolidated signed packages and catalogue files under `prototype/packages/{system,releases,repository}/`; updated builder, boot and installer URL allowlists. The source boundaries `modules/`, `priv-app/` and `test-apps/` remain separate.
+- Verification: `npm run build` completed and verified 63 Ed25519-signed BAP archives; `npm test` passed 698/698; `npm run check` passed. HTTP smoke returned 200 for the entrypoint, runtime modules, styles, favicon, local vendor dependency, catalogue and representative system and user package archives. Browser/CDP smoke was not run in this refactor.

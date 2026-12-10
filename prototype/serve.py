@@ -6,6 +6,7 @@ import subprocess
 import ssl
 import threading
 import webbrowser
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("BAKLAVA_HOST", "0.0.0.0")
@@ -17,6 +18,13 @@ KEY_FILE = Path(os.environ.get("BAKLAVA_KEY", str(TLS_DIR / "baklava-key.pem")))
 
 
 class Handler(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        # Keep the public URL stable while the HTML entrypoint lives in web/.
+        request_path = urlsplit(path).path
+        if request_path in ("", "/", "/index.html"):
+            path = "/web/index.html"
+        return super().translate_path(path)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 

@@ -17,7 +17,7 @@ import {
   applyApplicationWorkerCapabilityLockdown
 } from "../modules/application-capability-lockdown.js";
 import { createApplicationApi } from "../modules/application-api.js";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 
 function rpc(port, request) {
   return new Promise(resolve => {

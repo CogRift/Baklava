@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrototypeEnvironment } from "../bootstrap.js";
+import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { MemoryDurableStateStore } from "../modules/durable-state-store.js";
 
 test("Kernel boot defers app-data recovery instead of scanning every user's filesystem", async () => {

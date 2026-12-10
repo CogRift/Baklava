@@ -68,7 +68,7 @@ test("toolbox contains only graph operations and declares valid dataflow channel
 
 
 test("Kernel registers camera, location and filesystem nodes in Router API Toolbox", async () => {
-  const { createPrototypeEnvironment } = await import("../bootstrap.js");
+  const { createPrototypeEnvironment } = await import("../runtime/bootstrap.js");
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;
   const session = await startSignedSystemProcess(env, "com.system.dynarouter.ui", { processName: "Graph Editor" });
