@@ -1,3 +1,11 @@
+## 2026-12-11 — Maintainability cleanup
+
+- Consolidated four copies of the cycle-safe `deepFreeze` helper into `prototype/modules/deep-freeze.js`; graph compilation and migration now share one implementation.
+- Consolidated four identical Router in-flight generation-release blocks into `KernelRouter.#releaseGraph()`.
+- Removed the unreferenced 190-line experimental `prototype/modules/installer-view.js`. Repository-wide reference search found no importer or call site; the active Installer is `prototype/priv-app/com.system.installer/`.
+- Added regression coverage for nested/shared references and cyclic objects in the shared immutable-data helper. No tests were removed or skipped; intentional fail-closed prototype stubs remain explicit.
+- Verification: `npm run check`, `npm run build`, and `npm run verify` passed; 700/700 tests and 63/63 BAP signatures are valid. Browser/CDP smoke was not run because no Chrome DevTools listener was available on port 9226.
+
 ## 2026-12-11 — Repository layout (refactor)
 
 - Centralized project documentation under `docs/`, grouped into architecture, status and development references.

@@ -683,11 +683,7 @@ export class KernelRouter {
       }
       return { response, generation: graph.generation };
     } finally {
-      graph.inFlight -= 1;
-      if (graph.inFlight === 0) {
-        this.#retired.delete(graph);
-        this.#cleanupGraph(graph);
-      }
+      this.#releaseGraph(graph);
     }
   }
 
@@ -875,6 +871,14 @@ export class KernelRouter {
     }
   }
 
+  #releaseGraph(graph) {
+    graph.inFlight -= 1;
+    if (graph.inFlight === 0) {
+      this.#retired.delete(graph);
+      this.#cleanupGraph(graph);
+    }
+  }
+
   #cleanupGraph(graph) {
     for (const record of graph.routes.values()) {
       if (![...this.#current.routes.values()].some(active => active.handler === record.handler)) {
@@ -995,11 +999,7 @@ export class KernelRouter {
       }
       return result;
     } finally {
-      graph.inFlight -= 1;
-      if (graph.inFlight === 0) {
-        this.#retired.delete(graph);
-        this.#cleanupGraph(graph);
-      }
+      this.#releaseGraph(graph);
     }
   }
 
@@ -1058,11 +1058,7 @@ export class KernelRouter {
       }
       return result.value[0];
     } finally {
-      graph.inFlight -= 1;
-      if (graph.inFlight === 0) {
-        this.#retired.delete(graph);
-        this.#cleanupGraph(graph);
-      }
+      this.#releaseGraph(graph);
     }
   }
 
@@ -1119,11 +1115,7 @@ export class KernelRouter {
       )));
       return { generation: graph.generation, branches: Object.fromEntries(outputs) };
     } finally {
-      graph.inFlight -= 1;
-      if (graph.inFlight === 0) {
-        this.#retired.delete(graph);
-        this.#cleanupGraph(graph);
-      }
+      this.#releaseGraph(graph);
     }
   }
 

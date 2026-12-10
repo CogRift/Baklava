@@ -1,3 +1,4 @@
+import { deepFreeze } from "./deep-freeze.js";
 import { KernelError } from "./contracts.js";
 import { sha256Hex } from "./checksum-cache.js";
 
@@ -40,12 +41,6 @@ function canonical(value) {
 function cloneJson(value) {
   const serialized = canonical(value);
   return JSON.parse(serialized);
-}
-
-function deepFreeze(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
 }
 
 function asHex(bytes) {
