@@ -11,7 +11,7 @@ import {
 } from "../modules/application-sandbox.js";
 import {
   APPLICATION_RPC_SCHEMAS, APPLICATION_RPC_SESSION_METHODS, validateApplicationRpcArguments
-} from "../modules/application-rpc-schema.js?v=0.9.9";
+} from "../modules/application-rpc-schema.js?v=0.10.3";
 import {
   APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT,
   applyApplicationWorkerCapabilityLockdown
@@ -81,6 +81,10 @@ test("application iframe disables browser-native I/O regardless of app security 
   assert.match(html, /media-src 'none'/);
   const sandboxSource = await (await import("node:fs/promises")).readFile(
     new URL("../modules/application-sandbox.js", import.meta.url), "utf8");
+  assert.match(sandboxSource, /frame\.setAttribute\("sandbox", "allow-scripts"\)/,
+    "ordinary BAPs mounted through this path keep the opaque-origin browser sandbox even when the Kernel session mode is off");
+  assert.doesNotMatch(sandboxSource, /frame\.removeAttribute\("sandbox"\)/,
+    "no ordinary BAP security profile may remove the iframe sandbox");
   assert.match(sandboxSource, /isPrivApp: session\.isPrivApp === true/,
     "the host passes the verified privilege bit to the app mount context as informational metadata");
   assert.match(sandboxSource, /isPrivApp:payload\.session\?\.isPrivApp===true/,
@@ -504,6 +508,17 @@ test("RPC schemas reject malformed arguments before the Kernel API is called", a
   assert.equal(result.error.code, "EINVAL");
   assert.equal(called, false);
   close(); port2.close();
+});
+
+test("application Worker RPC schemas require package-relative entryPath for spawn and independent start", () => {
+  for (const method of ["spawn", "startIndependent"]) {
+    assert.equal(validateApplicationRpcArguments("process", method, [{
+      name: "indexer", entryPath: "code/workers/indexer.js", args: { mode: "scan" }
+    }]), true);
+    assert.throws(() => validateApplicationRpcArguments("process", method, [{
+      name: "indexer", entryUrl: "https://example.test/worker.js"
+    }]), error => error.code === "EINVAL");
+  }
 });
 
 test("RPC schemas validate network options, VDOM descriptors and object store calls", () => {

@@ -1,6 +1,6 @@
 # Технический долг Baklava — архитектура и безопасность
 
-Актуально для прототипа на 2026-12-05. Это инвентаризация известных ограничений, а не утверждение, что все пункты уже являются эксплуатируемыми уязвимостями.
+Актуально для прототипа на 2026-12-11. Это инвентаризация известных ограничений, а не утверждение, что все пункты уже являются эксплуатируемыми уязвимостями.
 
 ## Краткий статус
 
@@ -103,9 +103,9 @@ desktop.js подписывается на события App Manager и доп�
 
 ## P1.4 — Process resource model and application execution contracts (PARTIAL)
 
-Реальное текущее состояние после §49 docs/architecture/spec.md:
+Реальное текущее состояние после §51 docs/architecture/spec.md:
 
-- **Process tree and quotas — IMPLEMENTED prototype:** Kernel ведёт PID/parent-child lifecycle, наследует memory/RenderObject/CPU limits по ancestor chain, ограничивает число потомков и глубину; выделения через Kernel-managed heap и explicit reservations проверяются до выделения. Выход родителя закрывает дерево и освобождает allocations.
+- **Process tree and quotas — IMPLEMENTED prototype:** Kernel ведёт PID/parent-child lifecycle, наследует memory/RenderObject/CPU limits по ancestor chain и ограничивает глубину; обычное число дочерних процессов на одного родителя не ограничено, действуют глобальные PID-table и nesting-depth safeguards; выделения через Kernel-managed heap и explicit reservations проверяются до выделения. Выход родителя закрывает дерево и освобождает allocations.
 - **Worker preemption — IMPLEMENTED for measured synchronous slices:** Dedicated Worker сообщает START/END по приватному MessagePort; Kernel-owned timer завершает Worker, если он не возвращает управление до остатка CPU budget. Это не watchdog для всех Promise/microtask continuation paths и не hard real-time scheduler.
 - **Window execution isolation — NOT IMPLEMENTED:** BAP UI использует opaque-origin sandboxed iframe для DOM/origin isolation, но исполняется на общем renderer main thread. Синхронный infinite loop может заблокировать shell и Kernel timer. Iframe CPU budget проверяется после возврата callback и не является preemption или независимым OS процессом.
 - **Memory telemetry — PARTIAL:** Managed Heap считает реальные Kernel-owned ArrayBuffer arenas; memory quota учитывает явные Kernel reservations/allocations и включает Managed Heap; RenderObject — logical serialized payload quota. Полный JavaScript heap и физический RSS отдельного PID браузером не раскрываются. Shared renderer heap доступен только как агрегат, если Chromium exposes performance.memory.
@@ -128,7 +128,7 @@ desktop.js подписывается на события App Manager и доп�
 
 ## P3.1 — RTOS Worker/WASM runtime: partially implemented
 
-- **Реализовано:** отдельный Worker + WASM instance на активный Router path; ABI с единственным kernel.ipc import; one-page linear memory; 32 KiB IPC budget; сериализация typed arrays/ArrayBuffer/undefined/BigInt; boot/call watchdog; HMAC Threadgen cache; session-bound capability checks; staged candidate generations; atomic router/worker switch; rollback при Worker boot failure; in-flight drain.
+- **Реализовано:** отдельный Worker + WASM instance на активный Router path; ABI с единственным kernel.ipc import; memory pages sized from route payload budget (up to four 64 KiB pages); 128 KiB default IPC envelope with smaller route-specific budgets; сериализация typed arrays/ArrayBuffer/undefined/BigInt; boot/call watchdog; HMAC Threadgen cache; session-bound capability checks; staged candidate generations; atomic router/worker switch; rollback при Worker boot failure; in-flight drain.
 - **Проверено:** Node tests для line/map/network routes, cross-session isolation, watchdog, typed-array wire format, failed generation rollback; manual Chrome E2E для ui.design с состоянием Worker ready и фактическим результатом Kernel handler.
 - **Не реализовано:** перевод пользовательской graph handler логики в WASM bytecode (сейчас WASM module — bounded dispatch trampoline, handler выполняется в Kernel supervisor JS); deterministic scheduler/priority; CPU instruction accounting; state migration/reconnect; process-grade isolation. bypass и non-stateless state policies отклоняются до реализации.
 - **Статус:** §38 остаётся PARTIAL. Нельзя трактовать наличие Worker/WASM dispatcher как завершённую production RTOS или как полную компиляцию VisualGraph в WASM.

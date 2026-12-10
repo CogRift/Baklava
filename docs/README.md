@@ -2,8 +2,7 @@
 
 ## Architecture
 
-- [`architecture/spec.md`](architecture/spec.md) — canonical source of truth.
-- [`architecture/SPEC.md`](architecture/SPEC.md) — approved Phase 6 architecture addendum.
+- [`architecture/spec.md`](architecture/spec.md) — единственная каноническая спецификация: baseline, Phase 6 и все последующие утверждённые уточнения.
 - [`architecture/API.md`](architecture/API.md) — runtime API and service contracts.
 
 ## Status

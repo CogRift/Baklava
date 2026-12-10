@@ -45,7 +45,7 @@ The dashboard now has a safe local recovery renderer. If the system `ui.design` 
 
 ### Red-Team Lab 1.2.2
 
-The dashboard keeps the full audit journal in a collapsible DOM panel owned by the sandboxed app. Only a short transcript preview, six bounded recent findings and bounded assessment details cross the ui.design Router boundary. The 32 KiB RTOS IPC budget is unchanged; long audit histories no longer force the app into its fallback renderer.
+The dashboard keeps the full audit journal in a collapsible DOM panel owned by the sandboxed app. Only a short transcript preview, six bounded recent findings and bounded assessment details cross the ui.design Router boundary. The Red-Team semantic UI DTO stays within its route-specific 32 KiB budget; the general RTOS envelope defaults to 128 KiB. Long audit histories remain local to the app and do not cross the UI route.
 
 ### Red-Team Lab 1.2.5
 

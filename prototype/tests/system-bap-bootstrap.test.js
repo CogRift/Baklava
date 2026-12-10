@@ -203,7 +203,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the app-local baseline exists independently of bootstrap authority");
 
   const permissionPackage = packages.find(item => item.id === "com.system.permissions");
-  assert.equal(permissionPackage?.version, "0.2.9",
+  assert.equal(permissionPackage?.version, "0.2.10",
     "the permissions BAP revision must advance when its packaged source or locale inventory changes");
   assert.equal(permissionPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Permissions UI must expose its main screen independently from its background service");

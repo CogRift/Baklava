@@ -1,4 +1,4 @@
-# Baklava Prototype 0.8.0
+# Baklava Prototype 0.9.0
 
 Independent Phase 6 application/runtime prototype. It does not import, initialize, adapt, or execute the legacy Baklava core.
 
@@ -102,9 +102,9 @@ The desktop mounts system applications through core.windows and the Window Manag
 
 Не открывай `prototype/web/index.html` напрямую через `file://`: браузер блокирует ES-модули системы. Из корня репозитория запускай `npm run dev` или выполни `cd prototype && ./run.sh`. Сервер доступен на компьютере и другим устройствам той же локальной сети; точный LAN-адрес выводится при запуске.
 
-## RTOS Router paths (prototype 0.8.0)
+## RTOS Router paths (prototype 0.9.0)
 
-The Kernel Router can run a route through a dedicated Worker/WASM dispatcher. The compiled module imports only kernel.ipc, owns one 64 KiB linear-memory page and exposes run(ptr,len). A bounded, route/generation/capability-bound IPC envelope crosses into the Kernel supervisor, which dispatches the registered handler. Worker startup is watchdog-protected; graph/worker generations stage together and commit or roll back atomically; old generations drain in-flight calls.
+The Kernel Router can run a route through a dedicated Worker/WASM dispatcher. The compiled module imports only `kernel.ipc`, exposes `run(ptr,len)`, and sizes its linear memory from the signed route payload budget: 128 KiB by default, up to four 64 KiB pages (261,120-byte maximum payload after the reserved 1 KiB offset). Individual routes may declare smaller budgets, such as 32 KiB for compact DTOs. A bounded, route/generation/capability-bound IPC envelope crosses into the Kernel supervisor, which dispatches the registered handler. Worker startup is watchdog-protected; graph/worker generations stage together and commit or roll back atomically; old generations drain in-flight calls.
 
 This is a runnable dispatcher runtime, not yet a compiler for arbitrary VisualGraph handlers. Actual handler functions still execute in the Kernel supervisor. Only fail-closed and stateless policies are supported; scheduling metadata is descriptive because browser Workers do not provide deterministic RTOS priority.
 
@@ -113,7 +113,7 @@ This is a runnable dispatcher runtime, not yet a compiler for arbitrary VisualGr
 
 The shared Durable State Store uses IndexedDB records with atomic `readwrite` transactions and `durability: strict`. Protected HMAC keys for Kernel master operations, app-registry seals, permission-grant seals and migration snapshots are non-extractable CryptoKeys stored in a separate object store. The lease API coordinates separate runtime instances with random fencing tokens, expiry, renewal and release. The in-memory adapter is explicitly non-persistent and is used only when IndexedDB is unavailable (tests/development).
 
-App Manager stores signed `.bap` files and HMAC-sealed registry descriptors atomically; boot revalidates publisher signatures and quarantines corrupt packages. Online boots refresh the small repository index and download only newer system-package archives before their providers start; unchanged archives stay cached, and offline boots use the durable package store. Per-app permission grants are HMAC-sealed and survive restart/revoke. Kernel Migration Runner supports signed, source-hash-checked N→N+1 descriptors, deterministic replay, HMAC pre-migration snapshots, per-step journals, restart resume and explicit rollback. Each root is serialized locally and through a durable IndexedDB lease. The Chrome smoke test is available as `npm run verify:browser`; it requires the app to be open in Chrome with DevTools on port 9226.
+App Manager stores signed `.bap` files and HMAC-sealed registry descriptors atomically; boot revalidates publisher signatures and quarantines corrupt packages. After the signed base image and durable bootstrap marker are verified, ordinary boots are strictly offline and do not refresh the repository index or download BAP archives. System package updates are explicit System Installer operations. Repository access is limited to incomplete first bootstrap or explicit recovery after storage reset. Per-app permission grants are HMAC-sealed and survive restart/revoke. Kernel Migration Runner supports signed, source-hash-checked N→N+1 descriptors, deterministic replay, HMAC pre-migration snapshots, per-step journals, restart resume and explicit rollback. Each root is serialized locally and through a durable IndexedDB lease. The Chrome smoke test is available as `npm run verify:browser`; it requires the app to be open in Chrome with DevTools on port 9226.
 
 This does not provide a native mounted POSIX filesystem, hardware-backed master key, Argon2id/KDF, Merkle seal or audit retention/rotation. A HMAC-linked append-only audit journal is persisted by the Durable State Store. In an insecure HTTP context without native WebCrypto the runtime intentionally falls back to in-memory state, so persistence across reload is not available. Signed BAP updates use staged verification and one fenced multi-record commit for the package, obsolete-grant revocation and declared app-data migration.
 

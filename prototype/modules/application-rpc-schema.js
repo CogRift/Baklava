@@ -103,7 +103,7 @@ const schemas = {
       cpuBudgetMsPerSecond: optional(int(5, 950)),
       maxDepth: optional(int(1, 8))
     }, [], false))
-  }, ["name", "entryUrl"], false)],
+  }, ["name", "entryPath"], false)],
   "process.startIndependent": [obj({
     name: str(96, 1),
     entryPath: str(512, 1, "^code/[a-zA-Z0-9._/-]+\\.js$"),
@@ -114,7 +114,7 @@ const schemas = {
       cpuBudgetMsPerSecond: optional(int(5, 950)),
       maxDepth: optional(int(1, 8))
     }, [], false))
-  }, ["name", "entryUrl"], false)],
+  }, ["name", "entryPath"], false)],
   "process.signal": [str(64, 8, "^[a-zA-Z0-9._-]+$"), str(8, 6, "^(SIGTERM|SIGKILL|SIGINT|SIGHUP|SIGUSR1|SIGUSR2)$")],
   "process.exit": [optional(int(0, 255))],
   "process.heapAllocate": [int(1, 16 * 1024 * 1024), optional(obj({

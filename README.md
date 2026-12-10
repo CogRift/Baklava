@@ -7,7 +7,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 ```text
 .
 ├── docs/
-│   ├── architecture/   # canonical specification, Phase 6 addendum, API contract
+│   ├── architecture/   # single canonical specification and API contract
 │   ├── status/         # specification compliance and technical debt
 │   └── development/    # runtime guide, changelog and app-development notes
 ├── prototype/          # single runnable runtime
@@ -29,8 +29,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 
 ## Source of truth
 
-- [`docs/architecture/spec.md`](docs/architecture/spec.md) is the canonical project specification.
-- [`docs/architecture/SPEC.md`](docs/architecture/SPEC.md) contains approved Phase 6 architecture additions.
+- [`docs/architecture/spec.md`](docs/architecture/spec.md) is the single canonical project specification. It contains the baseline architecture, all approved Phase 6 requirements and subsequent refinements; there is no second active SPEC file.
 - [`docs/architecture/API.md`](docs/architecture/API.md) documents the prototype API surface.
 - [`docs/status/SPEC-COMPLIANCE.md`](docs/status/SPEC-COMPLIANCE.md) records implementation status and verification evidence.
 - [`docs/status/TECHNICAL_DEBT.md`](docs/status/TECHNICAL_DEBT.md) tracks known limitations and remaining work.

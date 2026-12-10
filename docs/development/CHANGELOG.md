@@ -1,10 +1,20 @@
+## 2026-12-11 — Canonical specification and documentation reconciliation
+
+- Merged the Phase 6 addendum into `docs/architecture/spec.md`; removed the second active `docs/architecture/SPEC.md` so there is one normative specification.
+- Reorganized section numbering and generated a complete linked contents index; retained the detailed acceptance criteria, package/security contracts, RTOS budgets, lazy loading, degraded boot, UX and document-broker requirements.
+- Reconciled documented RTOS defaults (128 KiB, route-specific smaller limits, 261,120-byte hard ceiling), offline completed-image boot policy, Ed25519 package signatures, app-window-only `input.events` baseline grant and the invariant browser iframe sandbox across all Kernel security profiles against implementation/tests.
+- Updated README, documentation index, runtime guide, API contract, first-party app notes and compliance status to remove stale/contradictory references.
+- Fixed the application RPC schema for `process.spawn` and `process.startIndependent`: the public descriptor's required field is `entryPath`, matching package-relative resolution and the Kernel's private Blob URL creation. Added a regression test for both methods.
+- Corrected Permissions Center EN/RU System-profile explanations: the Kernel profile does not remove ordinary BAP iframe/CSP isolation; only verified signed base-image `system.uiExport` packages use the separate trusted Desktop Host mount. Advanced the signed Permissions BAP to `0.2.10`.
+- The monolithic `prototype/web/index.html` refactor is tracked separately in GitHub issue #1; it is intentionally not duplicated in the technical-debt Markdown file.
+
 ## 2026-12-11 — Maintainability cleanup
 
 - Consolidated four copies of the cycle-safe `deepFreeze` helper into `prototype/modules/deep-freeze.js`; graph compilation and migration now share one implementation.
 - Consolidated four identical Router in-flight generation-release blocks into `KernelRouter.#releaseGraph()`.
 - Removed the unreferenced 190-line experimental `prototype/modules/installer-view.js`. Repository-wide reference search found no importer or call site; the active Installer is `prototype/priv-app/com.system.installer/`.
 - Added regression coverage for nested/shared references and cyclic objects in the shared immutable-data helper. No tests were removed or skipped; intentional fail-closed prototype stubs remain explicit.
-- Verification: `npm run check`, `npm run build`, and `npm run verify` passed; 700/700 tests and 63/63 BAP signatures are valid. Browser/CDP smoke was not run because no Chrome DevTools listener was available on port 9226.
+- Verification: `npm run check`, `npm run build`, and `npm run verify` passed; 701/701 tests and 63/63 BAP signatures are valid. Browser/CDP smoke was not run because no Chrome DevTools listener was available on port 9226.
 
 ## 2026-12-11 — Repository layout (refactor)
 
@@ -23,7 +33,7 @@
 - Системный BAP builder теперь находит корень относительно собственного файла, выполняет атомарную запись и не меняет неизменённые пакеты/каталоги.
 
 ### Changed
-- `prototype/` — единственный активный runtime. Корневые команды разработки делегируют ему; README и §47 `docs/architecture/spec.md` описывают каноническое дерево.
+- `prototype/` — единственный активный runtime. Корневые команды разработки делегируют ему; README и §72 `docs/architecture/spec.md` описывают каноническое дерево.
 - Старый standalone shell, его `src/`, `dist/`, `tools/`, исторические snapshots и локальные debug artifacts удалены после полной резервной копии вне репозитория.
 
 ### Verification
@@ -185,10 +195,9 @@
 - `npm run check --prefix prototype`
 - `node --test --test-concurrency=1 tests/activity-manager.test.js tests/window-manager.test.js tests/desktop-launcher.test.js` — 25/25 passed.
 
-## Unreleased — Input permission requires explicit consent
+## Historical — Input permission required explicit consent (superseded)
 
-- Removed `input.events` automatic grants from install, Elevated/Root/System profiles and package distribution moves. Input access now requires a separate user grant; signed system bootstrap cannot bypass this requirement.
-- Durable grants from the legacy `install-profile` path are revoked on recovery, while explicitly user-approved grants are retained. Rebuilt and re-signed all 18 base-image system packages with the corrected bootstrap policy.
+- This was a temporary policy experiment on 2026-12-06. It was later reverted: the current contract auto-grants `input.events` only for the owning app's isolated window in every profile. Global capture, cross-window control and injection remain separate explicit-consent capabilities. See the reconciled policy in `docs/architecture/spec.md` §69 and `docs/status/SPEC-COMPLIANCE.md`.
 
 ## Final verification — package identity, filesystem recovery and browser integration (2026-12-06)
 
@@ -493,7 +502,7 @@
 - Added a Design semantic event bridge for Buttons, N-switches and fields. It routes actions to the owning application even when the controls are rendered in a popup portal and preserves the original browser event for trusted-click checks.
 - Migrated system permission prompts to the same popup API; Permissions Manager confirmation dialogs now use the same bridge, fixing inert popup buttons.
 - Added a five-position security-level selector to Permissions Manager: Quarantine, Isolation, Elevated, Root and System.
-- Added Kernel-backed security profile changes with HMAC-sealed durable package/grant updates, manifest-derived permission recomputation, audit records and stale-session termination. Elevated/Root/System require confirmation; Root/System are restricted to `/priv-app`; immutable system packages cannot be reprofiled.
+- Added Kernel-backed security profile changes with HMAC-sealed durable package/grant updates, manifest-derived permission recomputation, audit records and stale-session termination. Historical policy snapshot: Elevated/Root/System required confirmation and Root/System were then restricted to `/priv-app`. This was superseded when package distribution and privilege level were separated; current Root is valid in User or System distribution and System requires System distribution plus Root privilege. Immutable base-image packages still cannot be reprofiled.
 - Permissions BAP bumped to 0.2.3; UI Design/Core/Bootstrap cache keys advanced.
 
 ### Verification

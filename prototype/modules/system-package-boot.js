@@ -177,11 +177,9 @@ export async function provisionSystemPackages({
     });
   }
 
-  // A committed base image remains the source of truth, but its small repository
-  // descriptor must be refreshed before services start. This is how signed system
-  // UI and service packages receive updates without allowing a live provider to
-  // replace itself through the ordinary App Manager route. Unchanged BAP archives
-  // are not downloaded again; offline boots fall back to the last verified cache.
+  // This path is reached only while the base image is incomplete (first bootstrap
+  // or explicit recovery after a storage reset). A completed image returned above
+  // and never refreshes the repository as a side effect of rebooting.
 
   const repositoryUrl = new URL(REPOSITORY_PATH, baseUrl);
   report({ phase: "packages", percent: 10, title: "Проверка репозитория", detail: "Чтение каталога подписанных системных пакетов" });
@@ -189,9 +187,9 @@ export async function provisionSystemPackages({
   let packages = null;
   let cacheComplete = false;
 
-  // Refresh only the repository index on every boot. Package archives remain
-  // demand-fetched by the version-aware provisioner below, so an unchanged image
-  // costs one small metadata request and zero BAP downloads.
+  // During incomplete bootstrap/recovery, fetch the small signed-package locator
+  // catalogue. Package archives remain demand-fetched by the version-aware
+  // provisioner below; ordinary completed-image boots never reach this block.
   try {
     const response = await fetcher(repositoryUrl.href, { cache: "no-store" });
     if (!response?.ok) throw new Error("Repository returned HTTP " + (response?.status || "error"));

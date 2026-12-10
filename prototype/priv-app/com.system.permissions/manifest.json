@@ -1,7 +1,7 @@
 {
   "id": "com.system.permissions",
   "name": "Permissions",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "execution_model": "main",
   "trusted_role": "system-service",
   "requested": [

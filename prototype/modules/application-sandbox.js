@@ -18,7 +18,7 @@ import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.10.2";
+} from "./application-rpc-schema.js?v=0.10.3";
 
 function errorRecord(error) {
   return {

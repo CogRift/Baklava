@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-05T23:53:39.243Z",
+  "generatedAt": "2026-12-10T22:04:52.568Z",
   "packages": [
     {
       "id": "com.system.app-manager",
@@ -107,7 +107,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "filename": "com.system.permissions.bap",
       "url": "/packages/system/com.system.permissions.bap",
       "systemPackage": true
