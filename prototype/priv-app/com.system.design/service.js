@@ -1,3 +1,5 @@
+import "./design.css";
+import "./editor-field.css";
 import { createMd3Handler } from "../../modules/md3.js";
 import { createBareHandler } from "../../modules/bare.js";
 import { createGrayscaleHandler } from "../../modules/grayscale.js";

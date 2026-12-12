@@ -6,7 +6,7 @@
 export const SYSTEM_PACKAGE_MANIFESTS = Object.freeze([
   { id: "com.system.app-manager", name: "Application Manager Service", version: "0.2.8", requested: ["system.app-manager"], bootstrapCapabilities: ["system.app-manager"], role: "service", category: "system" },
   { id: "com.system.cache", name: "Cache Service", version: "0.1.2", requested: ["system.cache"], bootstrapCapabilities: ["system.cache"], role: "service", category: "system" },
-  { id: "com.system.design", name: "Design Service", version: "0.2.8", requested: ["ui.design", "system.ui-design"], bootstrapCapabilities: ["ui.design", "system.ui-design"], role: "service", category: "development" },
+  { id: "com.system.design", name: "Design Service", version: "0.2.9", requested: ["ui.design", "system.ui-design"], bootstrapCapabilities: ["ui.design", "system.ui-design"], role: "service", category: "development" },
   { id: "com.system.animation", name: "Animation Service", version: "0.1.0", requested: [], bootstrapCapabilities: [], role: "service", category: "system" },
   { id: "com.system.defaults", name: "Default Applications Service", version: "0.1.4", requested: ["system.default-apps"], bootstrapCapabilities: ["system.default-apps"], role: "service", category: "system" },
   { id: "com.system.desktop.grid", name: "Рабочий стол Baklava", version: "1.0.5", requested: [], bootstrapCapabilities: [], role: "ui", desktop: false, category: "system" },

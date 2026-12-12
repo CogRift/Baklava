@@ -50,7 +50,7 @@ test("runtime notice markup is an independent accessible modal fragment", async 
 });
 
 test("boot terminal is responsive and respects reduced-motion preference", async () => {
-  const css = await read("../web/styles.css");
+  const css = await read("../priv-app/com.system.design/design.css");
   assert.match(css, /\.first-boot-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(360px, \.82fr\)/s);
   assert.match(css, /@media \(max-width: 900px\)\s*\{[^}]*\.first-boot-layout[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
   assert.match(css, /\.first-boot-console-feed\s*\{[^}]*overflow:\s*auto/s);

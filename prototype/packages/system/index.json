@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-12T21:18:16.162Z",
+  "generatedAt": "2026-12-12T21:37:17.551Z",
   "packages": [
     {
       "id": "com.system.animation",
@@ -47,7 +47,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "com.system.design.bap",
       "url": "./com.system.design.bap",
       "systemPackage": true

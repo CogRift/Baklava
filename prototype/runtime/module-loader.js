@@ -41,25 +41,6 @@ export async function importModule(path) {
   return import(resolveModuleURL(path).href);
 }
 
-function loadStylesheet(path, version) {
-  const url = resolveModuleURL(`${path}?v=${version}`);
-  return new Promise((resolve, reject) => {
-    const existing = [...document.querySelectorAll('link[rel="stylesheet"][data-baklava-module]')]
-      .find(link => link.dataset.baklavaModule === url.pathname);
-    if (existing?.sheet) {
-      resolve(existing);
-      return;
-    }
-    const link = existing || document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = url.href;
-    link.dataset.baklavaModule = url.pathname;
-    link.addEventListener("load", () => resolve(link), { once: true });
-    link.addEventListener("error", () => reject(new Error(`Stylesheet failed to load: ${url.pathname}`)), { once: true });
-    if (!existing) document.head.append(link);
-  });
-}
-
 function loadClassicScript(path, version) {
   const url = resolveModuleURL(`${path}?v=${version}`);
   return new Promise((resolve, reject) => {
@@ -89,17 +70,13 @@ function createFragment(markup, path, seenIds) {
 export async function initializeRuntimeModules({ root = document.getElementById("baklava-root"), onStatus = () => {} } = {}) {
   if (!root) throw new Error("The root Baklava mount point is missing.");
 
-  onStatus("Загрузка HTML-модулей");
-  const fragmentMarkup = await Promise.all(htmlFragments.map(path => fetchModuleFile(path, { as: "text" })));
-  const seenIds = new Set();
-  const fragments = fragmentMarkup.map((markup, index) => createFragment(markup, htmlFragments[index], seenIds));
-
-  onStatus("Загрузка CSS и локальных зависимостей");
-  await Promise.all([
-    loadStylesheet("web/styles.css", "0.8.16"),
-    loadStylesheet("modules/editor-field.css", "0.1.2"),
+  onStatus("Загрузка HTML-модулей и локальных зависимостей");
+  const [fragmentMarkup] = await Promise.all([
+    Promise.all(htmlFragments.map(path => fetchModuleFile(path, { as: "text" }))),
     loadClassicScript("vendor/nacl-fast.min.js", "1")
   ]);
+  const seenIds = new Set();
+  const fragments = fragmentMarkup.map((markup, index) => createFragment(markup, htmlFragments[index], seenIds));
 
   root.replaceChildren(...fragments);
   root.removeAttribute("aria-busy");

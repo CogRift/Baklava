@@ -15,22 +15,37 @@ test("repository root entrypoint supports root and project-site deployment paths
   assert.ok(bootstrap.includes('new URL("../../", scriptURL)'));
   assert.ok(bootstrap.includes('new URL("service-worker.js", appBaseURL)'));
   assert.ok(bootstrap.includes("{ scope: appBaseURL.pathname }"));
+  assert.ok(bootstrap.includes("void prepareOfflineCache"));
+  assert.ok(!bootstrap.includes("setTimeout"));
+  assert.ok(!bootstrap.includes("Promise.race"));
+  assert.ok(!bootstrap.includes("await prepareOfflineCache"));
 });
 
-test("runtime loader fetches independent HTML, CSS and arbitrary module files", async () => {
+test("runtime loader fetches HTML and local vendor modules while CSS stays package-owned", async () => {
   const loader = await read("../runtime/module-loader.js");
-  assert.match(loader, /web\/fragments\/first-boot\.html/);
-  assert.match(loader, /web\/fragments\/runtime-notice\.html/);
-  assert.match(loader, /fetchModuleFile/);
-  assert.match(loader, /credentials: "same-origin"/);
-  assert.match(loader, /cache: "no-cache"/);
-  assert.match(loader, /export async function importModule/);
-  assert.match(loader, /loadStylesheet\("web\/styles\.css"/);
-  assert.match(loader, /loadStylesheet\("modules\/editor-field\.css"/);
-  assert.match(loader, /loadClassicScript\("vendor\/nacl-fast\.min\.js"/);
-  assert.match(loader, /template\.content\.querySelector\("script"\)/);
-  assert.match(loader, /Duplicate DOM id in HTML modules/);
-  assert.match(loader, /import\("\.\/host-entry\.js/);
+  const designService = await read("../priv-app/com.system.design/service.js");
+  const designCss = await read("../priv-app/com.system.design/design.css");
+  const editorFieldCss = await read("../priv-app/com.system.design/editor-field.css");
+  const graphEditor = await read("../priv-app/com.system.dynarouter.ui/entry.js");
+  assert.ok(loader.includes("web/fragments/first-boot.html"));
+  assert.ok(loader.includes("web/fragments/runtime-notice.html"));
+  assert.ok(loader.includes("fetchModuleFile"));
+  assert.ok(loader.includes('credentials: "same-origin"'));
+  assert.ok(loader.includes('cache: "no-cache"'));
+  assert.ok(loader.includes("export async function importModule"));
+  assert.ok(!loader.includes("loadStylesheet"));
+  assert.ok(!loader.includes("web/styles.css"));
+  assert.ok(!loader.includes("modules/editor-field.css"));
+  assert.ok(loader.includes('loadClassicScript("vendor/nacl-fast.min.js"'));
+  assert.ok(loader.includes('template.content.querySelector("script")'));
+  assert.ok(loader.includes("Duplicate DOM id in HTML modules"));
+  assert.ok(loader.includes('import("./host-entry.js'));
+  assert.ok(designService.includes('import "./design.css";'));
+  assert.ok(designService.includes('import "./editor-field.css";'));
+  assert.ok(designCss.includes(".md3-dialog-surface"));
+  assert.ok(editorFieldCss.includes(".system-editor-field__viewport"));
+  assert.ok(graphEditor.includes('import "./graph-editor.css";'),
+    "Graph Editor owns its app-specific stylesheet in its own package");
 });
 
 test("static assets are downloaded at runtime and retain the existing prototype URL space", async () => {
