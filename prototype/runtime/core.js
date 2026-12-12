@@ -124,7 +124,7 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
           session.packageDistribution !== "system" || session.packageOwnerUid !== "system" ||
           session.systemPackage !== true || session.trustedRole !== "ui" ||
           session.packagePrivilegeLevel !== "root" ||
-          !kernel.hasGrant(session, "system-api.root.console")) {
+          typeof kernel.hasRootAuthority !== "function" || !kernel.hasRootAuthority(session)) {
         const error = new Error("Privileged JavaScript console is not authorized for this session");
         error.code = "EACCES";
         throw error;
@@ -153,12 +153,20 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
         sourceHash, bytes: encoded.byteLength
       });
 
+      // Root Console scripts use the same session-bound Core FS shape as an
+      // app behind the RPC broker: core.fs.list(path), not list(session, path).
+      const boundFs = Object.freeze(Object.fromEntries(
+        Object.keys(publicCore.fs).map(method => [
+          method, (...args) => publicCore.fs[method](session, ...args)
+        ])
+      ));
+      const executionCore = Object.freeze({ ...publicCore, fs: boundFs });
       const startedAt = Date.now();
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       let value;
       try {
         const execute = new AsyncFunction("core", "session", source);
-        value = await execute(Object.freeze(publicCore), session);
+        value = await execute(executionCore, session);
       } catch (error) {
         await auditRootConsole(session, "root.console.result", {
           sourceHash, ok: false, durationMs: Math.max(0, Date.now() - startedAt),

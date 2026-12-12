@@ -125,107 +125,76 @@ async function waitFor(predicate, message, timeoutMs = 1000) {
   throw new Error(message);
 }
 
-test("Root Console boots in sandbox and renders the system Design API segmented mode control", async () => {
+test("Root Console starts in Kernel Root mode without a Root permission prompt", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
     core: harness.core, session: harness.session
   });
   try {
     assert.deepEqual(harness.calls.ensure, ["ui.design"]);
-    assert.equal(harness.hasRootGrant(), false);
     assert.deepEqual(
       findNode(harness.root.tree, "SegmentedControl")?.props.options.map(item => item.value),
       ["sandbox", "root"]
     );
-    assert.equal(findNode(harness.root.tree, "SegmentedControl")?.props.value, "sandbox");
-    assert.ok(findNode(harness.root.tree, "CodeBlock"),
-      "result area is part of the system semantic UI tree");
+    assert.equal(findNode(harness.root.tree, "SegmentedControl")?.props.value, "root");
+    assert.ok(findNode(harness.root.tree, "CodeBlock"));
+    assert.deepEqual(harness.calls.check, []);
+    assert.deepEqual(harness.calls.revoke, []);
   } finally {
     dispose();
   }
 });
 
-test("Root mode requires a separate Kernel permission decision and sandbox return revokes it", async () => {
+test("Sandbox changes only execution mode and does not revoke Kernel Root authority", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
     core: harness.core, session: harness.session
   });
   try {
-    harness.root.click(segmentTarget("root"));
-    await waitFor(
-      () => findNode(harness.root.tree, "SegmentedControl")?.props.value === "root",
-      "Root mode was not enabled after the explicit permission decision"
-    );
-    assert.deepEqual(harness.calls.ensure, ["ui.design", "system-api.root.console"]);
-    assert.equal(harness.hasRootGrant(), true);
-
     harness.root.click(segmentTarget("sandbox"));
     await waitFor(
       () => findNode(harness.root.tree, "SegmentedControl")?.props.value === "sandbox",
-      "Sandbox mode was not restored"
+      "Sandbox mode was not enabled"
     );
-    assert.equal(harness.hasRootGrant(), false);
-    assert.deepEqual(harness.calls.revoke, ["system-api.root.console"]);
+    harness.root.click(segmentTarget("root"));
+    await waitFor(
+      () => findNode(harness.root.tree, "SegmentedControl")?.props.value === "root",
+      "Root mode was not restored"
+    );
+    assert.deepEqual(harness.calls.ensure, ["ui.design"]);
+    assert.deepEqual(harness.calls.check, []);
+    assert.deepEqual(harness.calls.revoke, []);
   } finally {
     dispose();
   }
 });
 
-test("Root execution rechecks the grant immediately before the host Core call", async () => {
+test("Root execution goes through Core without a separate permission check", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
     core: harness.core, session: harness.session
   });
   try {
-    harness.root.click(segmentTarget("root"));
-    await waitFor(
-      () => findNode(harness.root.tree, "SegmentedControl")?.props.value === "root",
-      "Root mode did not become active"
-    );
-    harness.root.input("return await core.kernel.router.status();");
+    harness.root.input("return await core.fs.list('/');");
     harness.root.click(actionTarget("run"));
     await waitFor(() => harness.calls.execute.length === 1,
-      "Root Console did not execute after the grant");
-    assert.equal(harness.calls.execute[0], "return await core.kernel.router.status();");
-    assert.ok(harness.calls.check.includes("system-api.root.console"));
+      "Root Console did not execute");
+    assert.equal(harness.calls.execute[0], "return await core.fs.list('/');");
+    assert.deepEqual(harness.calls.ensure, ["ui.design"]);
+    assert.deepEqual(harness.calls.check, []);
     assert.match(findNode(harness.root.tree, "CodeBlock")?.props.value || "", /executed/);
   } finally {
     dispose();
   }
 });
 
-test("Root mode stays disabled when the trusted permission decision is denied", async () => {
-  const harness = createHarness({ consent: false });
-  const dispose = await mountRootConsole(harness.root, {
-    core: harness.core, session: harness.session
-  });
-  try {
-    harness.root.click(segmentTarget("root"));
-    await waitFor(
-      () => harness.root.tree && findNode(harness.root.tree, "SegmentedControl")?.props.value === "sandbox" &&
-        harness.calls.ensure.includes("system-api.root.console"),
-      "Denied Root permission was not handled"
-    );
-    assert.equal(harness.hasRootGrant(), false);
-    assert.equal(harness.calls.execute.length, 0);
-  } finally {
-    dispose();
-  }
-});
-
-test("closing Root Console revokes the temporary Root grant", async () => {
+test("Closing Root Console does not revoke the package's Root authority", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
     core: harness.core, session: harness.session
   });
-  harness.root.click(segmentTarget("root"));
-  await waitFor(
-    () => findNode(harness.root.tree, "SegmentedControl")?.props.value === "root",
-    "Root mode did not become active"
-  );
   dispose();
-  await waitFor(() => !harness.hasRootGrant(), "Root grant remained after console disposal");
-  assert.ok(harness.calls.revoke.includes("system-api.root.console"));
+  assert.deepEqual(harness.calls.revoke, []);
 });
 
 test("sandbox runtime is opaque-origin, denies network and terminates its Worker on timeout", () => {

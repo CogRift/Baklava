@@ -88,15 +88,18 @@ test("dangerous Root and System execution require the matching confirmed install
     mode: "root", distribution: "user", ownerUid: "local",
     privilegeLevel: "root", privilegeConfirmed: true
   });
-  assert.deepEqual(rootInstalled.autoGrantedCapabilities, ["system-api.root.console", "input.events"]);
+  assert.deepEqual(rootInstalled.autoGrantedCapabilities, ["input.events"]);
   const rootSession = env.kernel.createSession({
     appId: rootInstalled.id, uid: "local", packageDistribution: "user"
   });
   assert.equal(rootSession.sandboxMode, "root");
+  assert.equal(env.kernel.hasRootAuthority(rootSession), true);
   assert.equal(env.kernel.hasGrant(rootSession, "system-api.root.console"), true);
+  assert.equal(env.kernel.hasGrant(rootSession, "files.system.write"), true);
   assert.equal(env.kernel.hasGrant(rootSession, "input.events"), true,
     "Root profile retains the baseline input stream only inside its own app window");
-  assert.equal(env.kernel.hasGrant(rootSession, "system-api.execution.unsandboxed"), false);
+  assert.equal(env.kernel.hasGrant(rootSession, "system-api.execution.unsandboxed"), true,
+    "Root implicitly satisfies all capability checks");
   assert.equal(createApplicationApi(env.core, {
     appId: rootInstalled.id, session: rootSession
   }).rootConsole, undefined);
@@ -106,11 +109,20 @@ test("dangerous Root and System execution require the matching confirmed install
   // Root Console is a real signed System BAP, not a synthetic UID=system
   // process. Its manifest deliberately does not bootstrap the console grant.
   const consoleSession = await startSignedSystemProcess(env, "com.system.root-console");
-  assert.equal(env.kernel.hasGrant(consoleSession, "system-api.root.console"), false);
-  const consoleRequest = await env.core.policy.request(consoleSession, "system-api.root.console");
-  assert.equal(consoleRequest.status, "pending");
-  await env.permissionsUI.decide(consoleRequest.requestId, true);
+  assert.equal(consoleSession.sandboxMode, "standard",
+    "the System UI process remains sandboxed; the trusted Root profile is a separate Kernel authority");
+  assert.equal(env.kernel.hasRootAuthority(consoleSession), true,
+    "the signed base-image Root package receives Root authority from its Kernel identity");
   assert.equal(env.kernel.hasGrant(consoleSession, "system-api.root.console"), true);
+  assert.equal(env.kernel.hasGrant(consoleSession, "files.system.write"), true);
+  assert.deepEqual(await env.core.policy.request(consoleSession, "files.system.write"), {
+    status: "granted", capability: "files.system.write", implicit: true
+  });
+  const rootEntries = await env.core.rootConsole.execute(
+    consoleSession, "return await core.fs.list('/');"
+  );
+  assert.ok(Array.isArray(rootEntries), "Root Console binds Core FS calls to its authenticated session");
+  assert.ok(rootEntries.length > 0, "Root Console can enumerate the full mounted filesystem");
 
   const blockedCore = createCore({
     kernel: env.kernel,
@@ -136,8 +148,8 @@ test("dangerous Root and System execution require the matching confirmed install
   const consoleEvents = env.kernel.audit.filter(event =>
     event.appId === "com.system.root-console" && ["root.console.execute", "root.console.result"].includes(event.type)
   );
-  assert.equal(consoleEvents.filter(event => event.type === "root.console.execute").length, 2);
-  assert.equal(consoleEvents.filter(event => event.type === "root.console.result").length, 2);
+  assert.equal(consoleEvents.filter(event => event.type === "root.console.execute").length, 3);
+  assert.equal(consoleEvents.filter(event => event.type === "root.console.result").length, 3);
   assert.equal(consoleEvents[0].detail.bytes > 0, true);
   assert.match(consoleEvents[0].detail.sourceHash, /^[a-f0-9]{64}$/);
   assert.equal(consoleEvents.some(event => JSON.stringify(event).includes(privateMarker)), false);
@@ -178,4 +190,31 @@ test("dangerous Root and System execution require the matching confirmed install
     appId: systemInstalled.id, uid: "another-user", packageDistribution: "system", sandboxMode: "off",
     authorizer, rootConfirmed: true
   }), error => error.code === "EACCES");
+});
+
+test("User-distributed Privileged apps cannot request or use System filesystem write", async () => {
+  const env = createPrototypeEnvironment({ documentRef: null });
+  await env.ready;
+  const archive = await createDemoBap(env.systemServices, {
+    id: "com.example.privileged-system-writer",
+    name: "Privileged System Writer",
+    requested: ["files.system.write"]
+  });
+  await env.core.installer.install(archive, true, {
+    mode: "elevated", distribution: "user", ownerUid: "local",
+    privilegeLevel: "privileged", privilegeConfirmed: true
+  });
+  const session = env.kernel.createSession({
+    appId: "com.example.privileged-system-writer",
+    uid: "local",
+    packageDistribution: "user"
+  });
+  assert.throws(
+    () => env.core.policy.request(session, "files.system.write"),
+    error => error.code === "EACCES"
+  );
+  await assert.rejects(
+    env.core.fs.writeFile(session, "/etc/blocked.conf", "no"),
+    error => error.code === "ENOENT" || error.code === "EACCES"
+  );
 });

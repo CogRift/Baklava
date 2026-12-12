@@ -1,6 +1,6 @@
 import { createCore } from "./core.js?v=0.8.15";
 import { createCryptoProvider } from "../modules/crypto-provider.js?v=0.8.5";
-import { createKernelHarness } from "../modules/kernel-mock.js?v=0.9.47";
+import { createKernelHarness } from "../modules/kernel-mock.js?v=0.9.48";
 import { computeFlow } from "../modules/flow.js";
 import { transitionPopup, closePopup, getSharedElementTransform, springKeyframes } from "../modules/animation.js?v=0.2.1";
 import { ChecksumCache } from "../modules/checksum-cache.js";

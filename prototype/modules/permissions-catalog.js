@@ -167,11 +167,12 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
   Object.freeze({
     id: "files.system.write",
     privAppOnly: true,
+    systemAppOnly: true,
     category: "dangerous",
     label: { ru: "Изменение системных файлов (Root)", en: "Modify system files (Root)" },
     description: {
-      ru: "Полный просмотр и изменение всех смонтированных путей VFS, включая домашние каталоги, данные приложений, системные разделы, VDOM и временные/cache-каталоги. Только для подтверждённого Root-профиля; внутренняя база безопасности и подписанные package blobs остаются отдельными защищёнными хранилищами.",
-      en: "Full read and write access to all mounted VFS paths, including home directories, app data, system mounts, VDOM and temporary/cache paths. Confirmed Root profile only; the Kernel security store and signed package blobs remain separate protected stores."
+      ru: "Запрос доступен только доверенным System-приложениям с Privileged-профилем. Он разрешает изменение обычных абсолютных системных путей; пользовательские home/app данные, security store, VDOM, process-scoped mounts, staging и /system/apps с подписанными пакетами остаются защищёнными. Root получает полный VFS-доступ автоматически и это право не запрашивает.",
+      en: "Only trusted System applications with a Privileged profile may request this capability. It allows mutation of ordinary absolute system paths; user home/app data, the security store, VDOM, process-scoped mounts, staging and /system/apps signed packages remain protected. Root receives full VFS access implicitly and does not request this capability."
     },
     managed: true,
     scoped: false,

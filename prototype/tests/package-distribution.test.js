@@ -171,7 +171,7 @@ test("Root user-area packages retain privileged requests under the independent R
   assert.equal(installed.distribution, "user");
   assert.equal(installed.privilegeLevel, "root");
   assert.deepEqual(installed.requested.sort(), [
-    "files.system.read", "files.system.write", "input.events", "system-api.root.console", "system.app-inventory.read"
+    "files.system.read", "input.events", "system.app-inventory.read"
   ].sort());
   const session = env.kernel.createSession({ appId: installed.id, uid: "alice", packageDistribution: "user" });
   assert.equal(session.installMode, "root");
