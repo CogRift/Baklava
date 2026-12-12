@@ -19,10 +19,12 @@ KEY_FILE = Path(os.environ.get("BAKLAVA_KEY", str(TLS_DIR / "baklava-key.pem")))
 
 class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path):
-        # Keep the public URL stable while the HTML entrypoint lives in web/.
+        # The public entry URL serves the deterministic build assembled from
+        # web/index.html and its local fragments. The source template is not
+        # a browser document until the include directives have been expanded.
         request_path = urlsplit(path).path
-        if request_path in ("", "/", "/index.html"):
-            path = "/web/index.html"
+        if request_path in ("", "/", "/index.html", "/web/index.html"):
+            path = "/.build/web/index.html"
         return super().translate_path(path)
 
     def __init__(self, *args, **kwargs):
@@ -107,6 +109,13 @@ def bind_server(port, use_tls=False):
 
 
 def main():
+    generated_entry = ROOT / ".build" / "web" / "index.html"
+    if not generated_entry.is_file():
+        print("Assembling the browser entrypoint from local HTML fragments", flush=True)
+        subprocess.run(
+            ["node", str(ROOT / "tools" / "build-web-entry.mjs")],
+            cwd=str(ROOT), check=True
+        )
     http = bind_server(HTTP_PORT)
     servers = [("HTTP", http)]
     try:

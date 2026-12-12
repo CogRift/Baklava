@@ -8,6 +8,8 @@ From the repository root:
 
 ```sh
 npm run dev
+# Assemble only the browser entrypoint when needed
+npm run build:web
 ```
 
 Alternatively, run `cd prototype && ./run.sh`.
@@ -52,10 +54,15 @@ Runtime has no npm dependencies or runtime CDN requests. TweetNaCl is vendored l
 ```
 prototype/
 ├── web/
-│   ├── index.html                 # served at /
+│   ├── index.html                 # thin local-fragment assembly manifest
+│   ├── fragments/                 # first boot, shell, window templates and notices
 │   ├── styles.css
 │   └── favicon.svg
 ├── runtime/
+│   ├── host-entry-loader.js      # classic file:// guard and ESM handoff
+│   ├── host-entry.js              # ordered host startup coordinator
+│   ├── boot-screen.js             # boot progress, warnings and failure UI
+│   ├── runtime-notice.js          # runtime error dialog and diagnostics
 │   ├── desktop.js                 # browser shell entry
 │   ├── bootstrap.js → Core facade
 │   ├── core.js
@@ -72,7 +79,7 @@ prototype/
 └── vendor/
 ```
 
-The runtime boot path is `web/index.html` → `runtime/desktop.js` → `runtime/bootstrap.js`. The development server keeps `/` as the public entry URL; assets and package URLs are served from the prototype root.
+The runtime boot path is `web/index.html` (assembly manifest) → local HTML fragments expanded by `tools/build-web-entry.mjs` → generated `.build/web/index.html` → classic `runtime/host-entry-loader.js` → `runtime/host-entry.js` → `runtime/desktop.js` → `runtime/bootstrap.js`. The classic loader keeps the `file://` warning usable without attempting a blocked ES-module import, then hands HTTP(S) startup to the ESM coordinator. `host-entry.js` initializes the boot API first, registers the runtime-notice surface and global diagnostics second, and only then imports the desktop shell. The first-boot view and runtime-notice lifecycle are owned by their own runtime modules. The generated document is served at `/`, `/index.html` and `/web/index.html`; it is a local build artifact, ignored by Git and recreated by `npm run dev`, `npm run build:web` or `./run.sh`. HTML fragments are never fetched by the browser at runtime. Include paths are restricted to `web/fragments/`, cycles and duplicate DOM IDs are rejected, and executable scripts must be external files.
 
 ## Network API
 

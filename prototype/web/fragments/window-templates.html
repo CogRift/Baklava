@@ -1,0 +1,15 @@
+  <template id="app-window-template">
+    <article class="app-window" data-window>
+      <header class="window-titlebar" data-window-drag>
+        <strong data-window-title>Приложение</strong>
+        <button class="window-back" data-window-action="back" aria-label="Назад" title="Назад" hidden>←</button>
+        <div class="window-controls">
+          <button data-window-action="minimize" aria-label="Свернуть">−</button>
+          <button data-window-action="maximize" aria-label="Развернуть">□</button>
+          <button data-window-action="close" aria-label="Закрыть">×</button>
+        </div>
+      </header>
+      <div class="window-content" data-window-content></div>
+      <div class="window-resize-handle" data-window-resize></div>
+    </article>
+  </template>

@@ -11,7 +11,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 │   ├── status/         # specification compliance and technical debt
 │   └── development/    # runtime guide, changelog and app-development notes
 ├── prototype/          # single runnable runtime
-│   ├── web/            # HTML entrypoint and browser-facing assets
+│   ├── web/            # thin HTML assembly manifest, fragments and browser assets
 │   ├── runtime/        # bootstrapping and desktop shell entry modules
 │   ├── modules/        # Kernel/API/Router/VDOM/UX implementation modules
 │   ├── priv-app/       # privileged application and service sources
@@ -41,7 +41,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 npm run dev
 ```
 
-Or run `./run.sh` from `prototype/`. The development server serves `prototype/web/index.html` at `/` and listens on HTTP port `8765` and HTTPS port `8766` by default. It is intended for trusted local-network development, not direct internet exposure.
+Or run `./run.sh` from `prototype/`. The development server assembles `prototype/web/index.html` and its local `web/fragments/*.html` sources into the ignored `prototype/.build/web/index.html`, then serves that single document at `/`, `/index.html` and `/web/index.html`. The browser never fetches HTML fragments at runtime. The assembly is deterministic and has no external build dependencies. The server listens on HTTP port `8765` and HTTPS port `8766` by default; it is intended for trusted local-network development, not direct internet exposure.
 
 See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for runtime details and browser verification requirements.
 
@@ -50,13 +50,14 @@ See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for
 The Ed25519 publisher private key must remain outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (or be specified with `BAKLAVA_BAP_PRIVATE_KEY`). Keep it owner-only and never commit or bundle it.
 
 ```sh
+npm run build:web        # assemble the browser entrypoint from local fragments
 npm run build:apps       # rebuild/sign changed ordinary apps
 npm run build:system     # rebuild/sign system packages and update catalogues
 npm run build            # run both stages and verify all signed BAP files
 npm run verify:packages  # verify every release and system-package signature
 npm run check            # JavaScript syntax checks
 npm test                 # unit and integration suite
-npm run verify           # check + tests + package verification
+npm run verify           # entrypoint build + checks + tests + package verification
 ```
 
 ## Architectural constraints

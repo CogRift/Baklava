@@ -47,3 +47,6 @@ prototype/certs/
 # Local certificates, runtime artifacts and debug snapshots
 /prototype/certs/
 /prototype/artifacts/
+
+# Deterministic browser entrypoint output (assembled from prototype/web sources)
+/prototype/.build/
