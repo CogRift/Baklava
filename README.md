@@ -1,6 +1,6 @@
 # Baklava Micro-OS
 
-Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only active executable implementation; the retired standalone shell is not part of the project.
+Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only active executable implementation;
 
 ## Repository layout
 
