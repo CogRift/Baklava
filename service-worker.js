@@ -1,32 +1,34 @@
-const CACHE_NAME = "baklava-static-v1";
+const CACHE_NAME = "baklava-static-v2";
+const APP_BASE_URL = new URL(self.registration.scope);
+const APP_BASE_PATH = APP_BASE_URL.pathname;
 const SHELL_ASSETS = [
-  "/",
-  "/index.html",
-  "/prototype/runtime/host-entry-loader.js?v=0.2.0",
-  "/prototype/runtime/module-loader.js?v=0.1.0",
-  "/prototype/runtime/host-entry.js?v=0.1.0",
-  "/prototype/runtime/boot-screen.js",
-  "/prototype/runtime/runtime-notice.js",
-  "/prototype/runtime/desktop.js?v=0.9.97",
-  "/prototype/web/styles.css?v=0.8.16",
-  "/prototype/web/favicon.svg",
-  "/prototype/modules/editor-field.css?v=0.1.2",
-  "/prototype/vendor/nacl-fast.min.js?v=1",
-  "/prototype/web/fragments/first-boot.html",
-  "/prototype/web/fragments/desktop-shell.html",
-  "/prototype/web/fragments/window-templates.html",
-  "/prototype/web/fragments/system-overlays.html",
-  "/prototype/web/fragments/runtime-notice.html"
+  "./",
+  "./index.html",
+  "./prototype/runtime/host-entry-loader.js?v=0.2.0",
+  "./prototype/runtime/module-loader.js?v=0.1.0",
+  "./prototype/runtime/host-entry.js?v=0.1.0",
+  "./prototype/runtime/boot-screen.js",
+  "./prototype/runtime/runtime-notice.js",
+  "./prototype/runtime/desktop.js?v=0.9.97",
+  "./prototype/web/styles.css?v=0.8.16",
+  "./prototype/web/favicon.svg",
+  "./prototype/modules/editor-field.css?v=0.1.2",
+  "./prototype/vendor/nacl-fast.min.js?v=1",
+  "./prototype/web/fragments/first-boot.html",
+  "./prototype/web/fragments/desktop-shell.html",
+  "./prototype/web/fragments/window-templates.html",
+  "./prototype/web/fragments/system-overlays.html",
+  "./prototype/web/fragments/runtime-notice.html"
 ];
 const CACHEABLE_PREFIXES = [
-  "/prototype/",
-  "/runtime/",
-  "/modules/",
-  "/web/",
-  "/priv-app/",
-  "/test-apps/",
-  "/packages/",
-  "/vendor/"
+  "prototype/",
+  "runtime/",
+  "modules/",
+  "web/",
+  "priv-app/",
+  "test-apps/",
+  "packages/",
+  "vendor/"
 ];
 const MAX_CACHE_ENTRY_BYTES = 16 * 1024 * 1024;
 
@@ -42,8 +44,10 @@ function cacheKeyFor(url) {
 function isCacheableRequest(request, url) {
   if (request.method !== "GET" || url.origin !== self.location.origin) return false;
   const path = url.pathname;
-  if (path === "/" || path === "/index.html" || path === "/web/index.html") return true;
-  if (!CACHEABLE_PREFIXES.some(prefix => path.startsWith(prefix))) return false;
+  if (!path.startsWith(APP_BASE_PATH)) return false;
+  const relativePath = path.slice(APP_BASE_PATH.length);
+  if (relativePath === "" || relativePath === "index.html" || relativePath === "web/index.html") return true;
+  if (!CACHEABLE_PREFIXES.some(prefix => relativePath.startsWith(prefix))) return false;
   // Signed BAP archives are handled by the package installer/cache and must
   // not be duplicated in the browser's static-module cache.
   if (/\.(?:bap|zip)$/i.test(path)) return false;
@@ -107,7 +111,7 @@ async function networkFirst(request) {
 
 async function precacheShell(cache) {
   await Promise.all(SHELL_ASSETS.map(async asset => {
-    const url = new URL(asset, self.location.origin);
+    const url = new URL(asset, APP_BASE_URL);
     const response = await fetch(new Request(url.href, { cache: "no-cache" }));
     if (!response.ok || response.type === "opaque") {
       throw new Error(`Baklava shell precache failed: ${url.pathname} (${response.status})`);

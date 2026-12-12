@@ -21,6 +21,7 @@ function createWorker(networkFetch, settings = {}) {
   };
   const self = {
     location: { origin: "https://baklava.test" },
+    registration: { scope: settings.scope || "https://baklava.test/" },
     addEventListener: (name, callback) => listeners.set(name, callback),
     skipWaiting: async () => {},
     clients: { claim: async () => {} }
@@ -129,6 +130,26 @@ test("only the version query is normalized; functional query parameters remain d
   assert.equal(await english.text(), "?locale=en");
   assert.ok(worker.records.has("https://baklava.test/prototype/data/locales.json?locale=ru"));
   assert.ok(worker.records.has("https://baklava.test/prototype/data/locales.json?locale=en"));
+});
+
+test("project-site worker resolves shell assets and cache scope below the repository path", async () => {
+  const scope = "https://baklava.test/Baklava/";
+  const fetched = [];
+  const worker = createWorker(async request => {
+    fetched.push(request.url);
+    return new Response("ok", { status: 200 });
+  }, { scope });
+
+  await worker.install();
+
+  assert.ok(worker.records.has("https://baklava.test/Baklava/index.html"));
+  assert.ok(worker.records.has("https://baklava.test/Baklava/prototype/runtime/host-entry-loader.js"));
+  assert.ok(fetched.every(url => new URL(url).pathname.startsWith("/Baklava/")));
+
+  const inside = await worker.request("https://baklava.test/Baklava/prototype/modules/custom/example.js");
+  assert.equal(inside.status, 200);
+  assert.ok(worker.records.has("https://baklava.test/Baklava/prototype/modules/custom/example.js"));
+  assert.equal(await worker.request("https://baklava.test/prototype/modules/outside.js"), null);
 });
 
 test("versioned shell assets are pre-cached under query-free keys on first install", async () => {
