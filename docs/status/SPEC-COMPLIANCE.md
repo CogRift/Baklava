@@ -10,6 +10,16 @@
 
 Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–72 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
 
+## UX Activity screens and standalone Animation Service (2026-12-12)
+
+- Fixed Activity navigation so starting a `singleTask` screen from a live application Activity pushes it into the current Window Activity stack; a desktop/independent launch still uses the singleton top-level window.
+- UX background-screen resolution accepts only same-package manifest Activities explicitly declared as screen/background/non-exported/embeddable with an owner allowlist. The resolved Activity is embedded through Activity Manager, preserving process identity, lifecycle, resize and Back ownership.
+- UX `createScreenSequence()` accepts typed Activity/layout/divider nodes with unique IDs, `active/all` modes and cloneable typed state. It mounts sibling Activity processes through Activity Manager, animates screen transitions with the Design-provided physics profile and Animation Service, and rolls back already-mounted siblings when initial mounting fails.
+- System Installer uses only `core.activities.startActivity()`; its screens are not switched by a local DOM router. The Activity Manager pushes navigation from a live `singleTask` screen into the existing Window Activity stack. Signed Installer BAP is rebuilt as `0.2.15`; Design BAP is rebuilt as `0.2.8` with screen motion presets.
+- UX FAB surfaces are created/disposed through the UX layout API. Design supplies the FAB spring profile; Animation Service supplies position/size/opacity/scale values and velocity-preserving retargeting.
+- Added `com.system.animation` as a separate signed system BAP and `system.animation` Router endpoint. Core contains no timeline or physics engine; the standalone service owns process-scoped tracks, bounded spring integration, persistent animations, frame subscriptions and cleanup. Design requests only compact per-track current-tick metadata after Compositor Add; the large RenderObject never crosses Animation IPC. Design strips forged app animation values, applies trusted values to matched semantic nodes, and renderer maps bounded geometry to the host surface before Display Effects. App frame snapshots cross only the private process MessagePort.
+- Verification: focused Activity/UX/Animation/Installer/UI pipeline suite passed 132/132; syntax check passed; system package builder generated 19 system packages / 27 repository entries; 65/65 signed BAP archives verified; `git diff --check` passed.
+
 ## GitHub Pages project-site package path repair (2026-12-12)
 
 - Reproduced the degraded first boot on `https://cogrift.github.io/Baklava/`: starter app and system BAP requests escaped the project-site path to origin-root `/packages/...` and returned 404, although the signed archives existed under `/Baklava/prototype/packages/`.

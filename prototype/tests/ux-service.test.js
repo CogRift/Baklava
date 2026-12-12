@@ -1,13 +1,48 @@
 import test from "node:test";
+import { APPLICATION_RPC_SCHEMAS, APPLICATION_RPC_SESSION_METHODS } from "../modules/application-rpc-schema.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readBapArchive } from "../modules/bap-archive.js";
 import { startUxService } from "../priv-app/com.system.ux/service.js";
+import { normalizeUxScreenSequence } from "../modules/ux-layouts.js";
 import { startDefaultAppsService } from "../priv-app/com.system.defaults/service.js";
 import { createApplicationApiShape, sandboxDocument } from "../modules/application-sandbox.js";
 import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
 import { startSignedSystemProcess } from "./helpers/system-packages.js";
+
+test("UX screen sequences validate Activity, nested layout and divider nodes with explicit state", () => {
+  const sequence = normalizeUxScreenSequence({
+    orientation: "vertical",
+    mode: "active",
+    state: { activeScreen: "store", selectedPackage: "com.example.app" },
+    screens: [
+      { id: "manager", type: "activity", intent: { appId: "com.example.installer", activityId: "main" } },
+      { id: "separator", type: "divider", orientation: "horizontal", thickness: 2 },
+      { id: "store", type: "activity", intent: {
+        appId: "com.example.installer", activityId: "store", data: { category: "system" }
+      } },
+      { id: "inspector", type: "layout", layout: {
+        template: "split.horizontal", slots: { start: "metadata", end: null }
+      } }
+    ]
+  });
+  assert.equal(sequence.orientation, "vertical");
+  assert.equal(sequence.mode, "active");
+  assert.equal(sequence.state.activeScreen, "store");
+  assert.equal(sequence.screens[2].intent.data.category, "system");
+  assert.equal(sequence.screens[3].layout.template, "split.horizontal");
+  assert.throws(() => normalizeUxScreenSequence({
+    screens: [
+      { id: "same", type: "activity", intent: { appId: "com.example.app", activityId: "main" } },
+      { id: "same", type: "divider" }
+    ]
+  }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    state: { activeScreen: "missing" },
+    screens: [{ id: "only", type: "divider" }]
+  }), { code: "EINVAL" });
+});
 
 test("installed signed UX provider registers its delegated Router path without a synthetic permission", async t => {
   const env = createPrototypeEnvironment({ documentRef: null });
@@ -36,7 +71,17 @@ test("UX system service exposes templates and validates layout requests for app 
     kernel: { router: {
       async attach(_session, path, value) { assert.equal(path, "system.ux"); handler = value; },
       async detach() {},
-      async process() { throw Object.assign(new Error("No document fixture"), { code: "ENOENT" }); }
+      async process(caller, path, request) {
+        assert.equal(caller.appId, "com.system.ux", "screen motion profile is fetched by the trusted UX process");
+        assert.equal(caller.uid, "system");
+        assert.equal(path, "system.ui-design");
+        assert.deepEqual(request, { action: "motion-profile", component: "screen" });
+        return {
+          component: "screen",
+          physics: { stiffness: 260, damping: 28, mass: 1 },
+          entrance: { stiffness: 300, damping: 32, mass: 1 }
+        };
+      }
     } },
     installer: { listPackages: () => [] },
     policy: { check: () => false }
@@ -49,6 +94,20 @@ test("UX system service exposes templates and validates layout requests for app 
     template: "split.horizontal", slots: { start: null, end: null }
   } }, { session: caller });
   assert.equal(normalized.template, "split.horizontal");
+  const sequence = await handler.process({
+    action: "resolve-screen-sequence",
+    sequence: {
+      mode: "active",
+      state: { activeScreen: "store" },
+      screens: [
+        { id: "manager", type: "activity", intent: { appId: "com.example.app", activityId: "main" } },
+        { id: "store", type: "activity", intent: { appId: "com.example.app", activityId: "store" } }
+      ]
+    }
+  }, { session: caller });
+  assert.equal(sequence.state.activeScreen, "store");
+  assert.equal(sequence.motion.component, "screen");
+  assert.deepEqual(sequence.motion.physics, { stiffness: 260, damping: 28, mass: 1 });
   await assert.rejects(handler.process({ action: "resolve-layout", layout: {
     template: "split.horizontal", slots: { left: null, right: null }
   } }, { session: caller }), { code: "EINVAL" });
@@ -90,15 +149,114 @@ test("Default Applications service resolves a selected role for an ordinary app 
 });
 
 
+test("UX resolves only declared same-package background screen Activities and delegates FAB motion to Design", async () => {
+  let handler;
+  const designProfile = {
+    component: "fab",
+    physics: { stiffness: 280, damping: 30, mass: 1 },
+    entrance: { stiffness: 300, damping: 32, mass: 1 }
+  };
+  const packageRecord = {
+    id: "com.example.app",
+    distribution: "user",
+    ownerUid: "alice",
+    activities: [
+      { id: "welcome-background", screen: true, background: true, exported: false,
+        embeddable: true, embeddableTo: ["com.example.app"] },
+      { id: "normal-screen", screen: true, background: false, exported: false,
+        embeddable: true, embeddableTo: ["com.example.app"] },
+      { id: "exported-screen", screen: true, background: true, exported: true,
+        embeddable: true, embeddableTo: ["com.example.app"] }
+    ]
+  };
+  const core = {
+    kernel: { router: {
+      async attach(_session, path, value) { assert.equal(path, "system.ux"); handler = value; },
+      async detach() {},
+      async process(caller, path, request) {
+        assert.equal(caller.appId, "com.system.ux", "only the trusted UX service may query the Design motion preset");
+        assert.equal(caller.uid, "system");
+        assert.equal(path, "system.ui-design");
+        assert.equal(request.action, "motion-profile");
+        if (request.component === "screen") return {
+          component: "screen", physics: { stiffness: 260, damping: 28, mass: 1 },
+          entrance: { stiffness: 300, damping: 32, mass: 1 }
+        };
+        assert.deepEqual(request, { action: "motion-profile", component: "fab" });
+        return designProfile;
+      }
+    } },
+    installer: { listPackages(uid) { assert.equal(uid, "alice"); return [packageRecord]; } },
+    policy: { check: () => false }
+  };
+  const dispose = await startUxService({
+    core, session: { appId: "com.system.ux", uid: "system", processId: "ux-service" }
+  });
+  const caller = {
+    appId: "com.example.app", uid: "alice", userUid: "alice",
+    packageDistribution: "user", packageOwnerUid: "alice",
+    processId: "background-screen-owner", sandboxMode: "standard"
+  };
+
+  const background = await handler.process({
+    action: "resolve-background-screen",
+    intent: { appId: "com.example.app", activityId: "welcome-background", data: { greeting: "hello" } }
+  }, { session: caller });
+  assert.deepEqual(background, {
+    appId: "com.example.app", activityId: "welcome-background", data: { greeting: "hello" }
+  });
+  await assert.rejects(handler.process({
+    action: "resolve-background-screen",
+    intent: { appId: "com.example.app", activityId: "normal-screen" }
+  }, { session: caller }), { code: "EACCES" });
+  await assert.rejects(handler.process({
+    action: "resolve-background-screen",
+    intent: { appId: "com.example.other", activityId: "welcome-background" }
+  }, { session: caller }), { code: "EACCES" });
+  await assert.rejects(handler.process({
+    action: "resolve-background-screen",
+    intent: { appId: "com.example.app", activityId: "exported-screen" }
+  }, { session: caller }), { code: "EACCES" });
+
+  const screenSequence = await handler.process({
+    action: "resolve-screen-sequence",
+    sequence: {
+      orientation: "horizontal", state: { activeScreen: "store" },
+      screens: [
+        { id: "manager", type: "activity", intent: { appId: "com.example.app", activityId: "normal-screen" } },
+        { id: "store", type: "activity", intent: { appId: "com.example.app", activityId: "welcome-background" } },
+        { id: "splitter", type: "divider", orientation: "vertical" }
+      ]
+    }
+  }, { session: caller });
+  assert.equal(screenSequence.state.activeScreen, "store");
+  assert.equal(screenSequence.screens[0].intent.activityId, "normal-screen");
+  assert.equal(screenSequence.motion.component, "screen");
+
+  const fab = await handler.process({
+    action: "resolve-fab",
+    config: { label: "Save", icon: "✓", size: 64, right: 20, bottom: 28 }
+  }, { session: caller });
+  assert.deepEqual(fab.motion, designProfile);
+  assert.equal(fab.ariaLabel, "Save");
+  assert.equal(fab.size, 64);
+  await assert.rejects(handler.process({
+    action: "resolve-fab", config: { label: "Bad", elevationHack: 9999 }
+  }, { session: caller }), { code: "EINVAL" });
+  await dispose();
+});
+
 test("application RPC shape exposes default-app and UX service methods to ordinary apps", () => {
   const shape = createApplicationApiShape({
     defaults: { get() {} },
-    ux: { getTemplates() {}, resolveLayout() {} },
+    ux: { getTemplates() {}, resolveLayout() {}, resolveScreenSequence() {}, resolveBackgroundScreen() {}, resolveFab() {} },
     documents: { open() {}, readChunk() {}, status() {}, beginWrite() {}, writeChunk() {}, abortWrite() {}, reset() {}, commit() {}, close() {} },
     activities: { embedActivity() {} }
   });
   assert.deepEqual(shape.defaults, ["get"]);
-  assert.deepEqual(shape.ux, ["getTemplates", "resolveLayout"]);
+  assert.deepEqual(shape.ux, ["getTemplates", "resolveLayout", "resolveScreenSequence", "resolveBackgroundScreen", "resolveFab"]);
+  assert.ok(APPLICATION_RPC_SCHEMAS["ux.resolveScreenSequence"]);
+  assert.equal(APPLICATION_RPC_SESSION_METHODS.has("ux.resolveScreenSequence"), true);
   assert.deepEqual(shape.documents, ["open", "readChunk", "status", "beginWrite", "writeChunk", "abortWrite", "reset", "commit", "close"]);
   assert.match(sandboxDocument(), /function createUxLayoutSurface/);
 });
@@ -108,7 +266,7 @@ test("signed UX service and Files release publish the implemented UX and text-ed
   const uxArchive = await readBapArchive(new Blob([await readFile(new URL("../packages/system/com.system.ux.bap", import.meta.url))]));
   const uxManifest = JSON.parse(new TextDecoder().decode(uxArchive.entries.get("manifest.json")));
   assert.equal(uxManifest.id, "com.system.ux");
-  assert.equal(uxManifest.version, "0.1.6");
+  assert.equal(uxManifest.version, "0.1.7");
   assert.equal(uxManifest.system.serviceExport, "startUxService");
   assert.ok([...uxArchive.entries.keys()].some(path => path.endsWith("/modules/ux-layouts.js")));
 

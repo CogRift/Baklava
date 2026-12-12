@@ -204,6 +204,19 @@ test("standard Activity navigation pushes onto the existing Window Activity stac
   assert.deepEqual(env.pushedActivities.map(item => item.options.args.intent.data.itemId), ["first", "second"]);
 });
 
+test("singleTask screen navigation from an existing activity replaces the screen in the same window", async () => {
+  const env = fixture({ parentActivityHost: true, multipleScreens: true });
+  const result = await env.manager.startActivity(env.caller, { appId: "com.target" });
+  assert.deepEqual(result, {
+    windowId: "parent-window", appId: "com.target", activityId: "main"
+  });
+  assert.equal(env.launched.length, 0, "an in-window singleTask navigation must not launch a new top-level window");
+  assert.equal(env.pushedActivities.length, 1);
+  assert.equal(env.pushedActivities[0].windowId, "parent-window");
+  assert.equal(env.pushedActivities[0].options.singleton, true,
+    "singleTask identity remains available to the task stack while the current window is reused");
+});
+
 test("desktop-style appId launch starts the declared main Activity and honors singleTask", async () => {
   const env = fixture();
   const result = await env.manager.startActivity(env.caller, { appId: "com.target" });

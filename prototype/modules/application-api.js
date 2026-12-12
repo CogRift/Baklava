@@ -13,6 +13,7 @@ const APPLICATION_METHODS = Object.freeze([
 // the host target or a DesignPipeline instance; application-sandbox binds this
 // hook to the window root and the exact authenticated process session.
 export const APPLICATION_API_SURFACE_BINDER = Symbol.for("baklava.application.surface-binder");
+export const APPLICATION_API_ANIMATION_BINDER = Symbol.for("baklava.application.animation-binder");
 
 const APP_CACHE_QUOTA = 4 * 1024 * 1024;
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -104,7 +105,7 @@ function createApplicationNetwork(network) {
 
 export function createApplicationApi(core, {
   appId, activities = null, requestedCapabilities = [], resolveProcessEntry = null,
-  ensureSystemService = null
+  ensureSystemService = null, subscribeAnimationFrames = null
 } = {}) {
   if (!core || typeof core !== "object") throw new TypeError("Core API is required");
   if (!APP_ID.test(appId || "")) throw new KernelError("EINVAL", "Application API requires a bound appId");
@@ -182,7 +183,29 @@ export function createApplicationApi(core, {
     version: core.version,
     process,
     layout: core.layout,
-    animation: pickMethods(core.animation, ["getSharedElementTransform", "springKeyframes"]),
+    animation: Object.freeze({
+      ...pickMethods(core.animation, ["getSharedElementTransform", "springKeyframes"]),
+      async create(session, descriptor) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.animation");
+        return core.kernel.router.process(session, "system.animation", { action: "create", descriptor });
+      },
+      async update(session, id, patch) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.animation");
+        return core.kernel.router.process(session, "system.animation", { action: "update", id, patch });
+      },
+      async remove(session, id) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.animation");
+        return core.kernel.router.process(session, "system.animation", { action: "remove", id });
+      },
+      async read(session, id) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.animation");
+        return core.kernel.router.process(session, "system.animation", { action: "read", id });
+      },
+      async readAll(session) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.animation");
+        return core.kernel.router.process(session, "system.animation", { action: "read-all" });
+      }
+    }),
     vdom: core.vdom,
     cache: createAppCache(core.cache, appId),
     router,
@@ -207,6 +230,19 @@ export function createApplicationApi(core, {
       async resolveLayout(session, layout) {
         if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
         return core.kernel.router.process(session, "system.ux", { action: "resolve-layout", layout });
+      },
+      async resolveScreenSequence(session, sequence) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+        return core.kernel.router.process(session, "system.ux", { action: "resolve-screen-sequence", sequence });
+      },
+      async resolveBackgroundScreen(session, intent) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+        return core.kernel.router.process(session, "system.ux", { action: "resolve-background-screen", intent });
+      },
+      async resolveFab(session, config) {
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.design");
+        if (typeof ensureSystemService === "function") await ensureSystemService("com.system.ux");
+        return core.kernel.router.process(session, "system.ux", { action: "resolve-fab", config });
       }
     });
     const uxRequest = async (session, request) => {
@@ -322,6 +358,17 @@ export function createApplicationApi(core, {
             return record.handle.close();
           }
         });
+      }
+    });
+  }
+  if (typeof subscribeAnimationFrames === "function") {
+    Object.defineProperty(api, APPLICATION_API_ANIMATION_BINDER, {
+      enumerable: false,
+      value: ({ session, emit } = {}) => {
+        if (!session?.processId || typeof emit !== "function") {
+          throw new KernelError("EINVAL", "Animation subscription requires a bound process and event sink");
+        }
+        return subscribeAnimationFrames(session, emit);
       }
     });
   }

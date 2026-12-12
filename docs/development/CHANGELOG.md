@@ -1,3 +1,19 @@
+## 2026-12-12 — UX Activity screens and standalone Animation Service
+
+### Added
+- Added the separately signed `com.system.animation` system app and `system.animation` Router endpoint. The Animation Service owns process-scoped tracks, bounded tween/spring physics, persistent geometry/velocity variables, reduced-motion handling, per-tick snapshots and cleanup; Core only exposes a replaceable API facade.
+- Added Animation API methods `create/update/read/readAll/remove` and `onFrame(callback)`. The Design compositor requests compact Animation Service tick metadata after Renderer + Compositor Add and before Display Effects; Design keeps the large RenderObject local, strips app-authored lookalike values, applies trusted animation values to matched semantic nodes and renders bounded geometry before Display Effects.
+- Added UX `embedBackgroundScreen(slot, intent)` with same-package manifest validation (`screen`, `background`, `exported`, `embeddable`, `embeddableTo`), `createScreenSequence()` for active/all sibling Activity screens with typed state, rollback and Design/Animation transitions, and `createFab()` using Design motion profiles plus Animation physics tracks.
+
+### Fixed
+- `singleTask` navigation initiated by a live Activity now pushes into the existing Window Activity stack instead of creating another top-level window. Installer continues to call `core.activities.startActivity()`; no local screen router or DOM-only Activity switching is used. Independent desktop launches retain singleton-window behavior.
+- Installer BAP is rebuilt as `0.2.15` with the Activity Manager navigation path; Design BAP is rebuilt as `0.2.8` with screen motion profiles.
+- Animation frame leases are process-bound and release all tracks on Activity disposal. Design rerenders only surfaces belonging to processes whose animation variables ticked.
+
+### Verification
+- Added regression tests for same-window `singleTask`, background-screen allowlist, FAB/Design motion profile, tween and spring tick values, velocity-preserving retargeting, process isolation, compositor metadata and Animation Service lifecycle.
+- Focused changed-area suite: 132/132 tests passed. `npm --prefix prototype run check` passed. `npm --prefix prototype run build:system` generated 19 signed system BAPs and 27 repository catalogue entries. `npm --prefix prototype run verify:packages` verified all 65 Ed25519-signed BAP archives. `git diff --check` passed.
+
 ## 2026-12-12 — Package URLs under GitHub Pages project-site paths
 
 ### Fixed

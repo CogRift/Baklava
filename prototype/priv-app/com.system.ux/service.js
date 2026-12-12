@@ -1,4 +1,4 @@
-import { normalizeUxLayout, uxLayoutTemplates } from "../../modules/ux-layouts.js";
+import { normalizeUxLayout, normalizeUxScreenSequence, uxLayoutTemplates } from "../../modules/ux-layouts.js";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
@@ -180,6 +180,57 @@ export async function startUxService({ core, session }) {
       switch (request?.action) {
         case "templates": return templates;
         case "resolve-layout": return normalizeUxLayout(request.layout);
+        case "resolve-screen-sequence": {
+          const sequence = normalizeUxScreenSequence(request.sequence);
+          const motion = await core.kernel.router.process(session, "system.ui-design", {
+            action: "motion-profile", component: "screen"
+          });
+          return Object.freeze({ ...sequence, motion });
+        }
+        case "resolve-background-screen": {
+          const intent = request.intent;
+          if (!intent || typeof intent !== "object" || Array.isArray(intent) ||
+              !validId(intent.appId) || !validId(intent.activityId)) {
+            throw fail("EINVAL", "Background screen requires an exact appId and activityId");
+          }
+          const userUid = caller.userUid || caller.uid;
+          if (intent.appId !== caller.appId) {
+            throw fail("EACCES", "Background screens must belong to the calling application package");
+          }
+          const pkg = core.installer.listPackages(userUid).find(item =>
+            item.id === caller.appId && item.distribution === caller.packageDistribution &&
+            item.ownerUid === caller.packageOwnerUid);
+          const activity = pkg?.activities?.find(item => item.id === intent.activityId);
+          if (!activity || activity.screen !== true || activity.background !== true ||
+              activity.exported === true || activity.embeddable !== true ||
+              !(activity.embeddableTo?.includes("*") || activity.embeddableTo?.includes(caller.appId))) {
+            throw fail("EACCES", "Activity is not declared as an embeddable background screen for this app");
+          }
+          return { appId: intent.appId, activityId: intent.activityId, data: intent.data ?? null };
+        }
+        case "resolve-fab": {
+          const config = request.config;
+          if (!config || typeof config !== "object" || Array.isArray(config) ||
+              Object.keys(config).some(key => !["label", "icon", "size", "right", "bottom", "ariaLabel"].includes(key))) {
+            throw fail("EINVAL", "FAB configuration contains unsupported fields");
+          }
+          const label = String(config.label ?? "").trim();
+          const icon = String(config.icon ?? "").trim();
+          const size = Number(config.size ?? 56);
+          const right = Number(config.right ?? 24);
+          const bottom = Number(config.bottom ?? 24);
+          const ariaLabel = String(config.ariaLabel ?? label).trim();
+          if (!label || label.length > 48 || icon.length > 8 || !ariaLabel || ariaLabel.length > 80 ||
+              !Number.isFinite(size) || size < 48 || size > 88 ||
+              !Number.isFinite(right) || right < 0 || right > 512 ||
+              !Number.isFinite(bottom) || bottom < 0 || bottom > 512) {
+            throw fail("EINVAL", "FAB dimensions or labels are outside supported limits");
+          }
+          const motion = await core.kernel.router.process(session, "system.ui-design", {
+            action: "motion-profile", component: "fab"
+          });
+          return { label, icon, ariaLabel, size, right, bottom, motion };
+        }
         case "document-open": {
           const path = request.path;
           const target = request.target;

@@ -1,4 +1,6 @@
 import test from "node:test";
+import { applyAnimationValues } from "../modules/ui-design.js";
+import { applyAnimationFrame } from "../priv-app/com.system.design/service.js";
 import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { createPrototypeEnvironment } from "../runtime/bootstrap.js";
@@ -25,6 +27,49 @@ async function createDesignEnvironment() {
   const dispose = await startDesignService({ core: env.core, session });
   return { env, dispose };
 }
+
+test("Design applies only Animation Service tick values and removes forged app values", () => {
+  const source = {
+    kind: "component", component: "Button",
+    props: { animationId: "track-1", animationValues: { x: 9999, style: "position:fixed" } },
+    children: [{ kind: "component", component: "Text", props: {
+      animationId: "missing-track", animationValues: { opacity: 0 }
+    }, children: [] }]
+  };
+  const rendered = applyAnimationFrame(source, {
+    "track-1": { x: 24, y: 8, opacity: 0.75 }
+  });
+  assert.deepEqual(rendered.props.animationValues, { x: 24, y: 8, opacity: 0.75 });
+  assert.equal(rendered.children[0].props.animationValues, undefined);
+  assert.deepEqual(source.props.animationValues, { x: 9999, style: "position:fixed" },
+    "compositor evaluation must not mutate the source tree");
+});
+
+test("post-render animation values become bounded host geometry/style, not app-authored CSS", () => {
+  const values = {};
+  const element = { style: values, dataset: {} };
+  assert.equal(applyAnimationValues(element, {
+    x: 12, y: -8, width: 140, height: 52, opacity: 0.6, scale: 1.15,
+    background: "url(https://attacker.invalid/)"
+  }, "fab-track"), true);
+  assert.equal(values.transform, "translate3d(12px,-8px,0) scale(1.15)");
+  assert.equal(values.transformOrigin, "top left");
+  assert.equal(values.width, "140px");
+  assert.equal(values.height, "52px");
+  assert.equal(values.opacity, "0.6");
+  assert.equal(element.dataset.animationId, "fab-track");
+  assert.equal("background" in values, false);
+
+  const clamped = { style: {}, dataset: {} };
+  applyAnimationValues(clamped, {
+    x: 999999, y: -999999, width: 999999, height: -20, opacity: 5, scale: 80
+  }, "bounded-track");
+  assert.equal(clamped.style.width, "4096px");
+  assert.equal(clamped.style.height, "1px");
+  assert.equal(clamped.style.opacity, "1");
+  assert.equal(clamped.style.transform, "translate3d(100000px,-100000px,0) scale(10)");
+  assert.equal(applyAnimationValues({ style: {}, dataset: {} }, { x: Infinity }), false);
+});
 
 test("UI pipeline compiles actual graph stages and rejects a disconnected post-compositor edge at invocation", async () => {
   const active = compileVisualGraph(graphSchema, 17);

@@ -398,8 +398,7 @@ export class ActivityManager {
     });
     const windowOptions = createWindowOptions();
     let windowId;
-    if (parentWindowId && activity.launchMode !== "singleTask" &&
-        typeof this.#windows.pushActivity === "function") {
+    if (parentWindowId && typeof this.#windows.pushActivity === "function") {
       await this.#windows.pushActivity(parentWindowId, runtime.windowIds.get(activity.id), windowOptions);
       windowId = parentWindowId;
     } else {

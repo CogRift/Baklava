@@ -264,22 +264,40 @@ async function createInstallerHarness({ beforeMount, activity = { id: "main" }, 
   });
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
   const activityCalls = [];
-  const activityCore = new Proxy(env.core, {
+  const activityWindowIds = [];
+  const root = new FakeElement("div", documentRef);
+  let disposeActivity = null;
+  let activityCore;
+  activityCore = new Proxy(env.core, {
     get(target, key) {
       if (key === "activities") return Object.freeze({
         ...target.activities,
-        startActivity: async request => { activityCalls.push(structuredClone(request)); return { windowId: "test-window", ...request }; }
+        startActivity: async request => {
+          activityCalls.push(structuredClone(request));
+          // Model the Activity Manager task stack: dispose the previous child
+          // surface and mount the requested Activity in the same window root.
+          disposeActivity?.();
+          disposeActivity = await mountInstaller(root, {
+            core: activityCore,
+            session,
+            activity: { id: request.activityId },
+            intent: { data: request.data ?? null }
+          });
+          const windowId = "test-window";
+          activityWindowIds.push(windowId);
+          return { windowId, ...request };
+        }
       });
       return Reflect.get(target, key, target);
     }
   });
   await beforeMount?.({ env, session, documentRef });
-  const root = new FakeElement("div", documentRef);
-  const dispose = await mountInstaller(root, { core: activityCore, session, activity, intent });
+  disposeActivity = await mountInstaller(root, { core: activityCore, session, activity, intent });
   return {
-    documentRef, env, root, installerSession: session, installerServiceSession: installerSession, activityCalls,
+    documentRef, env, root, installerSession: session, installerServiceSession: installerSession,
+    activityCalls, activityWindowIds,
     async dispose() {
-      dispose();
+      disposeActivity?.();
       for (const cleanup of disposers.reverse()) await cleanup?.();
     }
   };
@@ -556,7 +574,7 @@ test("App Manager always releases its repository-check lock after a fetch failur
 });
 
 
-test("Installer Store opens the package details Activity with the selected package ID", async () => {
+test("Installer Store switches to package Details inside the same Activity window", async () => {
   const packageFile = await createDemoBap({ signDemoPackage: async () => "fixture" }, {
     id: "store.details.sample",
     name: "Store Details Sample",
@@ -591,7 +609,7 @@ test("Installer Store opens the package details Activity with the selected packa
     }
   });
   try {
-    const { root, activityCalls } = harness;
+    const { root, activityCalls, activityWindowIds } = harness;
     assert.match(root.textContent, /Store Details Sample/);
     assert.match(root.textContent, /Магазин приложений/);
     assert.match(root.textContent, /Менеджер/);
@@ -600,13 +618,24 @@ test("Installer Store opens the package details Activity with the selected packa
     assert.ok(details, "the Store entry exposes a separate Details Activity action");
     dispatchRoot(root, "click", details);
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(activityCalls, [{
+    assert.equal(activityCalls.length, 1, "Installer delegates the Details transition to Activity Manager");
+    assert.deepEqual(activityCalls[0], {
       appId: "com.system.installer",
       activityId: "details",
-      distribution: "system",
-      ownerUid: "system",
       data: { packageId: "store.details.sample" }
-    }]);
+    });
+    assert.equal(activityWindowIds[0], "test-window");
+    assert.match(root.textContent, /О приложении/);
+    assert.match(root.textContent, /Назад в магазин/);
+    const back = findElement(root, item => item.dataset?.action === "navigate-store");
+    assert.ok(back, "Details exposes an Activity Manager back-to-Store action");
+    dispatchRoot(root, "click", back);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(activityCalls.length, 2);
+    assert.equal(activityCalls[1].activityId, "store");
+    assert.deepEqual(activityWindowIds, ["test-window", "test-window"],
+      "Details and Store stay in the same top-level window");
+    assert.match(root.textContent, /Магазин приложений/);
   } finally {
     await harness.dispose();
   }

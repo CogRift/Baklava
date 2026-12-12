@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-12T20:04:07.088Z",
+  "generatedAt": "2026-12-12T20:46:37.816Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -83,6 +83,16 @@
       "systemPackage": false
     },
     {
+      "id": "com.system.animation",
+      "name": "Animation Service",
+      "description": "Подписанный системный компонент Baklava",
+      "category": "system",
+      "version": "0.1.0",
+      "filename": "com.system.animation.bap",
+      "url": "../system/com.system.animation.bap",
+      "systemPackage": true
+    },
+    {
       "id": "com.system.app-manager",
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
@@ -117,7 +127,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.6",
+      "version": "0.2.8",
       "filename": "com.system.design.bap",
       "url": "../system/com.system.design.bap",
       "systemPackage": true
@@ -157,7 +167,7 @@
       "name": "Application Installer",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.14",
+      "version": "0.2.15",
       "filename": "com.system.installer.bap",
       "url": "../system/com.system.installer.bap",
       "systemPackage": true
@@ -227,7 +237,7 @@
       "name": "UX Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "filename": "com.system.ux.bap",
       "url": "../system/com.system.ux.bap",
       "systemPackage": true

@@ -21,7 +21,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
   const t = (key, values = {}) => i18n.t(key, values);
   const packageRef = app => [app.distribution, app.ownerUid, app.id].join("|");
   const activeOwnerUid = session.userUid || (session.uid === "system" ? "local" : session.uid);
-  const activeActivityId = activity?.id || "main";
+  const activityId = activity?.id || "main";
   const getPackage = ref => installed.find(app => packageRef(app) === ref) || null;
   const documentRef = root.ownerDocument;
   root.classList.add("package-manager");
@@ -164,7 +164,12 @@ export async function mountInstaller(root, { core, session, activity = null, int
     return repositoryCatalogue;
   }
 
-  async function openActivity(activityId, data = {}) {
+  async function openActivity(targetActivityId, data = {}) {
+    if (!["main", "store", "details"].includes(targetActivityId)) {
+      message = t("activityNavigationUnavailable");
+      await render();
+      return;
+    }
     const startActivity = core.activities?.startActivity;
     if (typeof startActivity !== "function") {
       message = t("activityNavigationUnavailable");
@@ -172,10 +177,8 @@ export async function mountInstaller(root, { core, session, activity = null, int
       return;
     }
     await startActivity({
-      appId: session.appId || "com.system.installer",
-      activityId,
-      distribution: session.packageDistribution || "system",
-      ownerUid: session.packageOwnerUid || "system",
+      appId: session.appId,
+      activityId: targetActivityId,
       data
     });
   }
@@ -431,7 +434,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
   }
 
   function bottomNavigation() {
-    const current = activeActivityId === "main" ? "manager" : "store";
+    const current = activityId === "main" ? "manager" : "store";
     return Card("", "", "", [Row([
       Button(t("managerTab"), "navigate-manager", "", current === "manager" ? "filled" : "tonal", busy),
       Button(t("storeTab"), "navigate-store", "", current === "store" ? "filled" : "tonal", busy)
@@ -535,8 +538,8 @@ export async function mountInstaller(root, { core, session, activity = null, int
 
   async function renderNow() {
     if (disposed) return;
-    if (activeActivityId === "store") return renderStoreScreen();
-    if (activeActivityId === "details") return renderDetailsScreen();
+    if (activityId === "store") return renderStoreScreen();
+    if (activityId === "details") return renderDetailsScreen();
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     const visiblePackages = installed.filter(app => {
       if (distributionFilter !== "all" && app.distribution !== distributionFilter) return false;
@@ -1109,7 +1112,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
 
   try {
     await loadInventory(true);
-    if (activeActivityId === "store" || activeActivityId === "details") await ensureStoreCatalogue();
+    if (activityId === "store" || activityId === "details") await ensureStoreCatalogue();
     await render();
   } catch (error) {
     showError(error);

@@ -1,6 +1,7 @@
 import { APPLICATION_CAPABILITY_LOCKDOWN_SCRIPT } from "./application-capability-lockdown.js";
 import { createInputApi } from "./input-api.js?v=0.1.1";
-import { createUxLayoutSurface } from "./ux-layouts.js?v=0.1.2";
+import { createUxLayoutSurface } from "./ux-layouts.js?v=0.1.3";
+import { APPLICATION_API_ANIMATION_BINDER } from "./application-api.js";
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PACKAGE_MODULES = 128;
@@ -18,7 +19,7 @@ import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.10.3";
+} from "./application-rpc-schema.js?v=0.10.4";
 
 function errorRecord(error) {
   return {
@@ -629,6 +630,25 @@ function makeApi(shape,session,version,localeConfiguration){
     }
   });
   let dispatchDesignEvent=()=>{};
+  let dispatchAnimationFrame=()=>{};
+  const animationFrameListeners=new Set();
+  if(api.animation){
+    api.animation=Object.freeze({
+      ...api.animation,
+      onFrame(handler){
+        if(typeof handler!=="function")throw new TypeError("animation.onFrame requires a callback");
+        animationFrameListeners.add(handler);
+        return ()=>animationFrameListeners.delete(handler);
+      },
+      subscribe(handler){return this.onFrame(handler)}
+    });
+    dispatchAnimationFrame=frame=>{
+      if(!frame||!Array.isArray(frame.tracks))return;
+      for(const handler of [...animationFrameListeners]){
+        try{handler(frame)}catch(error){console.error("Animation frame subscriber failed",error)}
+      }
+    };
+  }
   const localizer=createAppLocalizer(localeConfiguration);
   api.i18n=localizer.api;
   api.input=createInputApi(window,()=>api.policy?.check?.("input.events").then(Boolean));
@@ -641,7 +661,7 @@ function makeApi(shape,session,version,localeConfiguration){
     if(remoteActivities){
       const layoutApi=createUxLayoutSurface({
         root:document.getElementById("baklava-app-root"),
-        remoteUx, activities:remoteActivities, session
+        remoteUx, activities:remoteActivities, session, animation:api.animation
       });
       api.ux=Object.freeze({ ...facade.api, ...layoutApi });
     } else {
@@ -662,7 +682,7 @@ function makeApi(shape,session,version,localeConfiguration){
   };
   document.addEventListener("keydown", handleBackKeyDown, true);
   updateAppLocale=localizer.update;
-  return Object.freeze({api:Object.freeze(api),dispatchDesignEvent});
+  return Object.freeze({api:Object.freeze(api),dispatchDesignEvent,dispatchAnimationFrame});
 }
 function installMediatedAudioApi(){
   const sampleRate=48000, blockSize=1024;
@@ -793,6 +813,7 @@ window.addEventListener("message",async event=>{
   activePort=event.ports[0];
   installMediatedAudioApi();
   let dispatchDesignEvent=()=>{};
+  let dispatchAnimationFrame=()=>{};
   let activeCore=null;
   activePort.onmessage=messageEvent=>{
     const message=messageEvent.data;
@@ -829,6 +850,10 @@ window.addEventListener("message",async event=>{
     }
     if(message?.type==="DESIGN_EVENT"){
       dispatchDesignEvent({type:String(message.eventType||""),...(message.detail||{})});
+      return;
+    }
+    if(message?.type==="ANIMATION_FRAME"){
+      dispatchAnimationFrame(message.frame||{});
       return;
     }
     if(message?.type==="RPC_RESPONSE"){
@@ -876,6 +901,7 @@ window.addEventListener("message",async event=>{
     const core=apiContext.api;
     activeCore=core;
     dispatchDesignEvent=apiContext.dispatchDesignEvent;
+    dispatchAnimationFrame=apiContext.dispatchAnimationFrame;
     apiProcessExit=code=>core.process?.exit?.(code)??Promise.resolve();
     installExecutionAccounting();
     const modules=payload.modules||{};
@@ -1069,6 +1095,22 @@ export async function mountSandboxedApplication({
     onMessage: message => handleControlMessage(message)
   });
   let disposed = false;
+  let disposeAnimationFrames = null;
+  const animationBinder = api[APPLICATION_API_ANIMATION_BINDER];
+  if (typeof animationBinder === "function") {
+    Promise.resolve(animationBinder({
+      session,
+      emit: frame => {
+        if (disposed) return;
+        try { channel.port1.postMessage({ type: "ANIMATION_FRAME", frame }); }
+        catch (error) { console.warn("Animation frame forwarding failed", error); }
+      }
+    })).then(unsubscribe => {
+      if (typeof unsubscribe !== "function") return;
+      if (disposed) unsubscribe();
+      else disposeAnimationFrames = unsubscribe;
+    }).catch(error => console.warn("Animation frame subscription unavailable", error));
+  }
   let runtimeReady = false;
   let systemBackSequence = 0;
   const pendingSystemBack = new Map();
@@ -1101,6 +1143,8 @@ export async function mountSandboxedApplication({
       pending.resolve(false);
     }
     pendingSystemBack.clear();
+    try { disposeAnimationFrames?.(); } catch {}
+    disposeAnimationFrames = null;
     if (timeout) clearTimeout(timeout);
     if (activeDesignEvents) {
       for (const type of designEventTypes) root.removeEventListener(type, forwardDesignEvent);

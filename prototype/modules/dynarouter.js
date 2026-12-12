@@ -60,6 +60,13 @@ const PATHS = new Map([
     schedulingClass: "interactive", failurePolicy: "fail-closed", statePolicy: "stateless",
     systemProviders: ["com.system.localization"]
   })],
+  ["system.animation", Object.freeze({
+    id: "system.animation", kind: "line", mode: "system-service",
+    transport: "connection", frame: "AnimationRequest",
+    schedulingClass: "realtime", failurePolicy: "fail-closed", statePolicy: "stateless",
+    delegatedAuthorization: true,
+    systemProviders: ["com.system.animation"]
+  })],
   ["system.ui-design", Object.freeze({
     id: "system.ui-design", kind: "line", mode: "system-service",
     transport: "connection", frame: "DesignConfiguration",
