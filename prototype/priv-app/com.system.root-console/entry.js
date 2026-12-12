@@ -4,7 +4,6 @@ import {
   Text, TextField, TopAppBar
 } from "../../modules/semantic-components.js";
 
-const ROOT_CAPABILITY = "system-api.root.console";
 const MAX_SOURCE_BYTES = 64 * 1024;
 const SANDBOX_TIMEOUT_MS = 8000;
 
@@ -202,16 +201,13 @@ export async function mountRootConsole(root, { core, session }) {
   await ensureSystemPermissions(core, session, ["ui.design"]);
 
   const state = {
-    mode: "sandbox",
-    source: [
-      "console.log('sandbox:', typeof document, typeof core);",
-      "return { isolated: true, value: 6 * 7 };"
-    ].join("\n"),
+    mode: "root",
+    source: "return await core.fs.list('/');",
     output: "",
     resultStatus: "",
     resultMeta: "",
     resultTone: "normal",
-    modeStatus: "",
+    modeStatus: "Root authority provided by Kernel",
     busy: false,
     modeChanging: false
   };
@@ -235,64 +231,27 @@ export async function mountRootConsole(root, { core, session }) {
   async function enterRootMode() {
     if (state.modeChanging || state.mode === "root") return;
     state.modeChanging = true;
-    state.modeStatus = "Ожидание подтверждения…";
+    state.modeStatus = "Используется Root authority Kernel";
     await render();
-    try {
-      const result = await core.policy.ensure(session, ROOT_CAPABILITY, {}, {
-        timeoutMs: 300000, pollMs: 120
-      });
-      if (disposed) {
-        if (result?.status === "granted") await core.policy.revoke(session, ROOT_CAPABILITY);
-        return;
-      }
-      if (result?.status !== "granted" ||
-          !(await core.policy.check(session, ROOT_CAPABILITY))) {
-        state.mode = "sandbox";
-        state.modeStatus = "Доступ отклонён";
-        state.resultTone = "error";
-        state.resultStatus = "Доступ отклонён";
-        state.output = "Kernel не подтвердил system-api.root.console. Код не запускался.";
-        return;
-      }
-      state.mode = "root";
-      state.modeStatus = "Root активен";
-      state.resultTone = "normal";
-      state.resultStatus = "Root авторизован";
-    } catch (error) {
-      state.mode = "sandbox";
-      state.modeStatus = "Root не активирован: " + (error?.message || String(error));
-      state.resultTone = "error";
-      state.resultStatus = "Запрос Root завершился ошибкой";
-    } finally {
-      state.modeChanging = false;
-      await render();
-    }
+    state.mode = "root";
+    state.modeStatus = "Root authority активна";
+    state.resultTone = "normal";
+    state.resultStatus = "Root ready";
+    state.modeChanging = false;
+    await render();
   }
 
   async function enterSandboxMode() {
     if (state.modeChanging || state.mode === "sandbox") return;
     state.modeChanging = true;
-    state.modeStatus = "Отключение Root…";
+    state.modeStatus = "Переключение на изолированное выполнение…";
     await render();
-    try {
-      const granted = await core.policy.check(session, ROOT_CAPABILITY);
-      if (granted) await core.policy.revoke(session, ROOT_CAPABILITY);
-      state.mode = "sandbox";
-      state.modeStatus = granted
-        ? "Root отключён"
-        : "Песочница активна";
-      state.resultStatus = "Песочница активна";
-      state.resultTone = "success";
-    } catch (error) {
-      state.mode = "sandbox";
-      state.modeStatus = "Песочница включена, но отзыв Root grant не подтверждён: " +
-        (error?.message || String(error));
-      state.resultStatus = "Проверьте разрешение в Центре разрешений";
-      state.resultTone = "error";
-    } finally {
-      state.modeChanging = false;
-      await render();
-    }
+    state.mode = "sandbox";
+    state.modeStatus = "Sandbox active; Kernel Root authority remains unchanged";
+    state.resultStatus = "Песочница активна";
+    state.resultTone = "success";
+    state.modeChanging = false;
+    await render();
   }
 
   async function runCode() {
@@ -317,14 +276,11 @@ export async function mountRootConsole(root, { core, session }) {
 
     try {
       if (state.mode === "root") {
-        if (!(await core.policy.check(session, ROOT_CAPABILITY))) {
-          throw Object.assign(new Error("Root grant отсутствует или был отозван"), { code: "EACCES" });
-        }
         const value = await core.rootConsole.execute(session, source);
         state.output = value === undefined ? "undefined" :
           typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? String(value);
         state.resultStatus = "Выполнено в Root";
-        state.resultTone = "error";
+        state.resultTone = "success";
       } else {
         const result = await executeInSandbox(source);
         state.output = result.output;
@@ -378,11 +334,6 @@ export async function mountRootConsole(root, { core, session }) {
     disposed = true;
     root.removeEventListener("click", onClick);
     root.removeEventListener("input", onInput);
-    if (state.mode === "root") {
-      void core.policy.revoke(session, ROOT_CAPABILITY).catch(error =>
-        console.error("Could not revoke Root Console session grant on close", error)
-      );
-    }
     root.replaceChildren();
   };
 }

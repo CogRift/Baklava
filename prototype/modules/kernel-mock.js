@@ -6,8 +6,8 @@ import { validateBapManifest, compareBapVersions } from "./bap-manifest-validato
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
   DEFAULT_INSTALL_PERMISSION_IDS, findAppPermission
-} from "./permissions-catalog.js?v=0.1.2";
-import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
+} from "./permissions-catalog.js?v=0.1.3";
+import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.2";
 import { KernelProcessManager } from "./process-manager.js?v=0.1.8";
 import { normalizePackageIdentity, normalizeInstallProfileOptions, packageRegistryKey, packageFileRoot, packageDurablePrefix, packageDataRoot, parsePackageDataPath } from "./package-identity.js";
 export { KernelProcessManager };
@@ -180,18 +180,26 @@ function cloneProcessArguments(value) {
   catch { throw new KernelError("EINVAL", "Process arguments cannot be structured-cloned"); }
 }
 
+function isSystemPackageRecord(app) {
+  return app?.distribution === "system" && app?.ownerUid === "system" &&
+    app?.systemPackage === true;
+}
+
 function permissionAllowedForApp(app, capability) {
   if (APP_PERMISSION_IDS.includes(capability)) return true;
+  const permission = findAppPermission(capability);
+  if (permission?.systemAppOnly === true && !isSystemPackageRecord(app)) return false;
   return ["privileged", "root"].includes(app?.privilegeLevel) &&
     PRIVILEGED_PERMISSION_IDS.includes(capability);
 }
 
 function permissionAllowedForSession(session, app, capability) {
   if (APP_PERMISSION_IDS.includes(capability)) return true;
-  return Boolean(["privileged", "root"].includes(app?.privilegeLevel) &&
+  return Boolean(permissionAllowedForApp(app, capability) &&
+    ["privileged", "root"].includes(app?.privilegeLevel) &&
     session?.packagePrivilegeLevel === app.privilegeLevel &&
     session?.packageDistribution === app.distribution &&
-    session?.packageOwnerUid === app.ownerUid && PRIVILEGED_PERMISSION_IDS.includes(capability));
+    session?.packageOwnerUid === app.ownerUid);
 }
 
 function effectiveRequestedCapabilities(requested, principal) {
@@ -2808,13 +2816,9 @@ export class MockKernel {
       throw new KernelError("EACCES", "Privileged identity must match the Kernel package registry");
     }
 
-    if (!parentSession && sandboxMode === "root") {
-      const rootGrant = [...this.#grants.values()].some(grant =>
-        grant.appId === appId && grant.uid === uid && grant.capability === "system-api.root.console"
-      );
-      if (privilegeLevel !== "root" || installMode !== "root" || !rootGrant) {
-        throw new KernelError("EACCES", "Root JS console requires a confirmed Root privilege profile and its grant");
-      }
+    if (!parentSession && sandboxMode === "root" &&
+        (privilegeLevel !== "root" || installMode !== "root")) {
+      throw new KernelError("EACCES", "Root execution requires a confirmed Root install profile");
     }
     if (!parentSession && sandboxMode === "off") {
       const authorizer = options.authorizer;
@@ -3649,14 +3653,63 @@ export class MockKernel {
     }
   }
 
-  #hasRootFsAccess(session) {
-    // User-FS owner views are Kernel-created immutable session projections.
-    // Resolve them back to the authenticated caller before checking grants;
-    // never pass a synthetic owner projection to the session authenticator.
+  #isRootAuthoritySession(session) {
+    // User-FS owner views are Kernel-created immutable projections. Resolve
+    // them to the authenticated original session before checking its profile.
     const authority = this.#rootFsDelegates.get(session) || session;
-    return authority?.installMode === "root" && authority?.sandboxMode === "root" &&
-      authority?.packagePrivilegeLevel === "root" && this.hasGrant(authority, "system-api.root.console") &&
-      this.hasGrant(authority, "files.system.write");
+    const record = this.#packageRecord(
+      authority?.appId, authority?.packageOwnerUid, authority?.packageDistribution
+    );
+    const confirmedUserRoot = record?.distribution === "user" &&
+      record?.installMode === "root" && record?.privilegeLevel === "root" &&
+      authority?.installMode === "root" && authority?.sandboxMode === "root" &&
+      authority?.packagePrivilegeLevel === "root";
+    const trustedSystemRoot = authority?.uid === "system" &&
+      authority?.packageDistribution === "system" && authority?.packageOwnerUid === "system" &&
+      record?.distribution === "system" && record?.ownerUid === "system" &&
+      record?.systemPackage === true && record?.baseImage === true &&
+      record?.privilegeLevel === "root" && authority?.packagePrivilegeLevel === "root" &&
+      typeof record?.trustedRole === "string" && record.trustedRole.length > 0 &&
+      authority?.trustedRole === record.trustedRole;
+    return confirmedUserRoot || trustedSystemRoot;
+  }
+
+  #hasRootFsAccess(session) {
+    return this.#isRootAuthoritySession(session);
+  }
+
+  #isTrustedSystemPackageSession(session) {
+    const record = this.#packageRecord(
+      session?.appId, session?.packageOwnerUid, session?.packageDistribution
+    );
+    return session?.uid === "system" &&
+      session?.packageDistribution === "system" && session?.packageOwnerUid === "system" &&
+      record?.distribution === "system" && record?.ownerUid === "system" &&
+      record?.systemPackage === true;
+  }
+
+  #hasSystemFilesystemAccess(session, path, operation = "read") {
+    if (!this.#isTrustedSystemPackageSession(session) ||
+        !this.hasGrant(session, "files.system.write")) return false;
+    const normalized = normalizeFsPath(path);
+    const segments = normalized.split("/").filter(Boolean);
+    const first = segments[0];
+    const protectedPath = ["users", "security", "vdom", "packages"].includes(first) ||
+      (first === "system" &&
+        (normalized === "/system/apps" || normalized.startsWith("/system/apps/"))) ||
+      ["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
+        normalized === prefix || normalized.startsWith(prefix + "/")) ||
+      (first === "apps" && segments[2] === "staging");
+    if (protectedPath) return false;
+    // A System write grant may edit files below a mounted directory, but may
+    // not remove/rename the filesystem root or an entire top-level mount.
+    if (operation === "write" && segments.length <= 1) return false;
+    return true;
+  }
+
+  #canWriteSystemPath(session, path) {
+    return this.#hasRootSystemAccess(session) ||
+      this.#hasSystemFilesystemAccess(session, path, "write");
   }
 
   #authorizePathInternal(session, path, operation) {
@@ -3737,6 +3790,13 @@ export class MockKernel {
       }
     }
 
+    if (this.#hasSystemFilesystemAccess(session, normalized, operation)) {
+      this.#recordAuditEvent(operation === "write" ? "fs.system.write" : "fs.system.read", session, {
+        path: normalized, systemPackageGrant: true
+      });
+      return normalized;
+    }
+
     const segments = normalized.split("/").filter(Boolean);
     const protectedSystemPath = ["users", "security", "vdom", "packages"].includes(first) ||
       (first === "system" && !normalized.startsWith("/system/apps/")) ||
@@ -3765,9 +3825,7 @@ export class MockKernel {
   }
 
   #hasRootSystemAccess(session) {
-    return session?.installMode === "root" && session?.sandboxMode === "root" &&
-      session?.packagePrivilegeLevel === "root" && this.hasGrant(session, "system-api.root.console") &&
-      this.hasGrant(session, "files.system.write");
+    return this.#hasRootFsAccess(session);
   }
 
   #systemPathHasChildren(path) {
@@ -4044,7 +4102,7 @@ export class MockKernel {
         throw new KernelError("EISDIR");
       }
       if (existingMeta) throw new KernelError("EINVAL", "Cannot overwrite a special file with regular content");
-      if (!this.#hasRootSystemAccess(session)) throw new KernelError("EACCES");
+      if (!this.#canWriteSystemPath(session, requested)) throw new KernelError("EACCES");
       const updates = new Map([[requested, { kind: "file", content }]]);
       let persisted;
       if (expectedSha256 !== null && this.#isSystemFsPersistablePath(requested)) {
@@ -4105,7 +4163,7 @@ export class MockKernel {
       }
       const existed = this.#files.has(normalized) || this.#userFsMeta.has(normalized);
       if (!existed) return false;
-      if (!this.#hasRootSystemAccess(session)) throw new KernelError("EACCES");
+      if (!this.#canWriteSystemPath(session, normalized)) throw new KernelError("EACCES");
       const persisted = await this.#persistSystemFsUpdates(session,
         new Map([[normalized, { kind: "deleted" }]]));
       this.#recordAuditEvent("fs.unlink", session, {
@@ -4324,7 +4382,7 @@ export class MockKernel {
       const normalized = this.#authorizePath(session, path, "write");
       const owner = this.#userFsOwnerSession(session, normalized);
       if (!owner) {
-        if (!this.#hasRootSystemAccess(session)) throw new KernelError("EACCES");
+        if (!this.#canWriteSystemPath(session, normalized)) throw new KernelError("EACCES");
         if (normalized === "/") throw new KernelError("EEXIST");
         const parts = normalized.split("/").filter(Boolean);
         const created = [];
@@ -4404,7 +4462,7 @@ export class MockKernel {
       const normalized = this.#authorizePath(session, path, "write");
       const owner = this.#userFsOwnerSession(session, normalized);
       if (!owner) {
-        if (!this.#hasRootSystemAccess(session)) throw new KernelError("EACCES");
+        if (!this.#canWriteSystemPath(session, normalized)) throw new KernelError("EACCES");
         if (normalized === "/") throw new KernelError("EBUSY");
         if (!this.#systemPathIsDirectory(normalized)) throw new KernelError("ENOTDIR");
         if (this.#systemPathHasChildren(normalized)) throw new KernelError("ENOTEMPTY");
@@ -4681,8 +4739,13 @@ export class MockKernel {
       const destination = this.#authorizePath(session, to, "write");
       if (source === destination) return { moved: 0 };
       const rootAccess = this.#hasRootSystemAccess(session);
+      const systemWriteAccess = !rootAccess &&
+        source.split("/")[1] === destination.split("/")[1] &&
+        this.#hasSystemFilesystemAccess(session, source, "write") &&
+        this.#hasSystemFilesystemAccess(session, destination, "write");
+      const systemMutationAccess = rootAccess || systemWriteAccess;
       if (source === "/" || destination === "/") throw new KernelError("EBUSY");
-      if (source.split("/")[1] !== destination.split("/")[1] && !rootAccess) throw new KernelError("EXDEV");
+      if (source.split("/")[1] !== destination.split("/")[1] && !systemMutationAccess) throw new KernelError("EXDEV");
       const sourceOwner = this.#userFsOwnerSession(session, source);
       const destinationOwner = this.#userFsOwnerSession(session, destination);
       if (source.startsWith("/users/") || destination.startsWith("/users/")) {
@@ -4693,7 +4756,7 @@ export class MockKernel {
         return this.#withUserFsPathLease(session, source, (lease, fsOwner) =>
           this.#renameUserFsUnderLease(session, fsOwner, source, destination, lease), "write");
       }
-      if (rootAccess) {
+      if (systemMutationAccess) {
         if (destination.startsWith(source + "/")) throw new KernelError("EINVAL", "Cannot move a directory into itself");
         const sourceDirectory = this.#systemPathIsDirectory(source);
         const movingFiles = [...this.#files.entries()].filter(([path]) =>
@@ -4732,7 +4795,8 @@ export class MockKernel {
         }
         const moved = movingFiles.length + movingMeta.length;
         this.#recordAuditEvent("fs.rename", session, {
-          from: source, to: destination, entries: moved, durable: persisted.durable, rootProfile: true
+          from: source, to: destination, entries: moved, durable: persisted.durable,
+          rootProfile: rootAccess, systemPackageGrant: systemWriteAccess
         });
         return { moved };
       }
@@ -4872,16 +4936,12 @@ export class MockKernel {
 
   requestGrant(session, capability, scope = {}) {
     this.#assertSession(session);
+    if (this.#hasRootFsAccess(session)) {
+      this.#recordAuditEvent("permission.root_implicit", session, { capability });
+      return { status: "granted", capability, implicit: true };
+    }
     const now = this.#refreshPendingPermissionRequests();
     const app = this.#packageRecord(session.appId, session.packageOwnerUid, session.packageDistribution) || null;
-    if (capability === "files.system.write" &&
-        !(session.installMode === "root" && session.sandboxMode === "root" &&
-          session.packagePrivilegeLevel === "root" && this.hasGrant(session, "system-api.root.console"))) {
-      this.#recordAuditEvent("permission.reject", session, {
-        capability, reason: "confirmed_root_profile_required"
-      });
-      throw new KernelError("EACCES", "System filesystem mutation requires a confirmed Root privilege profile");
-    }
     const legacySystemCapability = [
       "audio.out.speaker", "fs.io.transform", "network.configure",
       "system-api.graph.execute", "system-api.objects.global.read",
@@ -4898,11 +4958,15 @@ export class MockKernel {
     if (PRIVILEGED_PERMISSION_IDS.includes(capability) &&
         !permissionAllowedForSession(session, app, capability)) {
       const activeLevel = app?.privilegeLevel || session.packagePrivilegeLevel || "normal";
+      const permission = findAppPermission(capability);
+      const systemOnly = permission?.systemAppOnly === true && !isSystemPackageRecord(app);
       this.#recordAuditEvent("permission.reject", session, {
-        capability, reason: "privileged_profile_required", privilegeLevel: activeLevel
+        capability, reason: systemOnly ? "system_app_only" : "privileged_profile_required",
+        privilegeLevel: activeLevel
       });
-      throw new KernelError("EACCES",
-        "Capability " + capability + " requires the Privileged or Root profile; this package is " + activeLevel);
+      throw new KernelError("EACCES", systemOnly
+        ? "Capability " + capability + " may only be requested by a trusted System application"
+        : "Capability " + capability + " requires the Privileged or Root profile; this package is " + activeLevel);
     }
     const dynamicProcessPermission = capability === "process.detached.multiple";
     if (app && (!Array.isArray(app.requested) ||
@@ -4961,17 +5025,18 @@ export class MockKernel {
     return item.status;
   }
 
+  hasRootAuthority(session) {
+    this.#assertSession(session);
+    return this.#hasRootFsAccess(session);
+  }
+
   hasGrant(session, capability, requestedScope = {}) {
     this.#assertSession(session);
+    if (this.#hasRootFsAccess(session)) return true;
     // The app-local input stream is confined by the opaque-origin sandbox iframe.
     // It is a baseline window capability, not a grant to observe/control other apps.
     if (capability === "input.events") {
       return true;
-    }
-    if (capability === "files.system.write" &&
-        !(session.installMode === "root" && session.sandboxMode === "root" &&
-          session.packagePrivilegeLevel === "root" && this.hasGrant(session, "system-api.root.console"))) {
-      return false;
     }
     const principal = principalKey(session) + ":" + capability;
     for (const [key, grant] of this.#grants) {
@@ -6103,9 +6168,9 @@ export class MockKernel {
     const packageLocales = manifestValidation.locales;
 
     const declaredRequested = new Set(manifestValidation.requested);
-    if (installMode === "root" || installMode === "system") declaredRequested.add("system-api.root.console");
+    if (installMode === "system") declaredRequested.add("system-api.root.console");
     if (installMode === "system") declaredRequested.add("system-api.execution.unsandboxed");
-    const policyPrincipal = { privilegeLevel };
+    const policyPrincipal = { privilegeLevel, distribution, ownerUid, systemPackage };
     // A package may declare privileged-only capabilities while being installed
     // with Normal privilege. Keep the signed manifest intact, but omit those
     // capabilities from the effective installed request set. They cannot prompt,
@@ -6122,7 +6187,7 @@ export class MockKernel {
         : requestedCapabilities.filter(capability => DEFAULT_INSTALL_PERMISSION_IDS.includes(capability) &&
             findAppPermission(capability)?.requiresExplicitConsent !== true);
     }
-    if (installMode === "root" || installMode === "system") {
+    if (installMode === "system") {
       autoGrantedCapabilities.push("system-api.root.console");
     }
     if (installMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
@@ -6899,7 +6964,7 @@ export class MockKernel {
       throw new KernelError("E_INTEGRITY", "Installed application manifest permissions are invalid");
     }
     const declaredRequested = new Set(manifest.requested);
-    if (nextMode === "root" || nextMode === "system") declaredRequested.add("system-api.root.console");
+    if (nextMode === "system") declaredRequested.add("system-api.root.console");
     if (nextMode === "system") declaredRequested.add("system-api.execution.unsandboxed");
     const policyRecord = { ...current, ...nextIdentity };
     declaredRequested.add("input.events");
@@ -6913,7 +6978,7 @@ export class MockKernel {
         capability !== "application.screen.embed" &&
         (capability !== "files.system.write" || nextMode === "root"));
     }
-    if (nextMode === "root" || nextMode === "system") autoGrantedCapabilities.push("system-api.root.console");
+    if (nextMode === "system") autoGrantedCapabilities.push("system-api.root.console");
     if (nextMode === "system") autoGrantedCapabilities.push("system-api.execution.unsandboxed");
     autoGrantedCapabilities.push("input.events");
     autoGrantedCapabilities = [...new Set(autoGrantedCapabilities)];

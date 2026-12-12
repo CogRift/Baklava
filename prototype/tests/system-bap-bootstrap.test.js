@@ -146,7 +146,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   const processMonitorPackage = packages.find(item => item.id === "com.system.process-monitor");
   assert.equal(processMonitorPackage?.version, "0.2.5");
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
-  assert.equal(rootConsolePackage?.version, "0.2.4");
+  assert.equal(rootConsolePackage?.version, "0.2.5");
   const volumePackage = packages.find(item => item.id === "com.system.volume");
   assert.equal(volumePackage?.version, "0.1.8");
   assert.equal(volumePackage?.system?.uiExport, "mountVolumePanel");
