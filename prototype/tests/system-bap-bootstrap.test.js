@@ -24,7 +24,10 @@ function repositoryFetcher(counter = { calls: 0 }) {
   return async input => {
     counter.calls += 1;
     const url = new URL(input);
-    const path = resolve(prototypeRoot, "." + decodeURIComponent(url.pathname));
+    const pathname = decodeURIComponent(url.pathname);
+    const prototypeIndex = pathname.indexOf("/prototype/");
+    const localPath = prototypeIndex >= 0 ? pathname.slice(prototypeIndex + "/prototype".length) : pathname;
+    const path = resolve(prototypeRoot, "." + localPath);
     try {
       const bytes = await readFile(path);
       return new Response(bytes, { status: 200 });
@@ -182,7 +185,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the installed App Manager service must expose the explicit security-profile action");
 
   const installerRecord = packages.find(item => item.id === "com.system.installer");
-  assert.equal(installerRecord?.version, "0.2.13");
+  assert.equal(installerRecord?.version, "0.2.14");
   assert.equal(installerRecord?.desktop, true,
     "System Installer must remain discoverable as a desktop-launched application");
   assert.equal(installerRecord?.activities?.find(activity => activity.id === "main")?.screen, true,
@@ -341,7 +344,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.13");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.14");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));
@@ -391,9 +394,9 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    const path = url.pathname === "/packages/repository/index.json"
+    const path = url.pathname === "/prototype/packages/repository/index.json"
       ? resolve(prototypeRoot, "packages/repository/index.json")
-      : resolve(prototypeRoot, "." + url.pathname);
+      : resolve(prototypeRoot, "." + url.pathname.replace(/^\/prototype/, ""));
     try { return new Response(await readFile(path), { status: 200 }); }
     catch { return new Response("Not found", { status: 404 }); }
   };
@@ -409,8 +412,8 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   assert.equal(result.packages.length, 18);
   assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.8"));
   assert.deepEqual(requests, [
-    "/packages/repository/index.json",
-    "/packages/system/com.system.volume.bap"
+    "/prototype/packages/repository/index.json",
+    "/prototype/packages/system/com.system.volume.bap"
   ], "existing signed packages are reused; only the new system package is downloaded");
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
@@ -440,9 +443,9 @@ test("an existing signed system image is incrementally migrated when a new UX se
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    const path = url.pathname === "/packages/repository/index.json"
+    const path = url.pathname === "/prototype/packages/repository/index.json"
       ? resolve(prototypeRoot, "packages/repository/index.json")
-      : resolve(prototypeRoot, "." + url.pathname);
+      : resolve(prototypeRoot, "." + url.pathname.replace(/^\/prototype/, ""));
     try { return new Response(await readFile(path), { status: 200 }); }
     catch { return new Response("Not found", { status: 404 }); }
   };
@@ -453,7 +456,7 @@ test("an existing signed system image is incrementally migrated when a new UX se
   });
   assert.equal(result.packages.length, 18);
   assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.6"));
-  assert.deepEqual(requests, ["/packages/repository/index.json", "/packages/system/com.system.ux.bap"],
+  assert.deepEqual(requests, ["/prototype/packages/repository/index.json", "/prototype/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
 });
 
@@ -521,9 +524,9 @@ test("completed system images boot offline and never download packages implicitl
   const installedInstaller = records.find(item => item.id === "com.system.installer");
   // Keep the installed version and cached archive manifest consistent. The
   // repository is then advanced below to model an update available after boot.
-  installedInstaller.version = "0.2.13";
+  installedInstaller.version = "0.2.14";
   await archiveCache.put("package:com.system.installer", {
-    version: "0.2.13", filename: "com.system.installer.bap",
+    version: "0.2.14", filename: "com.system.installer.bap",
     bytes: packageBytes.get("com.system.installer")
   });
   await durableStore.commit([{
@@ -535,14 +538,14 @@ test("completed system images boot offline and never download packages implicitl
   }]);
 
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
-  installerDescriptor.version = "0.2.14";
-  installerDescriptor.filename = "com.system.installer-0.2.14.bap";
-  installerDescriptor.url = "/packages/system/com.system.installer-0.2.14.bap";
+  installerDescriptor.version = "0.2.15";
+  installerDescriptor.filename = "com.system.installer-0.2.15.bap";
+  installerDescriptor.url = "../system/com.system.installer-0.2.15.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
   const updatedManifest = JSON.parse(new TextDecoder().decode(updatedEntries.get("manifest.json")));
-  updatedManifest.version = "0.2.14";
+  updatedManifest.version = "0.2.15";
   updatedEntries.set("manifest.json", JSON.stringify(updatedManifest, null, 2) + "\n");
   updatedEntries.set("signature.sig", JSON.stringify({
     algorithm: "Ed25519", publisher: "com.baklava.dev", key_id: "baklava-dev-local", signature: "fixture"
@@ -553,7 +556,7 @@ test("completed system images boot offline and never download packages implicitl
   const fetcher = async input => {
     const url = new URL(input);
     requests.push(url.pathname);
-    if (url.pathname === "/packages/repository/index.json") {
+    if (url.pathname === "/prototype/packages/repository/index.json") {
       return new Response(JSON.stringify(repositoryCatalogue), { status: 200 });
     }
     if (url.pathname === installerDescriptor.url) {
@@ -572,9 +575,38 @@ test("completed system images boot offline and never download packages implicitl
   });
 
   assert.equal(result.offline, true);
-  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.13",
+  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.14",
     "a newer repository version is not applied during normal boot");
   assert.deepEqual(requests, [], "a completed image makes zero network requests during boot");
-  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.13",
+  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.14",
     "the locally installed package remains unchanged until an explicit update");
+});
+
+test("signed system package bootstrap resolves every BAP below a GitHub Pages project-site path", async () => {
+  const durableStore = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({
+    documentRef: null, durableStateStore: durableStore, privilegedAppManifests: []
+  });
+  await env.ready;
+
+  const requests = [];
+  const fetcher = async input => {
+    requests.push(new URL(input).pathname);
+    return repositoryFetcher()(input);
+  };
+  const result = await provisionSystemPackages({
+    durableStore,
+    installer: env.core.installer,
+    appRegistry: env.modules.apps,
+    systemServices: env.systemServices,
+    archiveCache: memoryArchiveCache(),
+    fetcher,
+    baseUrl: "https://pages.example/Baklava/"
+  });
+
+  assert.equal(result.packages.length, 18);
+  assert.equal(requests.length, 19);
+  assert.equal(requests[0], "/Baklava/prototype/packages/repository/index.json");
+  assert.ok(requests.slice(1).every(path => path.startsWith("/Baklava/prototype/packages/system/")));
+  assert.ok(result.packages.every(record => record.systemPackage === true && record.baseImage === true));
 });

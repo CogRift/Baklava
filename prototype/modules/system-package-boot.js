@@ -3,7 +3,7 @@ import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1"
 import { readBapArchive } from "./bap-archive.js";
 
 const BOOTSTRAP_KEY = "system/packages/bootstrap-v9";
-const REPOSITORY_PATH = "/packages/repository/index.json";
+const REPOSITORY_PATH = "prototype/packages/repository/index.json";
 const MAX_SYSTEM_PACKAGES = 64;
 const ARCHIVE_CACHE_DB = "baklava-system-bap-cache-v2";
 const ARCHIVE_CACHE_STORE = "entries";
@@ -28,8 +28,13 @@ function validateCatalogue(catalogue, repositoryUrl) {
     }
     seen.add(item.id);
     const url = new URL(item.url, repositoryUrl);
+    const packagesRootPath = new URL("../", repositoryUrl).pathname;
+    const relativePackagePath = url.pathname.startsWith(packagesRootPath)
+      ? url.pathname.slice(packagesRootPath.length)
+      : "";
     if (url.origin !== repositoryUrl.origin ||
-        !/^\/packages\/(?:system|releases)\/[a-z0-9._/-]+\.bap$/i.test(url.pathname)) {
+        !/^(?:system|releases)\/[a-z0-9._/-]+\.bap$/i.test(relativePackagePath) ||
+        relativePackagePath.split("/").some(part => part === "." || part === "..")) {
       throw new Error("Repository package URL is outside trusted package directories");
     }
     if (item.systemPackage === true) {

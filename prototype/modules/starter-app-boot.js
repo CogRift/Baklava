@@ -9,13 +9,13 @@ export const STARTER_USER_APPS = Object.freeze([
     id: "com.baklava.files",
     version: "1.0.18",
     filename: "com.baklava.files-1.0.18.bap",
-    url: "/packages/releases/com.baklava.files-1.0.18.bap"
+    url: "prototype/packages/releases/com.baklava.files-1.0.18.bap"
   }),
   Object.freeze({
     id: "com.baklava.tone-player",
     version: "1.0.2",
     filename: "com.baklava.tone-player-1.0.2.bap",
-    url: "/packages/releases/com.baklava.tone-player-1.0.2.bap"
+    url: "prototype/packages/releases/com.baklava.tone-player-1.0.2.bap"
   })
 ]);
 
@@ -89,6 +89,7 @@ export async function provisionStarterUserApps({
   const skipped = [];
   const failed = [];
   const base = new URL(baseUrl);
+  const releasesRoot = new URL("prototype/packages/releases/", base);
 
   const persistMarker = async () => {
     const marker = {
@@ -125,8 +126,11 @@ export async function provisionStarterUserApps({
         }
 
         const packageUrl = new URL(descriptor.url, base);
+        const relativePackagePath = packageUrl.pathname.startsWith(releasesRoot.pathname)
+          ? packageUrl.pathname.slice(releasesRoot.pathname.length)
+          : "";
         if (packageUrl.origin !== base.origin ||
-            !/^\/packages\/releases\/[a-z0-9._-]+\.bap$/i.test(packageUrl.pathname)) {
+            !/^[a-z0-9._-]+\.bap$/i.test(relativePackagePath)) {
           throw Object.assign(new Error("Starter package URL is outside the same-origin releases directory"), { code: "EACCES" });
         }
         const response = await fetcher(packageUrl.href, { cache: "no-store" });

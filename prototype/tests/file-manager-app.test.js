@@ -136,7 +136,7 @@ test("ordinary repository catalogue contains the signed current Baklava Files re
   assert.ok(item);
   assert.equal(item.version, "1.0.18");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/packages/releases/com.baklava.files-1.0.18.bap");
+  assert.equal(item.url, "../releases/com.baklava.files-1.0.18.bap");
   const archive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.files-1.0.18.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   assert.equal(manifest.version, "1.0.18");

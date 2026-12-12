@@ -305,7 +305,7 @@ test("ordinary repository catalogue publishes Audio Nodes 1.0.7 as a hidden-shor
   assert.ok(item);
   assert.equal(item.version, "1.0.7");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "/packages/releases/com.baklava.audio-nodes-1.0.7.bap");
+  assert.equal(item.url, "../releases/com.baklava.audio-nodes-1.0.7.bap");
   const archive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.audio-nodes-1.0.7.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   assert.equal(manifest.desktop, false);

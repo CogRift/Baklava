@@ -39,7 +39,7 @@ function fixture() {
 }
 
 const descriptor = (id = "com.baklava.redteam-lab", version = "1.2.3") => ({
-  id, version, filename: `${id}.bap`, url: `/packages/system/${id}.bap`
+  id, version, filename: `${id}.bap`, url: `./${id}.bap`
 });
 
 const fetchPackage = async () => ({ ok: true, blob: async () => new Blob(["signed package"]) });

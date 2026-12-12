@@ -146,3 +146,29 @@ test("a completed starter marker does not prevent updating an installed stale ap
   assert.ok(desktopApps.some(item => item.id === "com.baklava.files"),
     "the updated screen-bearing Files main Activity is included in the desktop inventory");
 });
+
+test("starter package URLs resolve inside a GitHub Pages project-site path", async () => {
+  const store = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, privilegedAppManifests: [], durableStateStore: store });
+  await env.ready;
+
+  const baseUrl = "https://pages.example/Baklava/";
+  const requested = [];
+  const fetchRelease = releaseFetcher();
+  const result = await provisionStarterUserApps({
+    durableStore: store,
+    installer: env.core.installer,
+    uid: "local",
+    fetcher: async url => {
+      requested.push(new URL(url).pathname);
+      return fetchRelease(url);
+    },
+    baseUrl
+  });
+
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(requested.sort(), STARTER_USER_APPS
+    .map(item => new URL(item.url, baseUrl).pathname)
+    .sort());
+  assert.ok(requested.every(path => path.startsWith("/Baklava/prototype/packages/releases/")));
+});

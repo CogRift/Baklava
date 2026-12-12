@@ -4,11 +4,19 @@
 - This grant is strictly window-local: it does not permit global input capture, cross-window control, input injection or control of another app. Those capabilities remain separate dangerous permissions requiring explicit user consent.
 - The explicit-consent-only behavior recorded in the historical 2026-12-06 entry was later superseded and reverted. Do not use that historical entry as the current implementation/specification status.
 
-# SPEC Compliance Audit — current snapshot 2026-12-11
+# SPEC Compliance Audit — current snapshot 2026-12-12
 
 > This document records implementation status and verification evidence. Dated historical snapshots are retained as history and must not override the single normative `docs/architecture/spec.md`.
 
 Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–72 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
+
+## GitHub Pages project-site package path repair (2026-12-12)
+
+- Reproduced the degraded first boot on `https://cogrift.github.io/Baklava/`: starter app and system BAP requests escaped the project-site path to origin-root `/packages/...` and returned 404, although the signed archives existed under `/Baklava/prototype/packages/`.
+- Starter provisioning now resolves the two ordinary releases from the host document base. System package boot resolves the repository catalogue from that same base and validates relative system/release descriptors within the package root. The Installer resolves from its embedding page base, validates same-origin/package-root paths, and retains Ed25519 verification.
+- System index descriptors use `./<filename>`; repository descriptors use `../system/<filename>` and `../releases/<filename>`. Both package builders generate this path contract, so future rebuilds do not restore origin-root URLs.
+- Advanced and re-signed Application Installer BAP to 0.2.14; regenerated system and repository indexes.
+- Verification: focused package/Installer regression set 55/55 passed; JavaScript syntax check passed; 63/63 Ed25519 BAP signatures verified; `git diff --check` passed. New project-site tests cover all 18 signed system packages and both starter packages below `/Baklava/`.
 
 ## First-boot system package revision repair
 
