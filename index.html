@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#111318">
+  <link rel="icon" type="image/svg+xml" href="/prototype/web/favicon.svg">
+  <title>Baklava</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111318; color: #e4e2e9; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; }
+    #baklava-root { min-height: 100vh; }
+    .entry-state { box-sizing: border-box; display: grid; align-content: center; gap: 12px; min-height: 100vh; padding: 32px; margin: 0 auto; max-width: 760px; }
+    .entry-state h1 { margin: 0; font-size: 1.35rem; }
+    .entry-state p { margin: 0; color: #c5c3cc; line-height: 1.6; }
+    .entry-state pre { overflow: auto; max-height: 35vh; padding: 12px; border-radius: 12px; background: #20232a; white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main id="baklava-root" aria-busy="true">
+    <p id="entry-loading" class="entry-state" role="status">Запуск загрузчика Baklava…</p>
+  </main>
+  <script src="/prototype/runtime/host-entry-loader.js?v=0.2.0" defer></script>
+</body>
+</html>
