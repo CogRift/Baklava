@@ -43,7 +43,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 npm run dev
 ```
 
-Or run `./run.sh` from `prototype/`. The server serves the permanent repository-root `/index.html` directly. That small document starts the classic loader, which registers the root-scoped Service Worker and downloads the independent HTML fragments, CSS and local vendor/runtime modules from the same server. Missing module files are requested on demand; successful responses are cached for offline fallback. No HTML document is assembled or generated. The server listens on HTTP port `8765` and HTTPS port `8766` by default; it is intended for trusted local-network development, not direct internet exposure.
+Or run `./run.sh` from `prototype/`. The server serves the permanent repository-root `/index.html` directly. That small document starts the classic loader, which derives the deployment base path from its own URL, registers the Service Worker inside that scope, and downloads the independent HTML fragments, CSS and local vendor/runtime modules from the same server. Missing module files are requested on demand; successful responses are cached for offline fallback. No HTML document is assembled or generated. Relative entrypoint URLs support both origin-root hosting and GitHub Pages project sites below paths such as `/Baklava/`. The server listens on HTTP port `8765` and HTTPS port `8766` by default; it is intended for trusted local-network development, not direct internet exposure.
 
 See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for runtime details and browser verification requirements.
 

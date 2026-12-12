@@ -1,3 +1,13 @@
+## 2026-12-12 — GitHub Pages project-site path support
+
+### Fixed
+- Changed the root entrypoint and favicon references to deployment-relative URLs so the same repository works at the origin root and under a project path such as `/Baklava/`.
+- Derived Service Worker registration URL and scope from the classic loader location; the worker now pre-caches assets relative to its registration scope and only handles same-origin requests inside that scope.
+- Advanced the static-cache generation to v2 so root-scoped cache entries from the previous deployment are not reused by the project-site worker.
+
+### Verification
+- Added regression coverage for root deployment and a repository project-site subpath, including scope isolation and base-relative shell precaching. `npm --prefix prototype run check`, focused module-loader/Service Worker tests (11/11), and `git diff --check` passed.
+
 ## 2026-12-11 — Canonical specification and documentation reconciliation
 
 - Merged the Phase 6 addendum into `docs/architecture/spec.md`; removed the second active `docs/architecture/SPEC.md` so there is one normative specification.

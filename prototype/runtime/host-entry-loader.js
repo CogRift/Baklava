@@ -26,10 +26,13 @@
     root.setAttribute("aria-busy", "false");
   }
 
-  async function prepareOfflineCache() {
+  async function prepareOfflineCache(appBaseURL) {
     if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
     try {
-      await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
+      await navigator.serviceWorker.register(
+        new URL("service-worker.js", appBaseURL),
+        { scope: appBaseURL.pathname }
+      );
       await Promise.race([
         navigator.serviceWorker.ready,
         new Promise(resolve => setTimeout(resolve, 6000))
@@ -56,7 +59,7 @@
       return;
     }
 
-    await prepareOfflineCache();
+    await prepareOfflineCache(new URL("../../", scriptURL));
     const loaderURL = new URL("./module-loader.js?v=0.1.0", scriptURL);
     const { initializeRuntimeModules } = await import(loaderURL.href);
     await initializeRuntimeModules({

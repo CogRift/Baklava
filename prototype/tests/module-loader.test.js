@@ -4,12 +4,17 @@ import { readFile } from "node:fs/promises";
 
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
-test("repository root is a permanent document entrypoint, not a generated build output", async () => {
+test("repository root entrypoint supports root and project-site deployment paths", async () => {
   const html = await read("../../index.html");
+  const bootstrap = await read("../runtime/host-entry-loader.js");
   assert.match(html, /<main id="baklava-root"/);
-  assert.match(html, /src="\/prototype\/runtime\/host-entry-loader\.js/);
+  assert.ok(html.includes('href="./prototype/web/favicon.svg"'));
+  assert.ok(html.includes('src="./prototype/runtime/host-entry-loader.js?v=0.2.0"'));
   assert.doesNotMatch(html, /@include|\.build\/web/);
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i);
+  assert.ok(bootstrap.includes('new URL("../../", scriptURL)'));
+  assert.ok(bootstrap.includes('new URL("service-worker.js", appBaseURL)'));
+  assert.ok(bootstrap.includes("{ scope: appBaseURL.pathname }"));
 });
 
 test("runtime loader fetches independent HTML, CSS and arbitrary module files", async () => {
@@ -36,7 +41,7 @@ test("static assets are downloaded at runtime and retain the existing prototype 
   assert.match(server, /request_path == "\/service-worker\.js"/);
   assert.match(server, /request_path\.startswith\("\/prototype\/"\)/);
   assert.doesNotMatch(server, /build-web-entry|Assembling the browser entrypoint|\.build.*web.*index/);
-  assert.match(root, /href="\/prototype\/web\/favicon\.svg"/);
+  assert.ok(root.includes('href="./prototype/web/favicon.svg"'));
 });
 
 test("development and build commands never assemble a finished HTML document", async () => {
