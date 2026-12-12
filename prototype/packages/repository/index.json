@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-12T18:52:59.698Z",
+  "generatedAt": "2026-12-12T20:04:07.088Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -17,9 +17,9 @@
       "name": "Baklava Files",
       "description": "Secure user file manager for Baklava OS.",
       "category": "productivity",
-      "version": "1.0.18",
-      "filename": "com.baklava.files-1.0.18.bap",
-      "url": "../releases/com.baklava.files-1.0.18.bap",
+      "version": "1.0.19",
+      "filename": "com.baklava.files-1.0.19.bap",
+      "url": "../releases/com.baklava.files-1.0.19.bap",
       "systemPackage": false
     },
     {

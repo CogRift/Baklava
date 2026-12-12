@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.files",
   "name": "Baklava Files",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "execution_model": "main",
   "description": "Secure user file manager for Baklava OS.",
   "requested": [
