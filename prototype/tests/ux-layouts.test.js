@@ -91,6 +91,13 @@ test("UX screen sequence rejects unknown state targets, duplicate IDs and invali
   assert.throws(() => normalizeUxScreenSequence({
     ...base, unsupported: true
   }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    mode: "all",
+    screens: Array.from({ length: 5 }, (_, index) => ({
+      id: "screen-" + index, type: "activity",
+      intent: { appId: "com.example.app", activityId: "screen-" + index }
+    }))
+  }), { code: "EINVAL" }, "simultaneous Activity panes respect the four-surface process quota");
 });
 
 test("horizontal split switches to vertical on narrow viewports and vertical split adapts on short viewports", () => {
@@ -162,7 +169,6 @@ test("UX screen sequence mounts Activity screens through Activity Manager and an
   const unmounted = [];
   const animationTracks = [];
   const removedTracks = [];
-  let frameListener = null;
   const session = { processId: "installer-window", appId: "com.example.installer" };
   const surface = createUxLayoutSurface({
     root,
@@ -193,10 +199,6 @@ test("UX screen sequence mounts Activity screens through Activity Manager and an
         animationTracks.push({ owner, descriptor, track });
         return track;
       },
-      onFrame(callback) {
-        frameListener = callback;
-        return () => { if (frameListener === callback) frameListener = null; };
-      },
       async remove(owner, id) { removedTracks.push({ owner, id }); return true; }
     }
   });
@@ -211,10 +213,16 @@ test("UX screen sequence mounts Activity screens through Activity Manager and an
       } },
       { id: "store", type: "activity", intent: {
         appId: "com.example.installer", activityId: "store"
-      } }
+      } },
+      { id: "tools", type: "layout", layout: {
+        template: "single", slots: { content: null }, gap: 0
+      } },
+      { id: "separator", type: "divider", orientation: "vertical", thickness: 2 }
     ]
   });
 
+  assert.ok(sequence.slot("tools") instanceof FakeElement, "a screen may expose a nested UX layout slot");
+  assert.equal(sequence.screenElement("separator").getAttribute("role"), "separator");
   assert.equal(root.children.length, 1, "screen sequence is one UX surface in the current Activity window");
   assert.equal(mounted.length, 1);
   assert.equal(mounted[0].intent.activityId, "main");
@@ -235,18 +243,17 @@ test("UX screen sequence mounts Activity screens through Activity Manager and an
   assert.equal(removedTracks.length, 1, "the previous screen transition track is retired before a new one starts");
 
   const latestTrack = animationTracks[1].track;
-  frameListener?.({
-    frameId: 1,
-    tracks: [{ id: latestTrack.id, values: { offset: 0, opacity: 1 } }]
-  });
-  assert.equal(sequence.element.style.opacity, "1");
+  assert.equal(sequence.animationId(), latestTrack.id);
+  assert.deepEqual(animationTracks[1].descriptor.from, { x: 16, y: 0, opacity: 0 });
+  assert.deepEqual(animationTracks[1].descriptor.to, { x: 0, y: 0, opacity: 1 });
+  assert.equal(sequence.element.style.opacity, undefined,
+    "UX does not imperatively consume animation frames; Design applies Animation values during post-render composition");
 
   await sequence.dispose();
   assert.equal(unmounted.length, 2);
   assert.equal(unmounted[1].surfaceId, "surface-store");
   assert.equal(removedTracks.length, 2);
   assert.equal(root.children.length, 0);
-  assert.equal(frameListener, null);
   await surface.dispose();
 });
 

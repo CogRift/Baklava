@@ -329,7 +329,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.15");
+  assert.equal(manifest.version, "0.2.16");
   assert.equal(manifest.desktop, true);
   assert.equal(manifest.category, "system");
   assert.deepEqual(manifest.activities.map(item => item.id), ["main", "store", "details"]);
@@ -339,10 +339,14 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
   assert.ok(entry.includes('fieldKey: "app-profile:"'),
     "the signed Installer BAP must expose direct privilege selectors on installed app cards");
-  assert.ok(entry.includes("core.activities?.startActivity"),
-    "the signed Installer BAP must use Activity Manager navigation rather than a local screen router");
-  assert.equal(entry.includes("activeActivityId = activityId"), false,
-    "the signed Installer BAP must not switch Activity screens inside a private DOM router");
+  assert.ok(entry.includes("core.ux?.createScreenSequence"),
+    "the signed Installer BAP must create its optional UX-owned screen sequence");
+  assert.ok(entry.includes("screenSequence.setActiveScreen(targetActivityId, nextData)"),
+    "navigation updates the UX active-screen ID and input data together");
+  assert.ok(entry.includes('screenSequence?.slot(activeActivityId, "content")'),
+    "each Installer screen renders into its own UX layout slot");
+  assert.equal(entry.includes("core.activities?.startActivity"), false,
+    "switching Installer screens must not create another Activity window");
   assert.ok(entry.includes('action: "security-profile"'),
     "profile changes must use the dedicated App Manager action without needing a package file");
   assert.ok(semantics.includes("export function AnchoredDialog"));
@@ -379,10 +383,10 @@ test("signed UX Service BAP ships the adaptive split layout and pointer-resize f
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const layouts = new TextDecoder().decode(archive.entries.get("code/modules/ux-layouts.js") || new Uint8Array());
   assert.equal(manifest.id, "com.system.ux");
-  assert.equal(manifest.version, "0.1.7");
+  assert.equal(manifest.version, "0.1.8");
   assert.ok(layouts.includes('element.style.height = "100%"'));
   assert.ok(layouts.includes('applyRatio(vertical ?'));
   assert.ok(layouts.includes('column-gap:var(--ux-gap)'));
   const catalogue = JSON.parse(await readFile(new URL("../packages/system/index.json", import.meta.url), "utf8"));
-  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.7");
+  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.8");
 });

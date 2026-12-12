@@ -113,6 +113,9 @@ export function normalizeUxScreenSequence(input) {
     }
     invalid("Unsupported UX screen type at index " + index);
   });
+  if (mode === "all" && screens.filter(screen => screen.type === "activity").length > 4) {
+    invalid("A simultaneous UX sequence may mount at most four Activity screens per process");
+  }
   const state = input.state ?? {};
   if (!state || typeof state !== "object" || Array.isArray(state) ||
       (Object.getPrototypeOf(state) !== Object.prototype && Object.getPrototypeOf(state) !== null) ||
@@ -547,8 +550,9 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session, ani
       // and publishes current tick values in the RenderObject.
       track = await animation.create(session, {
         id: id + "-transition-" + (++transition), targetId: id,
-        from: { offset: descriptor.orientation === "horizontal" ? 16 : 10, opacity: 0 },
-        to: { offset: 0, opacity: 1 }, physics
+        from: { x: descriptor.orientation === "horizontal" ? 16 : 0,
+          y: descriptor.orientation === "vertical" ? 10 : 0, opacity: 0 },
+        to: { x: 0, y: 0, opacity: 1 }, physics
       });
     };
     const renderState = async () => {

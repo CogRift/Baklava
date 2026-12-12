@@ -266,7 +266,7 @@ test("signed UX service and Files release publish the implemented UX and text-ed
   const uxArchive = await readBapArchive(new Blob([await readFile(new URL("../packages/system/com.system.ux.bap", import.meta.url))]));
   const uxManifest = JSON.parse(new TextDecoder().decode(uxArchive.entries.get("manifest.json")));
   assert.equal(uxManifest.id, "com.system.ux");
-  assert.equal(uxManifest.version, "0.1.7");
+  assert.equal(uxManifest.version, "0.1.8");
   assert.equal(uxManifest.system.serviceExport, "startUxService");
   assert.ok([...uxArchive.entries.keys()].some(path => path.endsWith("/modules/ux-layouts.js")));
 

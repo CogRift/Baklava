@@ -1,3 +1,15 @@
+## 2026-12-12 — Installer navigation through optional UX screen state
+
+### Fixed
+- Installer no longer calls `startActivity()` when switching among Manager, Store and Details. These surfaces are nested UX `single` layouts inside one `createScreenSequence()` container and the current Activity/window. Navigation atomically updates `activeScreen` and its `data` payload, then renders into that screen’s UX slot; Details receives the selected `packageId` through state.
+- UX sequence state remains opt-in: apps may use one semantic render tree or their own Activity navigation. Sequence descriptors accept Activity, nested layout and divider nodes, horizontal/vertical ordering, active/all modes, named layout slots and validated state updates. `active` mounts only the selected Activity; `all` is capped at four simultaneous Activity surfaces per process.
+- Screen transitions now create tracks through the independent Animation application and attach `animationId` metadata to the semantic render tree. The Animation Service publishes tick values; Design applies only trusted numeric values in its post-render compositor/RenderObject path. UX does not imperatively write animation frames to DOM styles.
+- Advanced the signed Application Installer BAP to `0.2.16` and UX Service BAP to `0.1.8`.
+
+### Verification
+- Focused Activity/UX/Installer/Animation/Design pipeline suite: **86/86 passed**. JavaScript syntax checks and `git diff --check` passed.
+- `npm --prefix prototype run check` passed. `npm --prefix prototype run build:system` regenerated the system/repository catalogues (19 system packages / 27 repository entries); `npm --prefix prototype run verify:packages` verified all **65 Ed25519-signed BAP archives**.
+
 ## 2026-12-12 — UX Activity screens and standalone Animation Service
 
 ### Added

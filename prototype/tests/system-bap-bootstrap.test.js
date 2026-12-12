@@ -185,7 +185,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the installed App Manager service must expose the explicit security-profile action");
 
   const installerRecord = packages.find(item => item.id === "com.system.installer");
-  assert.equal(installerRecord?.version, "0.2.15");
+  assert.equal(installerRecord?.version, "0.2.16");
   assert.equal(installerRecord?.desktop, true,
     "System Installer must remain discoverable as a desktop-launched application");
   assert.equal(installerRecord?.activities?.find(activity => activity.id === "main")?.screen, true,
@@ -344,7 +344,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.15");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.16");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));
@@ -455,7 +455,7 @@ test("an existing signed system image is incrementally migrated when a new UX se
     baseUrl: "http://localhost/"
   });
   assert.equal(result.packages.length, 19);
-  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.7"));
+  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.8"));
   assert.deepEqual(requests, ["/prototype/packages/repository/index.json", "/prototype/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
 });
@@ -569,10 +569,10 @@ test("completed system images boot offline and never download packages implicitl
   });
 
   assert.equal(result.offline, true);
-  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.15",
+  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.16",
     "a newer repository version is not applied during normal boot");
   assert.deepEqual(requests, [], "a completed image makes zero network requests during boot");
-  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.15",
+  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.16",
     "the locally installed package remains unchanged until an explicit update");
 });
 

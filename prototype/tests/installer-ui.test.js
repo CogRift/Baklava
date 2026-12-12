@@ -177,7 +177,7 @@ test("System Installer renders its package picker, security profile, destination
       assert.match(root.textContent, /Переместить в систему/,
         "ordinary User packages expose the move-to-System action");
     } finally {
-      dispose();
+      await dispose();
     }
   } finally {
     for (const dispose of disposers.reverse()) await dispose?.();
@@ -265,11 +265,55 @@ async function createInstallerHarness({ beforeMount, activity = { id: "main" }, 
   for (const capability of manifest.bootstrapCapabilities) env.systemServices.grantCritical(session, capability);
   const activityCalls = [];
   const activityWindowIds = [];
+  const sequenceStateChanges = [];
+  const uxApi = Object.freeze({
+    async createScreenSequence(descriptor) {
+      const sequenceRoot = documentRef.createElement("div");
+      sequenceRoot.className = "fake-ux-screen-sequence";
+      const slots = new Map();
+      for (const screen of descriptor.screens) {
+        const cell = documentRef.createElement("div");
+        cell.dataset.uxScreen = screen.id;
+        const content = documentRef.createElement("div");
+        content.dataset.uxSlot = "content";
+        cell.append(content);
+        sequenceRoot.append(cell);
+        slots.set(screen.id, { cell, content });
+      }
+      const activeKey = descriptor.activeKey || "activeScreen";
+      let state = { ...descriptor.state };
+      const updateVisibility = () => {
+        for (const [id, slot] of slots) {
+          slot.cell.hidden = descriptor.mode === "active" && id !== state[activeKey];
+          slot.cell.style.display = slot.cell.hidden ? "none" : "flex";
+        }
+      };
+      updateVisibility();
+      root.append(sequenceRoot);
+      return Object.freeze({
+        slot: screenId => {
+          const slot = slots.get(screenId);
+          assert.ok(slot, "UX screen slot exists: " + screenId);
+          return slot.content;
+        },
+        getState: () => ({ ...state }),
+        async setActiveScreen(screenId, data) {
+          state = { ...state, [activeKey]: screenId, ...(data === undefined ? {} : { data }) };
+          updateVisibility();
+          sequenceStateChanges.push({ ...state });
+          return { ...state };
+        },
+        animationId: () => null,
+        async dispose() { sequenceRoot.remove(); return true; }
+      });
+    }
+  });
   const root = new FakeElement("div", documentRef);
   let disposeActivity = null;
   let activityCore;
   activityCore = new Proxy(env.core, {
     get(target, key) {
+      if (key === "ux") return uxApi;
       if (key === "activities") return Object.freeze({
         ...target.activities,
         startActivity: async request => {
@@ -295,9 +339,9 @@ async function createInstallerHarness({ beforeMount, activity = { id: "main" }, 
   disposeActivity = await mountInstaller(root, { core: activityCore, session, activity, intent });
   return {
     documentRef, env, root, installerSession: session, installerServiceSession: installerSession,
-    activityCalls, activityWindowIds,
+    activityCalls, activityWindowIds, sequenceStateChanges,
     async dispose() {
-      disposeActivity?.();
+      await disposeActivity?.();
       for (const cleanup of disposers.reverse()) await cleanup?.();
     }
   };
@@ -609,32 +653,28 @@ test("Installer Store switches to package Details inside the same Activity windo
     }
   });
   try {
-    const { root, activityCalls, activityWindowIds } = harness;
+    const { root, activityCalls, activityWindowIds, sequenceStateChanges } = harness;
     assert.match(root.textContent, /Store Details Sample/);
     assert.match(root.textContent, /Магазин приложений/);
     assert.match(root.textContent, /Менеджер/);
     const details = findElement(root, item => item.dataset?.action === "view-app" &&
       item.dataset?.appId === "store.details.sample");
-    assert.ok(details, "the Store entry exposes a separate Details Activity action");
+    assert.ok(details, "the Store entry exposes a Details screen action");
     dispatchRoot(root, "click", details);
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(activityCalls.length, 1, "Installer delegates the Details transition to Activity Manager");
-    assert.deepEqual(activityCalls[0], {
-      appId: "com.system.installer",
-      activityId: "details",
-      data: { packageId: "store.details.sample" }
-    });
-    assert.equal(activityWindowIds[0], "test-window");
+    assert.equal(activityCalls.length, 0, "changing a UX screen must not launch another Activity");
+    assert.equal(activityWindowIds.length, 0, "switching screens must not create another OS window");
+    assert.deepEqual(sequenceStateChanges.at(-1), {
+      activeScreen: "details", data: { packageId: "store.details.sample" }
+    }, "the selected UX screen and its input data are both updated");
     assert.match(root.textContent, /О приложении/);
     assert.match(root.textContent, /Назад в магазин/);
     const back = findElement(root, item => item.dataset?.action === "navigate-store");
-    assert.ok(back, "Details exposes an Activity Manager back-to-Store action");
+    assert.ok(back, "Details exposes an in-place route back to Store");
     dispatchRoot(root, "click", back);
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(activityCalls.length, 2);
-    assert.equal(activityCalls[1].activityId, "store");
-    assert.deepEqual(activityWindowIds, ["test-window", "test-window"],
-      "Details and Store stay in the same top-level window");
+    assert.equal(activityCalls.length, 0);
+    assert.equal(sequenceStateChanges.at(-1).activeScreen, "store");
     assert.match(root.textContent, /Магазин приложений/);
   } finally {
     await harness.dispose();
