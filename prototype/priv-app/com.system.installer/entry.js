@@ -66,7 +66,16 @@ export async function mountInstaller(root, { core, session, activity = null, int
     other: "categoryOther"
   };
   const categoryOptions = ["all", "productivity", "development", "multimedia", "security", "system", "utilities", "other"];
-  const repositoryUrl = new URL("/packages/repository/index.json", documentRef.defaultView?.location?.href || "http://localhost/");
+  const deploymentBase = (() => {
+    for (const candidate of [documentRef.baseURI, documentRef.referrer, documentRef.defaultView?.location?.href]) {
+      try {
+        const url = new URL(candidate);
+        if (url.protocol === "http:" || url.protocol === "https:") return new URL("./", url);
+      } catch {}
+    }
+    return new URL("http://localhost/");
+  })();
+  const repositoryUrl = new URL("prototype/packages/repository/index.json", deploymentBase);
 
   function getFetcher() {
     const view = documentRef.defaultView;
@@ -77,12 +86,16 @@ export async function mountInstaller(root, { core, session, activity = null, int
 
   function packageUrlFromDescriptor(item) {
     const url = new URL(item.url, repositoryUrl);
+    const packagesRootPath = new URL("../", repositoryUrl).pathname;
+    const relativePackagePath = url.pathname.startsWith(packagesRootPath)
+      ? url.pathname.slice(packagesRootPath.length)
+      : "";
     if (url.origin !== repositoryUrl.origin ||
-        !/^\/packages\/(?:system|releases)\/[a-z0-9._/-]+\.bap$/i.test(url.pathname) ||
-        url.pathname.split("/").some(part => part === ".." || part === ".")) {
+        !/^(?:system|releases)\/[a-z0-9._/-]+\.bap$/i.test(relativePackagePath) ||
+        relativePackagePath.split("/").some(part => part === ".." || part === ".")) {
       throw new Error("Repository package URL is outside the trusted package directories");
     }
-    if (item.systemPackage === true && !url.pathname.startsWith("/packages/system/")) {
+    if (item.systemPackage === true && !relativePackagePath.startsWith("system/")) {
       throw new Error("A System package must be hosted in the signed system package directory");
     }
     return url;

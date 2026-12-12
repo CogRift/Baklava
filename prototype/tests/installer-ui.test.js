@@ -80,12 +80,14 @@ class FakeElement {
 }
 
 class FakeDocument {
-  constructor() {
+  constructor(url = "http://127.0.0.1:8765/") {
+    this.baseURI = url;
+    this.referrer = url;
     this.documentElement = { lang: "ru" };
     this.activeElement = null;
     this.defaultView = {
       confirm: () => false,
-      location: { href: "http://127.0.0.1:8765/" },
+      location: { href: url },
       fetch: globalThis.fetch,
       File: globalThis.File
     };
@@ -229,8 +231,8 @@ function dispatchRoot(root, type, target) {
   }
 }
 
-async function createInstallerHarness({ beforeMount, activity = { id: "main" }, intent = null } = {}) {
-  const documentRef = new FakeDocument();
+async function createInstallerHarness({ beforeMount, activity = { id: "main" }, intent = null, documentUrl = "http://127.0.0.1:8765/" } = {}) {
+  const documentRef = new FakeDocument(documentUrl);
   const env = createPrototypeEnvironment({ documentRef });
   await env.ready;
   const disposers = [];
@@ -323,7 +325,7 @@ test("App Manager checks the live repository and applies a confirmed signed upda
         id: "ui.app-manager.update-test", name: "App Manager update test",
         description: "Test update descriptor", category: "other", version: "2.0.0",
         filename: "ui.app-manager.update-test-2.0.0.bap",
-        url: "/packages/releases/ui.app-manager.update-test-2.0.0.bap",
+        url: "../releases/ui.app-manager.update-test-2.0.0.bap",
         systemPackage: false
       }]
     };
@@ -381,7 +383,7 @@ test("App Manager discovers and applies a signed Files update for an installed R
         id: "com.baklava.files", name: "Baklava Files",
         description: "Secure user file manager for Baklava OS.", category: "productivity",
         version: "1.0.17", filename: "com.baklava.files-1.0.17.bap",
-        url: "/packages/releases/com.baklava.files-1.0.17.bap", systemPackage: false
+        url: "../releases/com.baklava.files-1.0.17.bap", systemPackage: false
       }]
     };
     documentRef.defaultView.fetch = async url => {
@@ -576,7 +578,7 @@ test("Installer Store opens the package details Activity with the selected packa
               description: "A package used to validate the details screen.",
               category: "productivity", version: "1.0.0",
               filename: "store.details.sample-1.0.0.bap",
-              url: "/packages/releases/store.details.sample-1.0.0.bap",
+              url: "../releases/store.details.sample-1.0.0.bap",
               systemPackage: false
             }]
           })
@@ -626,7 +628,7 @@ test("Installer Store downloads and installs an ordinary signed BAP into the act
             id: "store.install.user-sample", name: "Store User Sample",
             description: "A regular application from the catalogue.", category: "productivity",
             version: "2.0.0", filename: "store.install.user-sample-2.0.0.bap",
-            url: "/packages/releases/store.install.user-sample-2.0.0.bap", systemPackage: false
+            url: "../releases/store.install.user-sample-2.0.0.bap", systemPackage: false
           }] })
         };
         if (String(url).endsWith("/packages/releases/store.install.user-sample-2.0.0.bap")) return {
@@ -664,19 +666,22 @@ test("Installer Store downloads and installs an ordinary signed BAP into the act
 
 
 test("Installer Store installs a signed System BAP through the dedicated Kernel system-package path", async () => {
+  const requests = [];
   const harness = await createInstallerHarness({
     activity: { id: "store" },
+    documentUrl: "https://pages.example/Baklava/",
     beforeMount: async ({ env, documentRef }) => {
       const candidateBytes = await readFile(new URL("../packages/system/com.system.cache.bap", import.meta.url));
     const candidate = new Blob([candidateBytes], { type: "application/vnd.baklava.app+zip" });
       documentRef.defaultView.fetch = async url => {
+        requests.push(String(url));
         if (String(url).endsWith("/packages/repository/index.json")) return {
           ok: true, status: 200,
           json: async () => ({ schema: "baklava-bap-repository-v1", packages: [{
             id: "com.system.cache", name: "Cache Service",
             description: "Publisher-signed Baklava system application package", category: "system",
             version: "0.1.2", filename: "com.system.cache.bap",
-            url: "/packages/system/com.system.cache.bap", systemPackage: true
+            url: "../system/com.system.cache.bap", systemPackage: true
           }] })
         };
         if (String(url).endsWith("/packages/system/com.system.cache.bap")) return {
@@ -706,6 +711,8 @@ test("Installer Store installs a signed System BAP through the dedicated Kernel 
     assert.equal(installed?.ownerUid, "system");
     assert.equal(installed?.systemPackage, true);
     assert.equal(installed?.category, "system");
+    assert.ok(requests.includes("https://pages.example/Baklava/prototype/packages/repository/index.json"));
+    assert.ok(requests.includes("https://pages.example/Baklava/prototype/packages/system/com.system.cache.bap"));
     assert.match(root.textContent, /Системный пакет Cache Service 0\.1\.2 установлен/);
   } finally {
     await harness.dispose();
@@ -726,7 +733,7 @@ test("Installer Details Activity renders the package information from the shared
               description: "Description visible on its own Activity screen.",
               category: "development", version: "1.4.0",
               filename: "store.details.direct-1.4.0.bap",
-              url: "/packages/releases/store.details.direct-1.4.0.bap", systemPackage: false
+              url: "../releases/store.details.direct-1.4.0.bap", systemPackage: false
             }]
           }) }
         : { ok: false, status: 404 };

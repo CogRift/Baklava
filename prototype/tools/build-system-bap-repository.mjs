@@ -227,7 +227,7 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
     category: manifest.category || "other",
     version: manifest.version,
     filename,
-    url: "/packages/system/" + filename,
+    url: "./" + filename,
     systemPackage: true
   });
   console.log(written ? "Built" : "Unchanged", filename, entries.size, "entries", (await stat(output)).size, "bytes");
@@ -242,7 +242,10 @@ const systemIndexChanged = await writeCatalogueIfChanged(resolve(outputRoot, "in
 
 // Publish signed application releases alongside system packages. Metadata comes
 // from the signed package manifest, not from filenames or user-controlled UI labels.
-const repositoryPackages = [...descriptors];
+const repositoryPackages = descriptors.map(item => ({
+  ...item,
+  url: "../system/" + item.filename
+}));
 for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(projectRoot, "test-apps"), { withFileTypes: true }))
   .filter(item => item.isDirectory()).map(item => item.name).sort()) {
   const sourceManifestPath = resolve(projectRoot, "test-apps", appDir, "manifest.json");
@@ -264,7 +267,7 @@ for (const appDir of (await (await import("node:fs/promises")).readdir(resolve(p
       category: signedManifest.category || "other",
       version: signedManifest.version,
       filename,
-      url: "/packages/releases/" + filename,
+      url: "../releases/" + filename,
       systemPackage: false
     });
   } catch (error) {

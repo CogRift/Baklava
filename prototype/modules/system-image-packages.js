@@ -7,6 +7,6 @@ export const SYSTEM_IMAGE_PACKAGES = Object.freeze([
     id: "com.baklava.redteam-lab",
     version: "1.2.4",
     filename: "com.baklava.redteam-lab.bap",
-    url: "./packages/system/com.baklava.redteam-lab.bap?v=1.2.4"
+    url: "prototype/packages/system/com.baklava.redteam-lab.bap?v=1.2.4"
   })
 ]);

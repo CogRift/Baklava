@@ -210,7 +210,7 @@ for (const appDirName of apps) {
     category: signedManifest.category || "other",
     version: signedManifest.version,
     filename,
-    url: "/packages/releases/" + filename,
+    url: "../releases/" + filename,
     systemPackage: false
   });
 }

@@ -88,7 +88,7 @@ Build the standalone, publisher-signed release:
 
 For a one-off manual package, `prototype/tools/sign-bap.mjs` accepts a source directory and output archive path; the incremental builder is preferred for normal development.
 
-The signed release is served at `/packages/releases/com.baklava.files-1.0.11.bap`; the ordinary repository descriptor points to 1.0.11. In System Installer choose **Добавить пакет** and select that BAP. Choose the privilege level separately. Normal installation suppresses privileged-only requests. For full filesystem access choose **Root** privilege level and **Root** security profile and confirm the warning. Package updates do not silently auto-grant newly requested capabilities; confirm the profile and review new grants explicitly.
+The signed release is served below the deployment base at `prototype/packages/releases/com.baklava.files-1.0.11.bap` (for GitHub Pages this is `/Baklava/prototype/packages/releases/com.baklava.files-1.0.11.bap`). The ordinary repository descriptor points to 1.0.11 with the relative URL `../releases/com.baklava.files-1.0.11.bap`. In System Installer choose **Добавить пакет** and select that BAP. Choose the privilege level separately. Normal installation suppresses privileged-only requests. For full filesystem access choose **Root** privilege level and **Root** security profile and confirm the warning. Package updates do not silently auto-grant newly requested capabilities; confirm the profile and review new grants explicitly.
 
 ## Audio applications
 

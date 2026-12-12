@@ -1,3 +1,15 @@
+## 2026-12-12 — Package URLs under GitHub Pages project-site paths
+
+### Fixed
+- Starter Files and Tone Player packages now resolve below the deployment base at `prototype/packages/releases/`; first-run provisioning no longer requests origin-root `/packages/releases/...` URLs.
+- System package bootstrap fetches `prototype/packages/repository/index.json` relative to the application base. System and user BAP links in generated catalogues are relative to their catalogue document, and URL validation constrains them to the same-origin `prototype/packages/{system,releases}/` directories.
+- System Installer resolves its repository from the embedding page's deployment base, validates catalogue package paths within the package root, and remains signature-enforcing. Its signed BAP was advanced to `0.2.14`.
+- Updated system/repository catalogues, both package builders, system-image package descriptors and developer documentation.
+
+### Verification
+- Project-site integration coverage now exercises all 18 signed system BAP downloads and both starter BAP downloads below `/Baklava/`.
+- Focused package/Installer regression tests: 55/55 passed; JavaScript syntax check passed; all 63 BAP signatures verified; `git diff --check` passed.
+
 ## 2026-12-12 — GitHub Pages project-site path support
 
 ### Fixed
