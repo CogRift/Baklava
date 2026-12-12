@@ -150,7 +150,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.6");
+  assert.equal(manifest.version, "0.2.8");
   assert.ok(service.includes("kind: rendered.kind"), "service must return the typed DisplayFrame contract");
   assert.ok(service.includes("compositorBase(stage, graph)"), "Compositor must consume the graph-connected base constant");
   assert.ok(effects.includes("kind: \"DisplayFrame\""));
@@ -329,7 +329,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.14");
+  assert.equal(manifest.version, "0.2.16");
   assert.equal(manifest.desktop, true);
   assert.equal(manifest.category, "system");
   assert.deepEqual(manifest.activities.map(item => item.id), ["main", "store", "details"]);
@@ -339,6 +339,14 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
   assert.match(entry, /import \{ AnchoredDialog \} from ".*semantic-components\.js"/);
   assert.ok(entry.includes('fieldKey: "app-profile:"'),
     "the signed Installer BAP must expose direct privilege selectors on installed app cards");
+  assert.ok(entry.includes("core.ux?.createScreenSequence"),
+    "the signed Installer BAP must create its optional UX-owned screen sequence");
+  assert.ok(entry.includes("screenSequence.setActiveScreen(targetActivityId, nextData)"),
+    "navigation updates the UX active-screen ID and input data together");
+  assert.ok(entry.includes('screenSequence?.slot(activeActivityId, "content")'),
+    "each Installer screen renders into its own UX layout slot");
+  assert.equal(entry.includes("core.activities?.startActivity"), false,
+    "switching Installer screens must not create another Activity window");
   assert.ok(entry.includes('action: "security-profile"'),
     "profile changes must use the dedicated App Manager action without needing a package file");
   assert.ok(semantics.includes("export function AnchoredDialog"));
@@ -347,6 +355,27 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
 });
 
 
+test("signed Animation system BAP owns the standalone timeline and spring runtime", async () => {
+  const path = new URL("../packages/system/com.system.animation.bap", import.meta.url);
+  const archive = await readBapArchive(new Blob([await readFile(path)]));
+  const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
+  const service = new TextDecoder().decode(archive.entries.get(
+    "code/priv-app/com.system.animation/service.js"
+  ) || new Uint8Array());
+  const runtime = new TextDecoder().decode(archive.entries.get(
+    "code/modules/animation-runtime.js"
+  ) || new Uint8Array());
+
+  assert.equal(manifest.id, "com.system.animation");
+  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.system?.serviceExport, "startAnimationService");
+  assert.ok(service.includes('"system.animation"'));
+  assert.ok(service.includes("createAnimationRuntime"));
+  assert.ok(runtime.includes("function tick("));
+  assert.ok(runtime.includes("function normalizePhysics("));
+  assert.ok(runtime.includes("function compose("));
+});
+
 test("signed UX Service BAP ships the adaptive split layout and pointer-resize fix", async () => {
   const archive = await readBapArchive(new Blob([await readFile(
     new URL("../packages/system/com.system.ux.bap", import.meta.url)
@@ -354,10 +383,10 @@ test("signed UX Service BAP ships the adaptive split layout and pointer-resize f
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const layouts = new TextDecoder().decode(archive.entries.get("code/modules/ux-layouts.js") || new Uint8Array());
   assert.equal(manifest.id, "com.system.ux");
-  assert.equal(manifest.version, "0.1.6");
+  assert.equal(manifest.version, "0.1.8");
   assert.ok(layouts.includes('element.style.height = "100%"'));
   assert.ok(layouts.includes('applyRatio(vertical ?'));
   assert.ok(layouts.includes('column-gap:var(--ux-gap)'));
   const catalogue = JSON.parse(await readFile(new URL("../packages/system/index.json", import.meta.url), "utf8"));
-  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.6");
+  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.8");
 });

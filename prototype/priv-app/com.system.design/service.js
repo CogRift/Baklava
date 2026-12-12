@@ -4,6 +4,25 @@ import { createGrayscaleHandler } from "../../modules/grayscale.js";
 import { executeUiDesignPlan } from "../../modules/visual-graph-runtime.js";
 import { expandSemanticRenderPayload } from "../../modules/render-payload-optimizer.js";
 
+export function applyAnimationFrame(tree, animationValues) {
+  const apply = node => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+    const props = node.props && typeof node.props === "object" && !Array.isArray(node.props)
+      ? { ...node.props } : null;
+    if (props) {
+      // Only a compositor response from the trusted Animation Service supplies
+      // evaluated values; strip any app-authored lookalike from the source VDOM.
+      delete props.animationValues;
+      const id = typeof props.animationId === "string" ? props.animationId : "";
+      if (id && Object.hasOwn(animationValues || {}, id)) props.animationValues = animationValues[id];
+    }
+    const result = { ...node, ...(props ? { props } : {}) };
+    if (Array.isArray(node.children)) result.children = node.children.map(apply);
+    return result;
+  };
+  return apply(tree);
+}
+
 /**
  * Trusted design priv-app. Its ordered stages are selected from the active
  * VisualGraph generation passed by Dynarouter; no hard-coded branch graph exists.
@@ -75,7 +94,7 @@ export async function startDesignService({ core, session }) {
           }
           return structuredClone(baseNode.constantValue);
         },
-        compositorAdd(base, addition, stage, execution) {
+        async compositorAdd(base, addition, stage, execution) {
           if (!base || base.kind !== "RenderObject") {
             const error = new Error("Compositor Add requires a RenderObject base input");
             error.code = "EINVAL";
@@ -86,7 +105,9 @@ export async function startDesignService({ core, session }) {
             error.code = "EINVAL";
             throw error;
           }
-          const renderObject = {
+          let tree = addition.tree;
+          let animationApplied = false;
+          let renderObject = {
             ...base,
             children: [...(base.children || []), addition.tree],
             effectLayers: [
@@ -94,11 +115,33 @@ export async function startDesignService({ core, session }) {
               ...(addition.effects || [])
             ]
           };
+          // Animation is a separately installed system application. Ask only
+          // for bounded per-track values: the large RenderObject/tree stay in
+          // this Design process and never cross the Animation Router IPC.
+          try {
+            const animated = await core.kernel.router.process(context.session, "system.animation", {
+              action: "compose"
+            });
+            if (animated && animated.animationValues && Array.isArray(animated.animationLayers)) {
+              tree = applyAnimationFrame(tree, animated.animationValues);
+              renderObject = {
+                ...renderObject,
+                animationLayers: [...(renderObject.animationLayers || []), ...animated.animationLayers],
+                animationValues: animated.animationValues,
+                animationFrameId: animated.animationFrameId
+              };
+              animationApplied = true;
+            }
+          } catch (error) {
+            if (error?.code !== "ENOTCONN" && error?.code !== "ENOENT") throw error;
+          }
           return {
             ...addition,
+            tree,
             composited: true,
             renderObject,
-            pipeline: [...(execution?.completedStages || ["ui.api", "renderer"]), "compositor.add"]
+            pipeline: [...(execution?.completedStages || ["ui.api", "renderer"]), "compositor.add",
+              ...(animationApplied ? ["animation.post-render"] : [])]
           };
         }
         });
@@ -166,6 +209,24 @@ export async function startDesignService({ core, session }) {
         grayscale.enabled = Boolean(request.enabled);
       } else if (request?.action === "seed") {
         md3.setSeed(request.seed);
+      } else if (request?.action === "motion-profile") {
+        if (!["fab", "screen"].includes(request.component)) {
+          const error = new Error("Unknown design motion profile");
+          error.code = "EINVAL";
+          throw error;
+        }
+        // Design owns motion policy; the separate Animation application owns
+        // interpolation, persistent physics and per-tick animation values.
+        if (request.component === "screen") return {
+          component: "screen",
+          physics: { stiffness: 260, damping: 28, mass: 1, settlePosition: 0.06, settleVelocity: 0.06 },
+          entrance: { stiffness: 300, damping: 32, mass: 1 }
+        };
+        return {
+          component: "fab",
+          physics: { stiffness: 280, damping: 30, mass: 1, settlePosition: 0.06, settleVelocity: 0.06 },
+          entrance: { stiffness: 300, damping: 32, mass: 1 }
+        };
       } else {
         const error = new Error("Unknown design service request");
         error.code = "EINVAL";

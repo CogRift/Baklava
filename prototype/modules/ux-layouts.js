@@ -59,13 +59,83 @@ export function normalizeUxLayout(input, { depth = 0, budget = { count: 0 } } = 
   });
 }
 
+export function normalizeUxScreenSequence(input) {
+  const invalid = (message) => { throw fail("EINVAL", message); };
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null)) {
+    invalid("UX screen sequence must be a plain object");
+  }
+  const allowed = new Set(["orientation", "gap", "mode", "activeKey", "state", "screens"]);
+  if (Object.keys(input).some(key => !allowed.has(key))) invalid("Unknown UX screen sequence field");
+  const orientation = input.orientation ?? "horizontal";
+  const gap = Number(input.gap ?? 0);
+  const mode = input.mode ?? "active";
+  const activeKey = input.activeKey ?? "activeScreen";
+  if (!["horizontal", "vertical"].includes(orientation) || !Number.isFinite(gap) || gap < 0 || gap > 48 ||
+      !["active", "all"].includes(mode) || typeof activeKey !== "string" ||
+      !/^[A-Za-z][A-Za-z0-9._-]{0,47}$/.test(activeKey)) invalid("Invalid UX screen sequence options");
+  if (!Array.isArray(input.screens) || input.screens.length < 1 || input.screens.length > 24) {
+    invalid("UX screen sequence must contain between 1 and 24 screens");
+  }
+  const ids = new Set();
+  const screens = input.screens.map((screen, index) => {
+    if (!screen || typeof screen !== "object" || Array.isArray(screen) ||
+        (Object.getPrototypeOf(screen) !== Object.prototype && Object.getPrototypeOf(screen) !== null)) {
+      invalid("UX screen entry must be a plain object");
+    }
+    if (typeof screen.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(screen.id) || ids.has(screen.id)) {
+      invalid("UX screen IDs must be unique valid identifiers");
+    }
+    ids.add(screen.id);
+    if (screen.type === "activity") {
+      const intent = screen.intent;
+      if (!intent || typeof intent !== "object" || Array.isArray(intent) ||
+          typeof intent.appId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(intent.appId) ||
+          typeof intent.activityId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(intent.activityId)) {
+        invalid("Activity screens require an exact appId and activityId");
+      }
+      return Object.freeze({ id: screen.id, type: "activity", intent: Object.freeze({
+        appId: intent.appId, activityId: intent.activityId,
+        ...(intent.distribution === "system" || intent.distribution === "user" ? { distribution: intent.distribution } : {}),
+        ...(typeof intent.ownerUid === "string" ? { ownerUid: intent.ownerUid } : {}),
+        ...(intent.data === undefined ? {} : { data: intent.data })
+      }) });
+    }
+    if (screen.type === "layout") {
+      return Object.freeze({ id: screen.id, type: "layout", layout: normalizeUxLayout(screen.layout) });
+    }
+    if (screen.type === "divider") {
+      const dividerOrientation = screen.orientation ?? (orientation === "horizontal" ? "vertical" : "horizontal");
+      const thickness = Number(screen.thickness ?? 1);
+      if (!["horizontal", "vertical"].includes(dividerOrientation) || !Number.isFinite(thickness) ||
+          thickness < 1 || thickness > 24) invalid("Invalid UX divider");
+      return Object.freeze({ id: screen.id, type: "divider", orientation: dividerOrientation, thickness });
+    }
+    invalid("Unsupported UX screen type at index " + index);
+  });
+  if (mode === "all" && screens.filter(screen => screen.type === "activity").length > 4) {
+    invalid("A simultaneous UX sequence may mount at most four Activity screens per process");
+  }
+  const state = input.state ?? {};
+  if (!state || typeof state !== "object" || Array.isArray(state) ||
+      (Object.getPrototypeOf(state) !== Object.prototype && Object.getPrototypeOf(state) !== null) ||
+      Object.keys(state).length > 32) invalid("UX screen state must be a plain object with at most 32 fields");
+  const selected = state[activeKey] ?? screens[0].id;
+  if (typeof selected !== "string" || !ids.has(selected)) invalid("UX active screen state references an unknown screen ID");
+  return Object.freeze({
+    orientation, gap, mode, activeKey,
+    state: Object.freeze({ ...state, [activeKey]: selected }),
+    screens: Object.freeze(screens)
+  });
+}
+
 export function computeUxSplitMode({ template, width, height, breakpoint = 640 }) {
   if (template === "split.horizontal" && Number(width) < breakpoint) return "vertical";
   if (template === "split.vertical" && Number(height) < 360) return "horizontal";
   return template === "split.vertical" ? "vertical" : "horizontal";
 }
 
-export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
+export function createUxLayoutSurface({ root, remoteUx, activities, session, animation = null }) {
   const fail = (code, message) => Object.assign(new Error(message), { code });
   const adaptiveMode = ({ template, width, height, breakpoint = 640 }) => {
     if (template === "split.horizontal" && Number(width) < breakpoint) return "vertical";
@@ -104,7 +174,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
   let disposed = false;
   let nextSlotId = 0;
   const owned = new Set();
-  const create = async input => {
+  const create = async (input, mountRoot = root) => {
     const descriptor = await remoteUx.resolveLayout(input);
     const build = (spec, isRoot = false) => {
       const element = doc.createElement("div");
@@ -224,6 +294,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
         }
       }
       const surfaces = new Set();
+      const embeddedBySlot = new Map();
       let resizeFrame = null;
       const resize = () => {
         if (disposed) return;
@@ -282,6 +353,8 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
         },
         async setSlot(name, content) {
           const slot = this.slot(name);
+          const embedded = embeddedBySlot.get(name);
+          if (embedded) await embedded.dispose();
           const previous = children.get(name);
           if (previous) { await previous.dispose(); children.delete(name); }
           if (content == null) { slot.replaceChildren(); return true; }
@@ -308,6 +381,8 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
         },
         async embedActivity(name, intent) {
           const slot = this.slot(name);
+          const previous = embeddedBySlot.get(name);
+          if (previous) await previous.dispose();
           const bounds = () => {
             const rect = slot.getBoundingClientRect();
             return { x: rect.left, y: rect.top, width: Math.max(24, rect.width), height: Math.max(24, rect.height),
@@ -340,11 +415,17 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
               observer?.disconnect();
               win.removeEventListener("resize", update);
               surfaces.delete(surface);
+              if (embeddedBySlot.get(name) === surface) embeddedBySlot.delete(name);
               return activities.unembedActivity(session, result.surfaceId);
             }
           });
           surfaces.add(surface);
+          embeddedBySlot.set(name, surface);
           return surface;
+        },
+        async embedBackgroundScreen(name, intent) {
+          const descriptor = await remoteUx.resolveBackgroundScreen(intent);
+          return this.embedActivity(name, descriptor);
         },
         resize,
         async dispose() {
@@ -358,7 +439,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
       return handle;
     };
     const handle = build(descriptor, true);
-    root.append(handle.element);
+    mountRoot.append(handle.element);
     // Establish the initial breakpoint after the layout has a real DOM box.
     // Subsequent ResizeObserver deliveries are always deferred to an animation
     // frame so this first synchronous measurement cannot create a RO loop.
@@ -374,6 +455,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
       getMode: () => handle.getMode(),
       selectTab: name => handle.selectTab(name),
       embedActivity: (name, intent) => handle.embedActivity(name, intent),
+      embedBackgroundScreen: (name, intent) => handle.embedBackgroundScreen(name, intent),
       resize: () => handle.resize(),
       async dispose() {
         if (!owned.delete(handle)) return false;
@@ -382,12 +464,294 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session }) {
       }
     });
   };
+  const screenSequences = new Set();
+  let nextSequenceId = 0;
+  const createScreenSequence = async input => {
+    if (disposed) throw fail("ESTALE", "UX surface is disposed");
+    const descriptor = await remoteUx.resolveScreenSequence(input);
+    const id = "ux-sequence-" + (++nextSequenceId).toString(36);
+    const element = doc.createElement("div");
+    element.className = "baklava-ux-screen-sequence";
+    Object.assign(element.style, {
+      display: "flex", flexDirection: descriptor.orientation === "horizontal" ? "row" : "column",
+      gap: descriptor.gap + "px", width: "100%", height: "100%",
+      minWidth: "0", minHeight: "0", position: "relative", overflow: "hidden"
+    });
+    const cells = new Map(), activitiesByScreen = new Map(), layouts = new Map(), listeners = new Set();
+    let state = { ...descriptor.state }, live = true, pending = Promise.resolve();
+    let track = null, transition = 0;
+
+    const bounds = cell => {
+      const rect = cell.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, width: Math.max(24, rect.width), height: Math.max(24, rect.height),
+        viewportWidth: Math.max(1, Number(win?.innerWidth) || 1),
+        viewportHeight: Math.max(1, Number(win?.innerHeight) || 1) };
+    };
+    for (const screen of descriptor.screens) {
+      const cell = doc.createElement("div");
+      cell.dataset.uxScreen = screen.id;
+      Object.assign(cell.style, { flex: screen.type === "divider" ? "0 0 auto" : "1 1 0",
+        minWidth: "0", minHeight: "0", position: "relative", overflow: "hidden" });
+      if (screen.type === "divider") {
+        cell.setAttribute("role", "separator");
+        cell.setAttribute("aria-orientation", screen.orientation);
+        Object.assign(cell.style, screen.orientation === "vertical"
+          ? { width: screen.thickness + "px", background: "var(--md-sys-color-outline-variant,#555)" }
+          : { height: screen.thickness + "px", background: "var(--md-sys-color-outline-variant,#555)" });
+      } else if (screen.type === "layout") {
+        layouts.set(screen.id, await create(screen.layout, cell));
+      }
+      cells.set(screen.id, cell);
+      element.append(cell);
+    }
+    root.append(element);
+
+    const unmountActivity = async screenId => {
+      const record = activitiesByScreen.get(screenId);
+      if (!record) return false;
+      activitiesByScreen.delete(screenId);
+      record.observer?.disconnect();
+      win?.removeEventListener?.("resize", record.update);
+      return activities.unembedActivity(session, record.surfaceId);
+    };
+    const mountActivity = async screen => {
+      if (activitiesByScreen.has(screen.id)) return;
+      const cell = cells.get(screen.id);
+      const stateData = state.data && typeof state.data === "object" && !Array.isArray(state.data)
+        ? state.data : {};
+      const intent = { ...screen.intent,
+        data: screen.intent.data && typeof screen.intent.data === "object" && !Array.isArray(screen.intent.data)
+          ? { ...screen.intent.data, ...stateData }
+          : (Object.keys(stateData).length ? stateData : screen.intent.data ?? null) };
+      const result = await activities.embedActivity(session, intent, id + "-" + screen.id, bounds(cell));
+      const record = { surfaceId: result.surfaceId, observer: null, update: null };
+      record.update = () => {
+        if (!live || !activitiesByScreen.has(screen.id)) return;
+        activities.updateEmbeddedSurface(session, result.surfaceId, bounds(cell)).catch(error => {
+          if (error?.code !== "EBUSY" && error?.code !== "ESTALE") console.warn("UX screen Activity resize failed", error);
+        });
+      };
+      record.observer = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(record.update) : null;
+      record.observer?.observe(cell);
+      win?.addEventListener?.("resize", record.update, { passive: true });
+      record.element = doc.querySelector?.('[data-activity-surface="' + result.surfaceId + '"]') || null;
+      activitiesByScreen.set(screen.id, record);
+    };
+    const animate = async () => {
+      if (!animation?.create || descriptor.mode !== "active") return;
+      if (track) {
+        try { await animation.remove(session, track.id); }
+        catch (error) { if (error?.code !== "EACCES" && error?.code !== "ESTALE") throw error; }
+      }
+      const physics = descriptor.motion?.entrance || descriptor.motion?.physics ||
+        { stiffness: 280, damping: 30, mass: 1 };
+      // Animation owns the timeline. Its frame notification re-runs the owner
+      // process Design compositor, which consumes this track by animationId
+      // and publishes current tick values in the RenderObject.
+      track = await animation.create(session, {
+        id: id + "-transition-" + (++transition), targetId: id,
+        from: { x: descriptor.orientation === "horizontal" ? 16 : 0,
+          y: descriptor.orientation === "vertical" ? 10 : 0, opacity: 0 },
+        to: { x: 0, y: 0, opacity: 1 }, physics
+      });
+    };
+    const renderState = async () => {
+      if (!live) return false;
+      const selectedId = state[descriptor.activeKey];
+      const selected = descriptor.screens.find(screen => screen.id === selectedId);
+      if (!selected) throw fail("EINVAL", "UX state references an unknown screen");
+      for (const screen of descriptor.screens) {
+        const visible = descriptor.mode === "all" || screen.id === selectedId;
+        const cell = cells.get(screen.id);
+        cell.hidden = !visible;
+        cell.style.display = visible ? "flex" : "none";
+      }
+      if (descriptor.mode === "all") {
+        const results = await Promise.allSettled(
+          descriptor.screens.filter(screen => screen.type === "activity").map(mountActivity)
+        );
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) throw failed.reason;
+      } else {
+        for (const screenId of [...activitiesByScreen.keys()]) {
+          if (screenId !== selectedId) await unmountActivity(screenId);
+        }
+        if (selected.type === "activity") await mountActivity(selected);
+      }
+      await animate();
+      const snapshot = Object.freeze({ ...state });
+      for (const listener of [...listeners]) {
+        try { listener(snapshot); } catch (error) { console.warn("UX state listener failed", error); }
+      }
+      return true;
+    };
+    const enqueueRender = () => {
+      const next = pending.catch(() => {}).then(renderState);
+      pending = next;
+      return next;
+    };
+    const handle = Object.freeze({
+      element,
+      slot(screenId, slotName = "content") {
+        const layout = layouts.get(screenId);
+        if (!layout) throw fail("ENOENT", "UX screen does not expose a layout slot: " + screenId);
+        return layout.slot(slotName);
+      },
+      screenElement(screenId) {
+        const cell = cells.get(screenId);
+        if (!cell) throw fail("ENOENT", "Unknown UX screen: " + screenId);
+        return cell;
+      },
+      animationId: () => track?.id || null,
+      getState: () => Object.freeze({ ...state }),
+      async setState(patch = {}) {
+        if (!patch || typeof patch !== "object" || Array.isArray(patch) ||
+            (Object.getPrototypeOf(patch) !== Object.prototype && Object.getPrototypeOf(patch) !== null) ||
+            Object.keys(patch).length > 32) throw fail("EINVAL", "UX state patch must be a bounded plain object");
+        const next = { ...state, ...patch };
+        if (typeof next[descriptor.activeKey] !== "string" || !cells.has(next[descriptor.activeKey])) {
+          throw fail("EINVAL", "UX active screen state references an unknown screen ID");
+        }
+        state = next;
+        await enqueueRender();
+        return Object.freeze({ ...state });
+      },
+      setActiveScreen(screenId, data) {
+        return handle.setState({ [descriptor.activeKey]: screenId, ...(data === undefined ? {} : { data }) });
+      },
+      subscribe(callback) {
+        if (typeof callback !== "function") throw fail("EINVAL", "UX state subscriber must be a function");
+        listeners.add(callback);
+        return () => listeners.delete(callback);
+      },
+      async dispose() {
+        if (!live) return false;
+        live = false;
+        listeners.clear();
+        if (track) {
+          try { await animation.remove(session, track.id); }
+          catch (error) { if (error?.code !== "EACCES" && error?.code !== "ESTALE") throw error; }
+        }
+        for (const screenId of [...activitiesByScreen.keys()]) await unmountActivity(screenId);
+        for (const layout of layouts.values()) await layout.dispose();
+        element.remove();
+        screenSequences.delete(handle);
+        return true;
+      }
+    });
+    screenSequences.add(handle);
+    try {
+      await renderState();
+    } catch (error) {
+      try { await handle.dispose(); }
+      catch (cleanupError) {
+        console.warn("UX screen sequence rollback failed", cleanupError);
+      }
+      throw error;
+    }
+    return handle;
+  };
+
+  const fabHandles = new Set();
+  let nextFabId = 0;
+  const createFab = async (config = {}) => {
+    if (disposed) throw fail("ESTALE", "UX surface is disposed");
+    if (!animation?.create || !animation?.update || !animation?.remove || !animation?.onFrame) {
+      throw fail("ENOTCONN", "Animation Service is required for UX FAB");
+    }
+    const { onClick, ...remoteConfig } = config || {};
+    if (onClick !== undefined && typeof onClick !== "function") throw fail("EINVAL", "FAB onClick must be a function");
+    const descriptor = await remoteUx.resolveFab(remoteConfig);
+    const view = doc.defaultView;
+    const size = descriptor.size;
+    const x = Math.max(0, (Number(view?.innerWidth) || 360) - descriptor.right - size);
+    const y = Math.max(0, (Number(view?.innerHeight) || 640) - descriptor.bottom - size);
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "baklava-ux-fab";
+    button.textContent = descriptor.icon || "＋";
+    button.setAttribute("aria-label", descriptor.ariaLabel || descriptor.label);
+    button.title = descriptor.label;
+    Object.assign(button.style, {
+      position: "fixed", zIndex: "2147482000", left: x + "px", top: y + "px",
+      width: size + "px", height: size + "px", minWidth: size + "px", minHeight: size + "px",
+      border: "0", borderRadius: "20px", padding: "0", cursor: "pointer",
+      display: "grid", placeItems: "center", fontSize: "24px", fontWeight: "600",
+      color: "var(--md-sys-color-on-primary-container, #172b4d)",
+      background: "var(--md-sys-color-primary-container, #d7e2ff)",
+      boxShadow: "0 3px 8px rgba(0,0,0,.24), 0 1px 3px rgba(0,0,0,.16)",
+      transformOrigin: "center", opacity: "0", pointerEvents: "auto", touchAction: "manipulation"
+    });
+    root.append(button);
+    const id = "ux-fab-" + (++nextFabId).toString(36);
+    const from = { x, y: y + 14, width: size, height: size, opacity: 0, scale: 0.92 };
+    const to = { x, y, width: size, height: size, opacity: 1, scale: 1 };
+    let track;
+    try {
+      track = await animation.create(session, {
+        id, targetId: id, from, to,
+        physics: descriptor.motion?.entrance || descriptor.motion?.physics || { stiffness: 280, damping: 30, mass: 1 }
+      });
+    } catch (error) {
+      button.remove();
+      throw error;
+    }
+    let active = true;
+    const apply = values => {
+      if (!active || !values) return;
+      for (const key of ["x", "y", "width", "height"]) {
+        if (Number.isFinite(values[key])) button.style[key === "x" ? "left" : key === "y" ? "top" : key] = values[key] + "px";
+      }
+      if (Number.isFinite(values.opacity)) button.style.opacity = String(values.opacity);
+      if (Number.isFinite(values.scale)) button.style.transform = "scale(" + values.scale + ")";
+    };
+    const unsubscribe = animation.onFrame(frame => {
+      const current = frame.tracks.find(item => item.id === track.id);
+      if (current) apply(current.values);
+    });
+    apply(track.values);
+    const click = event => { if (active) onClick?.(event); };
+    button.addEventListener("click", click);
+    const handle = Object.freeze({
+      element: button,
+      async setBounds(bounds = {}) {
+        if (!active) throw fail("ESTALE", "FAB is disposed");
+        const next = {
+          x: Number(bounds.x ?? parseFloat(button.style.left) ?? x),
+          y: Number(bounds.y ?? parseFloat(button.style.top) ?? y),
+          width: Number(bounds.width ?? size), height: Number(bounds.height ?? size),
+          opacity: 1, scale: 1
+        };
+        if (Object.values(next).some(value => !Number.isFinite(value)) ||
+            next.width < 24 || next.height < 24 || next.width > 512 || next.height > 512) {
+          throw fail("EINVAL", "FAB bounds are invalid");
+        }
+        return animation.update(session, track.id, { to: next });
+      },
+      async dispose() {
+        if (!active) return false;
+        active = false;
+        unsubscribe();
+        button.removeEventListener("click", click);
+        button.remove();
+        fabHandles.delete(handle);
+        try { await animation.remove(session, track.id); } catch (error) { if (error?.code !== "EACCES" && error?.code !== "ESTALE") throw error; }
+        return true;
+      }
+    });
+    fabHandles.add(handle);
+    return handle;
+  };
   const api = Object.freeze({
     getTemplates: () => remoteUx.getTemplates(),
     createLayout: create,
+    createScreenSequence,
+    createFab,
     async dispose() {
       if (disposed) return;
       disposed = true;
+      for (const sequence of [...screenSequences]) await sequence.dispose();
+      for (const fab of [...fabHandles]) await fab.dispose();
       for (const layout of [...owned]) await layout.dispose();
     }
   });

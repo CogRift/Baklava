@@ -18,6 +18,7 @@ const roles = {
   "com.system.app-manager": { role: "service", service: "service.js", serviceExport: "startAppManagerService", bootOrder: 40 },
   "com.system.cache": { role: "service", service: "service.js", serviceExport: "startCacheService", bootOrder: 80 },
   "com.system.design": { role: "service", service: "service.js", serviceExport: "startDesignService", bootOrder: 20 },
+  "com.system.animation": { role: "service", service: "service.js", serviceExport: "startAnimationService", bootOrder: 22 },
   "com.system.defaults": { role: "service", service: "service.js", serviceExport: "startDefaultAppsService", bootOrder: 55 },
   "com.system.desktop.grid": { role: "ui", ui: "entry.js", uiExport: "mountDesktopGrid", bootOrder: 500, desktopProvider: true, desktopDefault: true },
   "com.system.desktop.compact": { role: "ui", ui: "entry.js", uiExport: "mountDesktopCompact", bootOrder: 500, desktopProvider: true },

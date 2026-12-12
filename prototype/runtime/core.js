@@ -27,7 +27,8 @@ const CONTRACTS = Object.freeze({
   design: [
     "render", "openPopup", "openDialog", "updatePopup", "closePopup", "back", "canGoBack",
     "createEditorField", "attachEditorField", "releaseEditorField",
-    "release", "releaseSession", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status"
+    "release", "releaseSession", "setThemeHandler", "setEffect", "setMD3Enabled", "setSeed", "status",
+    "refreshAnimationFrames"
   ],
   i18n: ["getLocale", "setLocale", "subscribe"],
   installer: ["preview", "install", "update", "list", "listPackages", "uninstall", "move"]
@@ -94,7 +95,7 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
   const kernelApi = Object.freeze({ router, objects });
 
   const publicCore = {
-    version: "0.8.1",
+    version: "0.8.2",
     services,
     kernel: kernelApi,
     process: processApi,

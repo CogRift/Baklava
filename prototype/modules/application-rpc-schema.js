@@ -134,6 +134,11 @@ const schemas = {
     gap: optional({ type: "number", min: 0, max: 10000 })
   }, ["availableWidth"], false))],
 
+  "animation.create": [cloneable],
+  "animation.update": [str(96, 1, "^[A-Za-z0-9][A-Za-z0-9._:-]*$"), cloneable],
+  "animation.remove": [str(96, 1, "^[A-Za-z0-9][A-Za-z0-9._:-]*$")],
+  "animation.read": [str(96, 1, "^[A-Za-z0-9][A-Za-z0-9._:-]*$")],
+  "animation.readAll": [],
   "animation.getSharedElementTransform": [obj({
     left: { type: "number" }, top: { type: "number" },
     width: { type: "number", min: 0.1 }, height: { type: "number", min: 0.1 }
@@ -163,6 +168,9 @@ const schemas = {
   "defaults.get": [str(32, 1, "^[a-z][a-z0-9._-]{0,31}$")],
   "ux.getTemplates": [],
   "ux.resolveLayout": [cloneable],
+  "ux.resolveScreenSequence": [cloneable],
+  "ux.resolveBackgroundScreen": [cloneable],
+  "ux.resolveFab": [cloneable],
 
   "router.list": [],
   "router.status": [],
@@ -276,7 +284,9 @@ export const APPLICATION_RPC_SCHEMAS = Object.freeze(
 );
 
 export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
-  "apps.list", "defaults.get", "ux.getTemplates", "ux.resolveLayout",
+  "apps.list", "defaults.get", "ux.getTemplates", "ux.resolveLayout", "ux.resolveScreenSequence",
+  "ux.resolveBackgroundScreen", "ux.resolveFab",
+  "animation.create", "animation.update", "animation.remove", "animation.read", "animation.readAll",
   "process.status", "process.reserveMemory", "process.releaseMemory",
   "process.storeRenderObject", "process.readRenderObject", "process.releaseRenderObject",
   "process.spawn", "process.startIndependent", "process.signal", "process.exit",

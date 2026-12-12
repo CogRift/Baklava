@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeUxSplitMode, createUxLayoutSurface, normalizeUxLayout, uxLayoutTemplates } from "../modules/ux-layouts.js";
+import { computeUxSplitMode, createUxLayoutSurface, normalizeUxLayout, normalizeUxScreenSequence, uxLayoutTemplates } from "../modules/ux-layouts.js";
 
 test("UX service publishes built-in split and composable layout templates", () => {
   const templates = uxLayoutTemplates();
@@ -32,12 +32,302 @@ test("UX layout descriptor rejects unknown slots, invalid ratios and excessive n
   assert.throws(() => normalizeUxLayout(nested), { code: "E2BIG" });
 });
 
+test("UX screen sequence normalizes Activity, nested layout and divider screens with active state", () => {
+  const descriptor = normalizeUxScreenSequence({
+    orientation: "horizontal",
+    gap: 12,
+    mode: "active",
+    activeKey: "page",
+    state: { page: "editor", documentId: "doc-17" },
+    screens: [
+      {
+        id: "editor",
+        type: "activity",
+        intent: {
+          appId: "com.example.editor",
+          activityId: "editor-main",
+          data: { documentId: "doc-17" }
+        }
+      },
+      {
+        id: "divider",
+        type: "divider",
+        orientation: "vertical",
+        thickness: 2
+      },
+      {
+        id: "preview",
+        type: "layout",
+        layout: { template: "single", slots: { content: "preview" } }
+      }
+    ]
+  });
+  assert.equal(descriptor.mode, "active");
+  assert.equal(descriptor.activeKey, "page");
+  assert.equal(descriptor.state.page, "editor");
+  assert.deepEqual(descriptor.screens[0].intent.data, { documentId: "doc-17" });
+  assert.equal(descriptor.screens[1].thickness, 2);
+  assert.equal(descriptor.screens[2].layout.template, "single");
+  assert.equal(Object.isFrozen(descriptor.screens), true);
+});
+
+test("UX screen sequence rejects unknown state targets, duplicate IDs and invalid Activity intents", () => {
+  const base = {
+    screens: [
+      { id: "main", type: "activity", intent: { appId: "com.example.app", activityId: "main" } },
+      { id: "settings", type: "activity", intent: { appId: "com.example.app", activityId: "settings" } }
+    ],
+    state: { activeScreen: "main" }
+  };
+  assert.throws(() => normalizeUxScreenSequence({
+    ...base, state: { activeScreen: "missing" }
+  }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    ...base, screens: [base.screens[0], base.screens[0]]
+  }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    screens: [{ id: "bad", type: "activity", intent: { appId: "com.example.app" } }]
+  }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    ...base, unsupported: true
+  }), { code: "EINVAL" });
+  assert.throws(() => normalizeUxScreenSequence({
+    mode: "all",
+    screens: Array.from({ length: 5 }, (_, index) => ({
+      id: "screen-" + index, type: "activity",
+      intent: { appId: "com.example.app", activityId: "screen-" + index }
+    }))
+  }), { code: "EINVAL" }, "simultaneous Activity panes respect the four-surface process quota");
+});
+
 test("horizontal split switches to vertical on narrow viewports and vertical split adapts on short viewports", () => {
   assert.equal(computeUxSplitMode({ template: "split.horizontal", width: 520, height: 900, breakpoint: 760 }), "vertical");
   assert.equal(computeUxSplitMode({ template: "split.horizontal", width: 1200, height: 900, breakpoint: 760 }), "horizontal");
   assert.equal(computeUxSplitMode({ template: "split.vertical", width: 900, height: 300 }), "horizontal");
 });
 
+
+test("UX screen sequence mounts Activity screens through Activity Manager and animates active-screen transitions", async () => {
+  class FakeElement {
+    constructor(ownerDocument) {
+      this.ownerDocument = ownerDocument;
+      this.dataset = {};
+      this.style = { setProperty(name, value) { this[name] = String(value); } };
+      this.children = [];
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.rect = { left: 32, top: 48, width: 420, height: 320 };
+      this.hidden = false;
+      this.className = "";
+    }
+    append(...items) {
+      for (const item of items) {
+        this.children.push(item);
+        item.parentElement = this;
+      }
+    }
+    remove() {
+      const siblings = this.parentElement?.children;
+      if (siblings) {
+        const index = siblings.indexOf(this);
+        if (index >= 0) siblings.splice(index, 1);
+      }
+    }
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    addEventListener(type, callback) {
+      const values = this.listeners.get(type) || [];
+      values.push(callback);
+      this.listeners.set(type, values);
+    }
+    removeEventListener(type, callback) {
+      this.listeners.set(type, (this.listeners.get(type) || []).filter(item => item !== callback));
+    }
+    getBoundingClientRect() { return this.rect; }
+  }
+  const viewListeners = new Map();
+  const doc = {
+    head: { append() {} },
+    defaultView: {
+      innerWidth: 1024,
+      innerHeight: 768,
+      addEventListener(type, callback) {
+        const values = viewListeners.get(type) || [];
+        values.push(callback);
+        viewListeners.set(type, values);
+      },
+      removeEventListener(type, callback) {
+        viewListeners.set(type, (viewListeners.get(type) || []).filter(item => item !== callback));
+      }
+    },
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return new FakeElement(doc); }
+  };
+  const root = new FakeElement(doc);
+  const mounted = [];
+  const unmounted = [];
+  const animationTracks = [];
+  const removedTracks = [];
+  const session = { processId: "installer-window", appId: "com.example.installer" };
+  const surface = createUxLayoutSurface({
+    root,
+    session,
+    remoteUx: {
+      async resolveLayout(input) { return normalizeUxLayout(input); },
+      async resolveScreenSequence(input) {
+        return {
+          ...normalizeUxScreenSequence(input),
+          motion: { entrance: { stiffness: 300, damping: 32, mass: 1 } }
+        };
+      }
+    },
+    activities: {
+      async embedActivity(owner, intent, slotId, bounds) {
+        mounted.push({ owner, intent, slotId, bounds });
+        return { surfaceId: "surface-" + intent.activityId };
+      },
+      async updateEmbeddedSurface() { return true; },
+      async unembedActivity(owner, surfaceId) {
+        unmounted.push({ owner, surfaceId });
+        return true;
+      }
+    },
+    animation: {
+      async create(owner, descriptor) {
+        const track = { id: descriptor.id, values: { ...descriptor.from } };
+        animationTracks.push({ owner, descriptor, track });
+        return track;
+      },
+      async remove(owner, id) { removedTracks.push({ owner, id }); return true; }
+    }
+  });
+
+  const sequence = await surface.createScreenSequence({
+    orientation: "horizontal",
+    mode: "active",
+    state: { activeScreen: "manager" },
+    screens: [
+      { id: "manager", type: "activity", intent: {
+        appId: "com.example.installer", activityId: "main"
+      } },
+      { id: "store", type: "activity", intent: {
+        appId: "com.example.installer", activityId: "store"
+      } },
+      { id: "tools", type: "layout", layout: {
+        template: "single", slots: { content: null }, gap: 0
+      } },
+      { id: "separator", type: "divider", orientation: "vertical", thickness: 2 }
+    ]
+  });
+
+  assert.ok(sequence.slot("tools") instanceof FakeElement, "a screen may expose a nested UX layout slot");
+  assert.equal(sequence.screenElement("separator").getAttribute("role"), "separator");
+  assert.equal(root.children.length, 1, "screen sequence is one UX surface in the current Activity window");
+  assert.equal(mounted.length, 1);
+  assert.equal(mounted[0].intent.activityId, "main");
+  assert.equal(mounted[0].slotId.startsWith("ux-sequence-"), true);
+  assert.equal(mounted[0].bounds.width, 420);
+  assert.equal(animationTracks.length, 1);
+  assert.equal(animationTracks[0].descriptor.physics.stiffness, 300);
+
+  await sequence.setActiveScreen("store", { packageId: "com.example.package" });
+  assert.equal(sequence.getState().activeScreen, "store");
+  assert.equal(sequence.getState().data.packageId, "com.example.package");
+  assert.deepEqual(mounted[1].intent.data, { packageId: "com.example.package" });
+  assert.equal(unmounted.length, 1);
+  assert.equal(unmounted[0].surfaceId, "surface-main");
+  assert.equal(mounted.length, 2);
+  assert.equal(mounted[1].intent.activityId, "store");
+  assert.equal(animationTracks.length, 2);
+  assert.equal(removedTracks.length, 1, "the previous screen transition track is retired before a new one starts");
+
+  const latestTrack = animationTracks[1].track;
+  assert.equal(sequence.animationId(), latestTrack.id);
+  assert.deepEqual(animationTracks[1].descriptor.from, { x: 16, y: 0, opacity: 0 });
+  assert.deepEqual(animationTracks[1].descriptor.to, { x: 0, y: 0, opacity: 1 });
+  assert.equal(sequence.element.style.opacity, undefined,
+    "UX does not imperatively consume animation frames; Design applies Animation values during post-render composition");
+
+  await sequence.dispose();
+  assert.equal(unmounted.length, 2);
+  assert.equal(unmounted[1].surfaceId, "surface-store");
+  assert.equal(removedTracks.length, 2);
+  assert.equal(root.children.length, 0);
+  await surface.dispose();
+});
+
+test("UX screen sequence rolls back sibling Activities when an initial mount fails", async () => {
+  class FakeElement {
+    constructor(ownerDocument) {
+      this.ownerDocument = ownerDocument;
+      this.dataset = {};
+      this.style = { setProperty(name, value) { this[name] = String(value); } };
+      this.children = [];
+      this.attributes = new Map();
+      this.rect = { left: 0, top: 0, width: 320, height: 240 };
+    }
+    append(...items) {
+      for (const item of items) {
+        this.children.push(item);
+        item.parentElement = this;
+      }
+    }
+    remove() {
+      const siblings = this.parentElement?.children;
+      if (siblings) {
+        const index = siblings.indexOf(this);
+        if (index >= 0) siblings.splice(index, 1);
+      }
+    }
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getBoundingClientRect() { return this.rect; }
+  }
+  const doc = {
+    head: { append() {} },
+    defaultView: {
+      innerWidth: 800, innerHeight: 600,
+      addEventListener() {}, removeEventListener() {}
+    },
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return new FakeElement(doc); }
+  };
+  const root = new FakeElement(doc);
+  const mounted = [];
+  const unmounted = [];
+  const surface = createUxLayoutSurface({
+    root,
+    session: { processId: "rollback-window", appId: "com.example.app" },
+    remoteUx: {
+      async resolveLayout(input) { return normalizeUxLayout(input); },
+      async resolveScreenSequence(input) {
+        return { ...normalizeUxScreenSequence(input), motion: {} };
+      }
+    },
+    activities: {
+      async embedActivity(_session, intent) {
+        if (intent.activityId === "broken") throw Object.assign(new Error("mount rejected"), { code: "EIO" });
+        mounted.push(intent.activityId);
+        return { surfaceId: "surface-" + intent.activityId };
+      },
+      async updateEmbeddedSurface() { return true; },
+      async unembedActivity(_session, surfaceId) { unmounted.push(surfaceId); return true; }
+    }
+  });
+
+  await assert.rejects(surface.createScreenSequence({
+    mode: "all",
+    screens: [
+      { id: "first", type: "activity", intent: { appId: "com.example.app", activityId: "first" } },
+      { id: "broken", type: "activity", intent: { appId: "com.example.app", activityId: "broken" } }
+    ]
+  }), { code: "EIO" });
+  assert.deepEqual(mounted, ["first"]);
+  assert.deepEqual(unmounted, ["surface-first"]);
+  assert.equal(root.children.length, 0, "failed sequence container is removed");
+  await surface.dispose();
+});
 
 test("UX ResizeObserver deliveries defer adaptive layout writes to an animation frame", async () => {
   const frames = new Map();

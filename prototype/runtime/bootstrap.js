@@ -1,8 +1,8 @@
-import { createCore } from "./core.js?v=0.8.14";
+import { createCore } from "./core.js?v=0.8.15";
 import { createCryptoProvider } from "../modules/crypto-provider.js?v=0.8.5";
 import { createKernelHarness } from "../modules/kernel-mock.js?v=0.9.47";
 import { computeFlow } from "../modules/flow.js";
-import { transitionPopup, closePopup } from "../modules/animation.js?v=0.2.1";
+import { transitionPopup, closePopup, getSharedElementTransform, springKeyframes } from "../modules/animation.js?v=0.2.1";
 import { ChecksumCache } from "../modules/checksum-cache.js";
 import { DomVdomBridge } from "../modules/dom-vdom-bridge.js";
 import { AppManager } from "../modules/app-manager.js?v=0.8.5";
@@ -19,7 +19,7 @@ import { KernelNucleus } from "../modules/kernel-nucleus.js";
 import { SystemExtensionManager } from "../modules/system-extension-manager.js?v=0.9.0";
 import { PublisherTrustStore } from "../modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "../modules/kernel-migration-runner.js";
-import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.17";
+import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.18";
 import { SystemInstaller } from "../modules/system-installer.js?v=0.1.2";
 import { WindowManager } from "../modules/window-manager.js?v=0.8.17";
 import { LocalizationClient } from "../modules/localization.js";
@@ -144,7 +144,9 @@ export function createPrototypeEnvironment({
       accountExecution: (session, durationMs) =>
         systemServices.processAccountExecution(session, durationMs)
     },
-    layout:{compute:computeFlow}, animation:{open:transitionPopup,close:closePopup},
+    layout:{compute:computeFlow}, animation:{
+      open:transitionPopup, close:closePopup, getSharedElementTransform, springKeyframes
+    },
     vdom:new DomVdomBridge(kernel,systemServices), cache, apps:appManager, router, policy, network,
     scopedStore:new ScopedStore(kernel), fs:new RouterFilesystemApi(router), design, installer, i18n, windows
   };

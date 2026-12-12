@@ -5,6 +5,48 @@ import { KernelError } from "./contracts.js";
 import { optimizeSemanticRenderPayload } from "./render-payload-optimizer.js";
 import { rasterizeOversizedRenderSurface, disposeRasterizedRenderSurfaces } from "./render-surface-rasterizer.js";
 
+/**
+ * Apply only Animation Service evaluated numeric variables to the rendered
+ * host element. No app-provided CSS/style strings cross this compositor pass.
+ */
+export function applyAnimationValues(element, values, animationId = "") {
+  if (!element?.style || !values || typeof values !== "object" || Array.isArray(values)) return false;
+  const number = (key, min, max) => {
+    const value = values[key];
+    return typeof value === "number" && Number.isFinite(value)
+      ? Math.min(max, Math.max(min, value)) : null;
+  };
+  const x = number("x", -100_000, 100_000);
+  const y = number("y", -100_000, 100_000);
+  const width = number("width", 1, 4096);
+  const height = number("height", 1, 4096);
+  const opacity = number("opacity", 0, 1);
+  const scale = number("scale", 0.1, 10);
+  const transforms = [];
+  if (x !== null || y !== null) transforms.push(`translate3d(${x ?? 0}px,${y ?? 0}px,0)`);
+  if (scale !== null) transforms.push(`scale(${scale})`);
+  if (transforms.length) {
+    element.style.transformOrigin = "top left";
+    element.style.transform = transforms.join(" ");
+  }
+  if (width !== null) element.style.width = width + "px";
+  if (height !== null) element.style.height = height + "px";
+  if (opacity !== null) element.style.opacity = String(opacity);
+  if (transforms.length || width !== null || height !== null || opacity !== null) {
+    element.style.willChange = [
+      ...(transforms.length ? ["transform"] : []),
+      ...(width !== null ? ["width"] : []),
+      ...(height !== null ? ["height"] : []),
+      ...(opacity !== null ? ["opacity"] : [])
+    ].join(", ");
+    if (typeof animationId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(animationId)) {
+      element.dataset.animationId = animationId;
+    }
+    return true;
+  }
+  return false;
+}
+
 function renderNode(node, documentRef, raw = false, nodePath = "0") {
   if (!node || node.kind !== "component") throw new KernelError("EINVAL", "Expected a semantic component node");
   const props = node.props || {};
@@ -384,6 +426,7 @@ function renderNode(node, documentRef, raw = false, nodePath = "0") {
   }
   element.dataset.designComponent = node.component;
   element.dataset.renderNodePath = nodePath;
+  if (props.animationValues) applyAnimationValues(element, props.animationValues, props.animationId);
   // Color tokens are applied once through the root CSS theme, not repeated on every DOM node.
   const destination = childHost || element;
   for (let index = 0; index < children.length; index++) {
@@ -468,6 +511,7 @@ export class UiDesignPipeline {
   #renderSequences = new WeakMap();
   #lastOptimization = null;
   #surfaces = new Map();
+  #animationRefreshes = new Map();
   #popups = new Map();
   #popupHandles = new WeakMap();
   #popupByHost = new WeakMap();
@@ -509,6 +553,29 @@ export class UiDesignPipeline {
   #notifyBackStateChange() {
     try { this.#backStateListener?.(); }
     catch (error) { console.warn("System Back availability update failed", error); }
+  }
+
+  async refreshAnimationFrames(processIds = []) {
+    const selected = new Set((Array.isArray(processIds) ? processIds : [processIds])
+      .filter(value => typeof value === "string" && value.length > 0));
+    const jobs = [];
+    for (const processId of selected) {
+      if (this.#animationRefreshes.has(processId)) continue;
+      const surfaces = [...this.#surfaces.values()].filter(item => item.session?.processId === processId);
+      if (!surfaces.length) continue;
+      const refresh = Promise.all(surfaces.map(surface =>
+        this.render(surface.tree, surface.target, surface.session).catch(error => {
+          if (error?.code !== "ESTALE") console.warn("Animation frame render failed", error);
+          return null;
+        })
+      )).finally(() => {
+        if (this.#animationRefreshes.get(processId) === refresh) this.#animationRefreshes.delete(processId);
+      });
+      this.#animationRefreshes.set(processId, refresh);
+      jobs.push(refresh);
+    }
+    await Promise.all(jobs);
+    return jobs.length;
   }
 
   async #rerenderSurfaces() {

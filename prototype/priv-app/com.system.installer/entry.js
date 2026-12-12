@@ -21,7 +21,9 @@ export async function mountInstaller(root, { core, session, activity = null, int
   const t = (key, values = {}) => i18n.t(key, values);
   const packageRef = app => [app.distribution, app.ownerUid, app.id].join("|");
   const activeOwnerUid = session.userUid || (session.uid === "system" ? "local" : session.uid);
-  const activeActivityId = activity?.id || "main";
+  let activeActivityId = activity?.id || "main";
+  let activeActivityData = intent?.data && typeof intent.data === "object" ? { ...intent.data } : {};
+  let screenSequence = null;
   const getPackage = ref => installed.find(app => packageRef(app) === ref) || null;
   const documentRef = root.ownerDocument;
   root.classList.add("package-manager");
@@ -164,20 +166,25 @@ export async function mountInstaller(root, { core, session, activity = null, int
     return repositoryCatalogue;
   }
 
-  async function openActivity(activityId, data = {}) {
-    const startActivity = core.activities?.startActivity;
-    if (typeof startActivity !== "function") {
+  async function openActivity(targetActivityId, data = {}) {
+    if (!["main", "store", "details"].includes(targetActivityId)) {
       message = t("activityNavigationUnavailable");
       await render();
       return;
     }
-    await startActivity({
-      appId: session.appId || "com.system.installer",
-      activityId,
-      distribution: session.packageDistribution || "system",
-      ownerUid: session.packageOwnerUid || "system",
-      data
-    });
+    const nextData = data && typeof data === "object" && !Array.isArray(data) ? { ...data } : {};
+    const previousActivityId = activeActivityId;
+    const previousData = activeActivityData;
+    activeActivityId = targetActivityId;
+    activeActivityData = nextData;
+    try {
+      if (screenSequence) await screenSequence.setActiveScreen(targetActivityId, nextData);
+      await render();
+    } catch (error) {
+      activeActivityId = previousActivityId;
+      activeActivityData = previousData;
+      throw error;
+    }
   }
 
   const fileInput = documentRef.createElement("input");
@@ -467,16 +474,19 @@ export async function mountInstaller(root, { core, session, activity = null, int
     ])]);
   }
 
-  async function renderSurface(children) {
+  async function renderSurface(children, targetRoot = root) {
     const activeElement = documentRef.activeElement;
     const activeField = activeElement?.dataset?.graphField;
     const preserveSearch = activeField === "package-search" || activeField === "store-search";
     const selectionStart = preserveSearch ? activeElement.selectionStart : null;
     const selectionEnd = preserveSearch ? activeElement.selectionEnd : null;
-    await core.design.render(Column(children), root, session);
+    const animationId = screenSequence?.animationId?.();
+    const tree = Column(children);
+    if (animationId) tree.props = { animationId };
+    await core.design.render(tree, targetRoot, session);
     if (!fileInput.isConnected) root.append(fileInput);
     if (preserveSearch) {
-      const nextSearch = root.querySelector('[data-graph-field="' + activeField + '"]');
+      const nextSearch = targetRoot.querySelector('[data-graph-field="' + activeField + '"]');
       if (nextSearch) {
         nextSearch.focus();
         if (typeof nextSearch.setSelectionRange === "function" &&
@@ -511,12 +521,12 @@ export async function mountInstaller(root, { core, session, activity = null, int
       ...(visible.length ? visible.map(item => makeStoreCard(item)) : [Card(t("noMatches"), "", "")]),
       bottomNavigation()
     ];
-    await renderSurface(children);
+    await renderSurface(children, screenSequence?.slot(activeActivityId, "content") || root);
   }
 
   async function renderDetailsScreen() {
     if (!repositoryCatalogueReady && !repositoryBusy) await ensureStoreCatalogue();
-    const packageId = typeof intent?.data?.packageId === "string" ? intent.data.packageId : "";
+    const packageId = typeof activeActivityData?.packageId === "string" ? activeActivityData.packageId : "";
     const item = repositoryCatalogue.find(entry => entry.id === packageId);
     const children = [
       node("TopAppBar", { title: t("storeDetailsTitle") }),
@@ -530,7 +540,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
       Row([Button(t("backToStore"), "navigate-store", "", "tonal", busy)]),
       bottomNavigation()
     ];
-    await renderSurface(children);
+    await renderSurface(children, screenSequence?.slot(activeActivityId, "content") || root);
   }
 
   async function renderNow() {
@@ -679,7 +689,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
       ...(pendingAction ? [pendingActionDialog()] : [])
     ];
     children.push(bottomNavigation());
-    await renderSurface(children);
+    await renderSurface(children, screenSequence?.slot("main", "content") || root);
   }
 
   function render() {
@@ -1108,13 +1118,25 @@ export async function mountInstaller(root, { core, session, activity = null, int
   });
 
   try {
+    if (typeof core.ux?.createScreenSequence === "function") {
+      screenSequence = await core.ux.createScreenSequence({
+        orientation: "horizontal",
+        mode: "active",
+        state: { activeScreen: activeActivityId, data: activeActivityData },
+        screens: [
+          { id: "main", type: "layout", layout: { template: "single", slots: { content: null }, gap: 0 } },
+          { id: "store", type: "layout", layout: { template: "single", slots: { content: null }, gap: 0 } },
+          { id: "details", type: "layout", layout: { template: "single", slots: { content: null }, gap: 0 } }
+        ]
+      });
+    }
     await loadInventory(true);
     if (activeActivityId === "store" || activeActivityId === "details") await ensureStoreCatalogue();
     await render();
   } catch (error) {
     showError(error);
   }
-  return () => {
+  return async () => {
     disposed = true;
     inventoryRevision += 1;
     renderRevision += 1;
@@ -1128,5 +1150,7 @@ export async function mountInstaller(root, { core, session, activity = null, int
     root.removeEventListener("drop", handleDrop);
     fileInput.remove();
     root.classList.remove("package-manager");
+    await screenSequence?.dispose();
+    screenSequence = null;
   };
 }

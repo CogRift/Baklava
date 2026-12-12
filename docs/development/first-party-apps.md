@@ -99,3 +99,71 @@ The signed release is served below the deployment base at `prototype/packages/re
 Audio security boundary: Quarantine/Isolation/Elevated/Root/System profiles never remove the BAP iframe sandbox or CSP. Native AudioContext/media destinations, direct HTMLMediaElement playback, device capture, network transports, native file pickers and browser storage are unavailable to application code. The iframe's AudioContext and Audio globals are mediated compatibility facades; Workers have no audio globals. The Audio facade currently supports PCM WAV data URLs, and the Web Audio facade supports oscillator, gain and buffer-source nodes; unsupported node types fail closed. `audio.out.speaker` and `audio.fx.process` are distinct managed grants; only the Kernel can attach their Router providers. Applications cannot attach/replace those providers. Calls are rejected if the grant is absent or the applied graph is disconnected.
 
 Audio Nodes 1.0.5 adds a dedicated audio.output Toolbox node. It sends Float32Array PCM to the Kernel-owned audio.out.speaker route; the consuming application must declare and receive the exact audio.out.speaker permission. DSP nodes continue to use audio.fx.process.
+
+## UX background screens, FAB and Animation API
+
+Use the UX layout API to place an Activity in an explicitly named slot. A background screen must be declared in its signed BAP manifest as `screen: true`, `background: true`, `exported: false`, `embeddable: true`, with `embeddableTo` allowing its own app ID. UX resolves the declaration before Activity Manager mounts the child process:
+
+```js
+const layout = await core.ux.createLayout({
+  template: "single",
+  slots: { content: null }
+});
+const background = await layout.embedBackgroundScreen("content", {
+  appId: "com.example.editor",
+  activityId: "preview-background",
+  data: { documentId }
+});
+```
+
+For a multi-screen workflow, register sibling Activities as a UX sequence. `active` mode mounts only the selected screen and releases the previous child; `all` mode keeps all declared Activities mounted in their slots. Screen changes remain inside the current parent Activity window:
+
+```js
+const screens = await core.ux.createScreenSequence({
+  orientation: "horizontal",
+  mode: "active",
+  state: { activeScreen: "manager" },
+  screens: [
+    { id: "manager", type: "activity", intent: { appId: session.appId, activityId: "manager" } },
+    { id: "store", type: "activity", intent: { appId: session.appId, activityId: "store" } },
+    { id: "details", type: "activity", intent: {
+      appId: session.appId, activityId: "details", data: { packageId: selectedPackageId }
+    } }
+  ]
+});
+await screens.setActiveScreen("details", { packageId: selectedPackageId });
+const unsubscribe = screens.subscribe(state => updateNavigationState(state));
+// Activity dispose: unsubscribe(); await screens.dispose();
+```
+
+UX validates and normalizes the sequence; Activity Manager owns each child process, typed intent, slot geometry, Back and cleanup. Design provides the screen transition physics profile, while Animation Service evaluates the transition values.
+
+A FAB is a UX-owned surface. UX gets the motion profile from Design and registers geometry with the separate Animation Service:
+
+```js
+const fab = await core.ux.createFab({
+  label: "Save",
+  icon: "✓",
+  onClick: () => saveDocument()
+});
+await fab.setBounds({ x: 24, y: 24, width: 56, height: 56 });
+```
+
+Applications can also register their own numeric animation variables. The Animation Service publishes process-scoped values on every active tick; the Design compositor attaches those values and the track metadata to RenderObject after Compositor Add and before Display Effects:
+
+```js
+const track = await core.animation.create({
+  id: "save-button-motion",
+  targetId: "save-button",
+  from: { x: 24, y: 24, width: 56, height: 56, opacity: 0 },
+  to: { x: 24, y: 12, width: 56, height: 56, opacity: 1 },
+  physics: { stiffness: 280, damping: 30, mass: 1 }
+});
+const unsubscribe = core.animation.onFrame(frame => {
+  const current = frame.tracks.find(item => item.id === track.id);
+  if (current) updateSemanticState(current.values);
+});
+// Activity dispose: unsubscribe(); await core.animation.remove(track.id);
+```
+
+`update(id, {to})` retargets from the current position while preserving velocity. Persistent spring tracks run until they settle; Animation tracks and frame subscriptions are released with their Activity process. `core.animation` is a client facade only: timeline, physics and quotas live in the separately signed `com.system.animation` system app, not in Core.

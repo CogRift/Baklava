@@ -8,7 +8,16 @@
 
 > This document records implementation status and verification evidence. Dated historical snapshots are retained as history and must not override the single normative `docs/architecture/spec.md`.
 
-Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–72 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
+Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–73 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
+
+## UX Activity screens and standalone Animation Service — current implementation (2026-12-12)
+
+- UX `createScreenSequence()` is an optional application-level composition API. Apps may keep a single semantic UI tree or their own Activity navigation; a sequence is not mandatory. A sequence may contain typed Activity, nested UX layout and divider nodes, in horizontal or vertical order, with `active/all` modes and explicit state.
+- `active` mode mounts only the selected Activity child and unmounts the previous one inside the same sequence surface. `all` mode supports simultaneous panes and rejects more than four embedded Activity panes in one process. State updates change the selected screen ID and optional input data together; layout nodes expose named UX slots.
+- System Installer now places Manager, Store and Details in three UX layout slots inside its existing Activity/window. Switching to Details updates `activeScreen` and `data.packageId`; returning to Store updates the same sequence state. The navigation path does not call `startActivity()` and creates no extra top-level Window. Installer fallback rendering remains available if the optional UX sequence API is unavailable. Signed Installer BAP is advanced to `0.2.16` and UX Service BAP to `0.1.8`.
+- Background-screen resolution still enforces the signed manifest screen/background/non-exported/embeddable declaration and exact owner allowlist. Embedded Activity mounts retain Activity Manager process identity, lifecycle, resize, Back ownership and cleanup.
+- UX screen transitions and FABs create tracks through the independent signed `com.system.animation` application. Design provides motion policy; Animation owns tween/spring execution, current tick values, persistent geometry/velocity and velocity-preserving retargeting. UX does not imperatively write animation frames to DOM styles: it attaches an `animationId` to the semantic tree and Design consumes trusted numeric values in its post-render compositor/RenderObject path. Core contains no animation physics engine.
+- Verification: focused Activity/UX/Installer/Animation/Design pipeline suite passed **86/86**; JavaScript syntax checks and `git diff --check` passed. `npm --prefix prototype run check` passed; `build:system` regenerated 19 signed system BAPs and 27 repository entries; `verify:packages` verified all 65 Ed25519-signed archives.
 
 ## GitHub Pages project-site package path repair (2026-12-12)
 

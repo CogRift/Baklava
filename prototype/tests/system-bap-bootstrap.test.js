@@ -75,11 +75,11 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.ok(progressEvents.some(event => event.percent >= 84));
   assert.ok(progressEvents.every((event, index) => index === 0 || event.percent >= progressEvents[index - 1].percent),
     "boot progress is monotonic across package install stages");
-  assert.equal(firstFetch.calls, 19,
-    "one repository request plus one download for each of the 18 system packages");
+  assert.equal(firstFetch.calls, 20,
+    "one repository request plus one download for each of the 19 system packages");
 
   const packages = env.core.installer.listPackages().filter(item => item.systemPackage === true);
-  assert.equal(packages.length, 18);
+  assert.equal(packages.length, 19);
   assert.ok(packages.every(item => item.baseImage === true && item.distribution === "system" &&
     item.ownerUid === "system" && item.distribution === "system"));
   for (const item of packages) {
@@ -185,7 +185,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the installed App Manager service must expose the explicit security-profile action");
 
   const installerRecord = packages.find(item => item.id === "com.system.installer");
-  assert.equal(installerRecord?.version, "0.2.14");
+  assert.equal(installerRecord?.version, "0.2.16");
   assert.equal(installerRecord?.desktop, true,
     "System Installer must remain discoverable as a desktop-launched application");
   assert.equal(installerRecord?.activities?.find(activity => activity.id === "main")?.screen, true,
@@ -229,7 +229,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
 
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 18);
+  assert.equal(marker.packages.length, 19);
 
   const restored = createPrototypeEnvironment({
     documentRef: null,
@@ -301,7 +301,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(volatileBoot.cachedArchives, true);
   assert.equal(volatileFetch.calls, 1,
     "a volatile store has no committed bootstrap marker and therefore performs initial provisioning");
-  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 18);
+  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 19);
 
   const restoredManager = restored.core.installer.listPackages()
     .find(item => item.id === "com.system.app-manager");
@@ -344,7 +344,7 @@ test("boot rejects a cached BAP whose manifest does not match its repository cac
     fetcher: repositoryFetcher(fetches),
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.14");
+  assert.equal(result.packages.find(item => item.id === "com.system.installer")?.version, "0.2.16");
   assert.ok(fetches.calls >= 1, "mismatched cached installer must be downloaded again");
   const repaired = await cache.get("package:com.system.installer");
   assert.deepEqual(Array.from(repaired.bytes), Array.from(files[0]));
@@ -409,7 +409,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     fetcher,
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.length, 18);
+  assert.equal(result.packages.length, 19);
   assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.8"));
   assert.deepEqual(requests, [
     "/prototype/packages/repository/index.json",
@@ -417,7 +417,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   ], "existing signed packages are reused; only the new system package is downloaded");
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 18);
+  assert.equal(marker.packages.length, 19);
 });
 
 test("an existing signed system image is incrementally migrated when a new UX service is added", async () => {
@@ -454,8 +454,8 @@ test("an existing signed system image is incrementally migrated when a new UX se
     systemServices: env.systemServices, archiveCache: memoryArchiveCache(), fetcher,
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.length, 18);
-  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.6"));
+  assert.equal(result.packages.length, 19);
+  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.8"));
   assert.deepEqual(requests, ["/prototype/packages/repository/index.json", "/prototype/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
 });
@@ -521,14 +521,8 @@ test("completed system images boot offline and never download packages implicitl
     }
   }]);
 
-  const installedInstaller = records.find(item => item.id === "com.system.installer");
-  // Keep the installed version and cached archive manifest consistent. The
-  // repository is then advanced below to model an update available after boot.
-  installedInstaller.version = "0.2.14";
-  await archiveCache.put("package:com.system.installer", {
-    version: "0.2.14", filename: "com.system.installer.bap",
-    bytes: packageBytes.get("com.system.installer")
-  });
+  // The installed image and its cache match the current signed base image.
+  // Only the user-facing repository catalogue is advanced below.
   await durableStore.commit([{
     type: "put", key: "system/packages/bootstrap-v9", value: {
       schema: "baklava-system-package-bootstrap-v9",
@@ -538,14 +532,14 @@ test("completed system images boot offline and never download packages implicitl
   }]);
 
   const installerDescriptor = repositoryCatalogue.packages.find(item => item.id === "com.system.installer");
-  installerDescriptor.version = "0.2.15";
-  installerDescriptor.filename = "com.system.installer-0.2.15.bap";
-  installerDescriptor.url = "../system/com.system.installer-0.2.15.bap";
+  installerDescriptor.version = "0.2.16";
+  installerDescriptor.filename = "com.system.installer-0.2.16.bap";
+  installerDescriptor.url = "../system/com.system.installer-0.2.16.bap";
   const sourceBytes = packageBytes.get("com.system.installer");
   const { entries: sourceEntries } = await readBapArchive(new Blob([sourceBytes]));
   const updatedEntries = new Map(sourceEntries);
   const updatedManifest = JSON.parse(new TextDecoder().decode(updatedEntries.get("manifest.json")));
-  updatedManifest.version = "0.2.15";
+  updatedManifest.version = "0.2.16";
   updatedEntries.set("manifest.json", JSON.stringify(updatedManifest, null, 2) + "\n");
   updatedEntries.set("signature.sig", JSON.stringify({
     algorithm: "Ed25519", publisher: "com.baklava.dev", key_id: "baklava-dev-local", signature: "fixture"
@@ -575,10 +569,10 @@ test("completed system images boot offline and never download packages implicitl
   });
 
   assert.equal(result.offline, true);
-  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.14",
+  assert.equal(records.find(item => item.id === "com.system.installer")?.version, "0.2.16",
     "a newer repository version is not applied during normal boot");
   assert.deepEqual(requests, [], "a completed image makes zero network requests during boot");
-  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.14",
+  assert.equal((await archiveCache.get("package:com.system.installer"))?.version, "0.2.16",
     "the locally installed package remains unchanged until an explicit update");
 });
 
@@ -604,8 +598,8 @@ test("signed system package bootstrap resolves every BAP below a GitHub Pages pr
     baseUrl: "https://pages.example/Baklava/"
   });
 
-  assert.equal(result.packages.length, 18);
-  assert.equal(requests.length, 19);
+  assert.equal(result.packages.length, 19);
+  assert.equal(requests.length, 20);
   assert.equal(requests[0], "/Baklava/prototype/packages/repository/index.json");
   assert.ok(requests.slice(1).every(path => path.startsWith("/Baklava/prototype/packages/system/")));
   assert.ok(result.packages.every(record => record.systemPackage === true && record.baseImage === true));

@@ -3,7 +3,7 @@ import { createApplicationApi } from "../modules/application-api.js?v=0.8.18";
 import { mountPermissionPrompts } from "../modules/permission-prompts.js?v=0.8.5";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "../modules/application-sandbox.js?v=0.9.27";
+} from "../modules/application-sandbox.js?v=0.9.28";
 import { provisionSystemPackages } from "../modules/system-package-boot.js?v=0.1.19";
 import { provisionStarterUserApps } from "../modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "../modules/system-package-runtime.js?v=0.2.1";
@@ -194,6 +194,7 @@ const desktopHost = Object.freeze({ activate: appId => activateDesktopHandler(ap
 
 const serviceDisposers = [];
 const serviceSessions = new Map();
+const serviceHandles = new Map();
 const serviceStartPromises = new Map();
 const serviceFailures = new Map();
 const appSessions = new Map();
@@ -208,6 +209,8 @@ const systemAppProcesses = createSystemAppProcessRegistry({
 const serviceRecords = systemRecords.filter(item => typeof item.system.serviceExport === "string");
 const serviceById = new Map(serviceRecords.map(record => [record.id, record]));
 const serviceDependencies = {
+  "com.system.design": ["com.system.animation"],
+  "com.system.ux": ["com.system.design"],
   "com.system.permissions": ["com.system.localization"]
 };
 const uiServiceDependencies = {
@@ -249,10 +252,22 @@ let serviceTasks = serviceRecords.map(record => ({
       for (const capability of record.bootstrapCapabilities || []) {
         systemServices.grantCritical(session, capability);
       }
-      const dispose = await start({ core, session, windows, systemServices, desktopHost });
+      const serviceHandle = await start({
+        core, session, windows, systemServices, desktopHost,
+        animationHost: {
+          requestRender: processIds => core.design.refreshAnimationFrames(processIds),
+          requestAnimationFrame: documentRef?.defaultView?.requestAnimationFrame?.bind(documentRef.defaultView),
+          cancelAnimationFrame: documentRef?.defaultView?.cancelAnimationFrame?.bind(documentRef.defaultView),
+          prefersReducedMotion: () => documentRef?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true
+        }
+      });
+      const dispose = typeof serviceHandle === "function" ? serviceHandle : serviceHandle?.dispose;
+      if (typeof dispose !== "function") throw new Error("System service did not return a disposer: " + record.id);
+      serviceHandles.set(record.id, serviceHandle);
       serviceSessions.set(record.id, session);
       serviceDisposers.push(async () => {
-        try { await dispose?.(); }
+        serviceHandles.delete(record.id);
+        try { await dispose(); }
         finally { await loadedPackage.release(); }
       });
       return { session, started: true };
@@ -312,7 +327,7 @@ async function ensureSystemService(appId) {
   return pending;
 }
 
-const criticalServiceIds = ["com.system.localization", "com.system.design", "com.system.permissions", "com.system.defaults"]
+const criticalServiceIds = ["com.system.localization", "com.system.animation", "com.system.design", "com.system.permissions", "com.system.defaults"]
   .filter(id => serviceById.has(id));
 const criticalTasks = serviceTasks.filter(task => criticalServiceIds.includes(task.id));
 let criticalBoot;
@@ -411,7 +426,15 @@ const activityManager = new ActivityManager({
   mountSandboxedApplication,
   createApplicationApi: (applicationCore, options) => createApplicationApi(applicationCore, {
     ...options,
-    ensureSystemService
+    ensureSystemService,
+    subscribeAnimationFrames: async (owner, callback) => {
+      await ensureSystemService("com.system.animation");
+      const service = serviceHandles.get("com.system.animation");
+      if (typeof service?.subscribe !== "function") {
+        throw Object.assign(new Error("Animation frame subscription is unavailable"), { code: "ENOTCONN" });
+      }
+      return service.subscribe(owner, callback);
+    }
   }),
   createApplicationApiShape
 });
