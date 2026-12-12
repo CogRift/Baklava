@@ -12,6 +12,7 @@
     "build:system": "npm --prefix prototype run build:system",
     "verify": "npm --prefix prototype run verify",
     "verify:browser": "npm --prefix prototype run verify:browser",
-    "verify:packages": "npm --prefix prototype run verify:packages"
+    "verify:packages": "npm --prefix prototype run verify:packages",
+    "build:web": "npm --prefix prototype run build:web"
   }
 }

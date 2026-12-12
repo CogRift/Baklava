@@ -371,3 +371,11 @@ An unconnected data input is not a graph compilation or execution error. The exe
 - Separated `prototype/web/` (HTML and browser assets) from `prototype/runtime/` (boot entry modules). The development server maps `/` and `/index.html` to `web/index.html` without changing the public launch URL.
 - Consolidated signed packages and catalogue files under `prototype/packages/{system,releases,repository}/`; updated builder, boot and installer URL allowlists. The source boundaries `modules/`, `priv-app/` and `test-apps/` remain separate.
 - Verification: `npm run build` completed and verified 63 Ed25519-signed BAP archives; `npm test` passed 698/698; `npm run check` passed. HTTP smoke returned 200 for the entrypoint, runtime modules, styles, favicon, local vendor dependency, catalogue and representative system and user package archives. Browser/CDP smoke was not run in this refactor.
+
+
+## Browser entrypoint modularity — implemented (Issue #1)
+
+- `prototype/web/index.html` is now a 21-line assembly manifest; first-boot, desktop shell, window templates, system overlays and runtime-notice markup have independent source fragments under `prototype/web/fragments/`.
+- `prototype/tools/build-web-entry.mjs` performs deterministic, offline assembly into ignored `prototype/.build/web/index.html`. Includes are constrained to the fragment directory; traversal, cycles, unresolved directives, duplicate DOM IDs and inline executable scripts fail the build.
+- The dev server serves only the assembled document at `/`, `/index.html` and `/web/index.html`; browser startup does not fetch HTML fragments. `npm run dev`, `npm run build:web` and `prototype/run.sh` build the entrypoint before use.
+- Boot progress/degraded-mode behavior and runtime error/notice handling live in `prototype/runtime/boot-screen.js` and `prototype/runtime/runtime-notice.js`. `host-entry.js` explicitly orders these initializers before importing `desktop.js`. Existing DOM IDs, accessibility attributes, console bounds, copy diagnostics and fallback launch instructions are preserved and contract-tested.

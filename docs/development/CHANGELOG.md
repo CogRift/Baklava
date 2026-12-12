@@ -1381,3 +1381,11 @@
 
 ## Files 1.0.18
 - Replaced the cramped mobile files/editor split with full-screen destination switching; the editor has an explicit return-to-files control. Desktop retains the resizable side-by-side layout.
+
+
+## 2026-12-12 — Modular browser entrypoint (Issue #1)
+
+- Replaced the hand-maintained browser HTML monolith with a thin 21-line `prototype/web/index.html` manifest and independently owned first-boot, desktop-shell, window-template, system-overlay and runtime-notice fragments.
+- Added deterministic offline assembly to ignored `prototype/.build/web/index.html`. Include traversal/cycles, unresolved directives, duplicate DOM IDs and inline executable scripts are rejected. The server serves the assembled document without browser-side fragment fetches.
+- Extracted boot progress/degraded-start handling and runtime error/diagnostics UI into named runtime modules; `host-entry-loader.js` preserves the `file://` instruction before ESM startup; `host-entry.js` defines and tests the initialization order before desktop import.
+- Added `npm run build:web`; dev startup and `prototype/run.sh` assemble before serving. Documented source ownership, generated output and workflow.

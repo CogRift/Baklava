@@ -1,0 +1,32 @@
+  <div id="runtime-notice" class="runtime-notice" role="presentation" aria-hidden="true" hidden>
+    <section class="runtime-notice-card" role="alertdialog" aria-modal="true" aria-labelledby="runtime-notice-title" aria-describedby="runtime-notice-message" tabindex="-1">
+      <div class="runtime-notice-heading">
+        <span class="runtime-notice-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M12 7.5v5.25M12 16.75h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </span>
+        <div class="runtime-notice-heading-copy">
+          <h1 id="runtime-notice-title">Системная ошибка</h1>
+        </div>
+      </div>
+      <p id="runtime-notice-message" class="runtime-notice-message">Произошла ошибка. Закройте это окно, чтобы продолжить работу.</p>
+      <div id="runtime-notice-command" class="runtime-notice-command" hidden>
+        <div class="runtime-notice-command-copy">
+          <span class="runtime-notice-command-label">КОМАНДА</span>
+          <code id="runtime-notice-command-value">./run.sh</code>
+        </div>
+        <button id="runtime-notice-copy-command" class="runtime-notice-button runtime-notice-button-secondary" type="button">Копировать</button>
+      </div>
+      <div class="runtime-notice-actions">
+        <button id="runtime-notice-dismiss" class="runtime-notice-button runtime-notice-button-primary" type="button">Понятно</button>
+        <button id="runtime-notice-copy-diagnostics" class="runtime-notice-button runtime-notice-button-secondary" type="button">Скопировать диагностику</button>
+      </div>
+      <p id="runtime-notice-status" class="runtime-notice-status" role="status" aria-live="polite"></p>
+      <details id="runtime-notice-details" class="runtime-notice-details" hidden>
+        <summary>Технические подробности</summary>
+        <pre id="runtime-notice-details-value"></pre>
+      </details>
+    </section>
+  </div>
