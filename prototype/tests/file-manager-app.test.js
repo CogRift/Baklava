@@ -54,10 +54,15 @@ test("Baklava Files declares two Activities and an opaque, tightly validated edi
   assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
   assert.equal(editorActivity.inputSchema.properties.binary.type, "boolean");
   assert.equal(sourceManifest.version, "1.0.18");
-  assert.match(await readFile(join(appRoot, "code/main.js"), "utf8"),
-    /systemLocationButton\.hidden = session\?\.isPrivApp !== true/,
-    "Files must not offer absolute VFS root navigation to a non-privileged session");
   const mainSource = await readFile(join(appRoot, "code/main.js"), "utf8");
+  assert.ok(mainSource.includes('core.policy?.check?.("files.system.read", {})'),
+    "system root visibility must be based on the active Kernel read grant");
+  assert.ok(mainSource.includes("button.hidden = !(systemReadGranted || rootFilesystemAccess)"),
+    "Root and explicitly authorized privileged sessions must see the system root location");
+  assert.ok(mainSource.includes('navigate(systemReadGranted || rootFilesystemAccess ? "/" : "home", true)'),
+    "initial navigation must open the system root when the Kernel grants it");
+  assert.doesNotMatch(mainSource, /session\?\.isPrivApp/,
+    "filesystem visibility must not be inferred from package distribution or the legacy priv-app flag");
   assert.match(mainSource, /const visibleItems = Array\.isArray\(listed\) \? listed : \[\]/,
     "directory enumeration must not silently truncate large Root directories");
   assert.doesNotMatch(mainSource, /listed\.slice\(0, MAX_TREE_ITEMS\)/,

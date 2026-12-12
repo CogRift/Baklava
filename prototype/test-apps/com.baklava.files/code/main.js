@@ -198,10 +198,7 @@ export async function mount(root, { core, session }) {
     ui.homeLocation.textContent = t("location.home");
     ui.ownLocation.textContent = t("location.own");
     ui.systemLocation.textContent = t("location.system");
-    // Absolute VFS paths are reserved for privileged package sessions. Do not
-    // expose a navigation target that this session can never open.
-    const systemLocationButton = ui.systemLocation.closest("button");
-    if (systemLocationButton) systemLocationButton.hidden = session?.isPrivApp !== true;
+    syncSystemLocationVisibility();
     ui.otherLocation.textContent = t("location.other");
     ui.appsReload.textContent = t("other.reload");
     ui.targetOpen.textContent = t("other.open");
@@ -423,8 +420,14 @@ export async function mount(root, { core, session }) {
     }
   }
 
+  let systemReadGranted = false;
   let systemWriteGranted = false;
   let rootFilesystemAccess = false;
+
+  function syncSystemLocationVisibility() {
+    const button = ui.systemLocation?.closest("button");
+    if (button) button.hidden = !(systemReadGranted || rootFilesystemAccess);
+  }
 
   function systemRootWritable() {
     return rootFilesystemAccess && systemWriteGranted;
@@ -432,18 +435,25 @@ export async function mount(root, { core, session }) {
 
   async function refreshSystemWritePermission() {
     try {
-      const writeGranted = await core.policy?.check?.("files.system.write", {});
+      const [readGranted, writeGranted] = await Promise.all([
+        Promise.resolve().then(() => core.policy?.check?.("files.system.read", {})).catch(() => false),
+        Promise.resolve().then(() => core.policy?.check?.("files.system.write", {})).catch(() => false)
+      ]);
+      systemReadGranted = readGranted === true;
       systemWriteGranted = writeGranted === true;
-      // Kernel only reports this grant while the exact session is in confirmed
-      // Root mode and holds system-api.root.console as well. Do not duplicate
-      // that check through the sandbox policy facade: a false negative here
-      // would trigger unnecessary home/app consent prompts.
+      // Kernel exposes files.system.write only to a confirmed Root profile.
+      // Keep that grant as the single source of truth for full VFS authority.
       rootFilesystemAccess = systemWriteGranted;
+      // Root includes the system read view even if a future profile omits the
+      // separate read grant from its effective permission set.
+      systemReadGranted = systemReadGranted || rootFilesystemAccess;
     } catch {
+      systemReadGranted = false;
       systemWriteGranted = false;
       rootFilesystemAccess = false;
     }
     if (!disposed) {
+      syncSystemLocationVisibility();
       updateActions();
       setBusy(busy);
     }
@@ -1351,7 +1361,7 @@ export async function mount(root, { core, session }) {
   // Detect Root before the first path decision. Keep this asynchronous so the
   // sandbox MOUNTED handshake is never blocked by permission or storage work.
   void refreshSystemWritePermission().then(() => {
-    if (!disposed) void navigate(rootFilesystemAccess ? "/" : "home", true);
+    if (!disposed) void navigate(systemReadGranted || rootFilesystemAccess ? "/" : "home", true);
   }).catch(showError);
   return async ()=>{
     disposed=true;
