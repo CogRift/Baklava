@@ -1389,3 +1389,10 @@
 - Added deterministic offline assembly to ignored `prototype/.build/web/index.html`. Include traversal/cycles, unresolved directives, duplicate DOM IDs and inline executable scripts are rejected. The server serves the assembled document without browser-side fragment fetches.
 - Extracted boot progress/degraded-start handling and runtime error/diagnostics UI into named runtime modules; `host-entry-loader.js` preserves the `file://` instruction before ESM startup; `host-entry.js` defines and tests the initialization order before desktop import.
 - Added `npm run build:web`; dev startup and `prototype/run.sh` assemble before serving. Documented source ownership, generated output and workflow.
+
+## 2026-12-12 — Root entrypoint and on-demand module loading
+
+- Added permanent repository-root `index.html`; it is the browser's real document and is never generated or overwritten by a build.
+- Added root-scoped `service-worker.js` with network-first revalidation and Cache Storage fallback for already downloaded same-origin HTML/CSS/JS/WASM/custom files. Actual 4xx/404 responses are preserved; signed BAP archives remain under the package cache.
+- Added `prototype/runtime/module-loader.js` to fetch every HTML fragment and stylesheet independently, load local vendor dependencies, and expose same-origin custom-file/module loading.
+- Updated the development server to serve the root entrypoint and Service Worker while preserving the single runtime under `prototype/`; removed HTML assembly from run, dev, build and verify commands.

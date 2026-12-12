@@ -1,23 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { assembleWebEntry } from "../tools/build-web-entry.mjs";
+import { readFile } from "node:fs/promises";
 
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const buildDirectory = await mkdtemp(join(tmpdir(), "baklava-entry-contract-"));
-const assembledPath = join(buildDirectory, "index.html");
-await assembleWebEntry({ root: projectRoot, outputPath: assembledPath });
-const html = await readFile(assembledPath, "utf8");
 
-test.after(async () => {
-  await rm(buildDirectory, { recursive: true, force: true });
-});
-
-test("first boot layout has a separate live console beside the progress card", () => {
+test("first boot markup remains an independently loaded HTML fragment", async () => {
+  const html = await read("../web/fragments/first-boot.html");
   assert.match(html, /class="first-boot-layout"/);
   assert.match(html, /<aside class="first-boot-console"[^>]*aria-label="Консоль загрузки"/);
   assert.match(html, /id="first-boot-console-feed"[^>]*role="log"/);
@@ -29,7 +17,7 @@ test("first boot layout has a separate live console beside the progress card", (
     "progress card and terminal must be sibling regions in one boot layout");
 });
 
-test("boot journal logs actual phase operations and bounds retained DOM lines", async () => {
+test("boot journal logs actual operations and bounds retained DOM lines", async () => {
   const boot = await read("../runtime/boot-screen.js");
   assert.match(boot, /const maxLogLines = 240/);
   assert.match(boot, /log\(phaseLabels\[phase\] \+ " — " \+ operation, "info"\)/);
@@ -43,11 +31,13 @@ test("boot journal logs actual phase operations and bounds retained DOM lines", 
     "boot journal output must be inserted as text, never interpreted as markup");
 });
 
-test("runtime notice keeps accessible modal, focus and launch-failure behavior", async () => {
+test("runtime notice markup is an independent accessible modal fragment", async () => {
+  const html = await read("../web/fragments/runtime-notice.html");
   const notice = await read("../runtime/runtime-notice.js");
   const loader = await read("../runtime/host-entry-loader.js");
   assert.match(html, /role="alertdialog"/);
   assert.match(html, /aria-labelledby="runtime-notice-title"/);
+  assert.match(html, /id="runtime-notice-copy-diagnostics"/);
   assert.match(notice, /baklava:runtime-notice-dismissed/);
   assert.match(notice, /event\.key === "Escape"/);
   assert.match(notice, /event\.key !== "Tab"/);
@@ -55,8 +45,8 @@ test("runtime notice keeps accessible modal, focus and launch-failure behavior",
   assert.match(notice, /navigator\.clipboard\?\.writeText/);
   assert.match(notice, /registerRuntimeDiagnostics/);
   assert.match(loader, /location\.protocol === "file:"/);
-  assert.match(loader, /command: "\.\/run\.sh"/);
-  assert.match(loader, /new URL\("\.\.\/runtime\/host-entry\.js/);
+  assert.match(loader, /cd prototype && \.\/run\.sh/);
+  assert.match(loader, /new URL\("\.\/module-loader\.js/);
 });
 
 test("boot terminal is responsive and respects reduced-motion preference", async () => {

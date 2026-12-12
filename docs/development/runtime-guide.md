@@ -8,8 +8,6 @@ From the repository root:
 
 ```sh
 npm run dev
-# Assemble only the browser entrypoint when needed
-npm run build:web
 ```
 
 Alternatively, run `cd prototype && ./run.sh`.
@@ -52,22 +50,25 @@ Runtime has no npm dependencies or runtime CDN requests. TweetNaCl is vendored l
 ## Architecture
 
 ```
-prototype/
-├── web/
-│   ├── index.html                 # thin local-fragment assembly manifest
-│   ├── fragments/                 # first boot, shell, window templates and notices
-│   ├── styles.css
-│   └── favicon.svg
-├── runtime/
-│   ├── host-entry-loader.js      # classic file:// guard and ESM handoff
-│   ├── host-entry.js              # ordered host startup coordinator
-│   ├── boot-screen.js             # boot progress, warnings and failure UI
-│   ├── runtime-notice.js          # runtime error dialog and diagnostics
-│   ├── desktop.js                 # browser shell entry
-│   ├── bootstrap.js → Core facade
-│   ├── core.js
-│   └── main.js
-├── modules/                       # Kernel/API/Router/VDOM/UX modules
+repository root/
+├── index.html                     # permanent minimal browser document entrypoint
+├── service-worker.js               # root-scoped network-first static-module cache
+└── prototype/
+    ├── web/
+    │   ├── fragments/              # independently fetched boot, shell, window and notice HTML
+    │   ├── styles.css
+    │   └── favicon.svg
+    ├── runtime/
+    │   ├── host-entry-loader.js    # classic bootstrap, offline-cache registration and file:// guard
+    │   ├── module-loader.js        # on-demand HTML/CSS/JS/custom-file loader
+    │   ├── host-entry.js           # ordered host startup coordinator
+    │   ├── boot-screen.js          # boot progress, warnings and failure UI
+    │   ├── runtime-notice.js       # runtime error dialog and diagnostics
+    │   ├── desktop.js              # browser shell entry
+    │   ├── bootstrap.js → Core facade
+    │   ├── core.js
+    │   └── main.js
+    ├── modules/                    # Kernel/API/Router/VDOM/UX modules
 ├── priv-app/                      # system app and service sources
 ├── test-apps/                     # ordinary first-party app sources
 ├── packages/
@@ -79,7 +80,7 @@ prototype/
 └── vendor/
 ```
 
-The runtime boot path is `web/index.html` (assembly manifest) → local HTML fragments expanded by `tools/build-web-entry.mjs` → generated `.build/web/index.html` → classic `runtime/host-entry-loader.js` → `runtime/host-entry.js` → `runtime/desktop.js` → `runtime/bootstrap.js`. The classic loader keeps the `file://` warning usable without attempting a blocked ES-module import, then hands HTTP(S) startup to the ESM coordinator. `host-entry.js` initializes the boot API first, registers the runtime-notice surface and global diagnostics second, and only then imports the desktop shell. The first-boot view and runtime-notice lifecycle are owned by their own runtime modules. The generated document is served at `/`, `/index.html` and `/web/index.html`; it is a local build artifact, ignored by Git and recreated by `npm run dev`, `npm run build:web` or `./run.sh`. HTML fragments are never fetched by the browser at runtime. Include paths are restricted to `web/fragments/`, cycles and duplicate DOM IDs are rejected, and executable scripts must be external files.
+The browser entry path is the repository-root `index.html` → classic `prototype/runtime/host-entry-loader.js` → root-scoped `service-worker.js` → `prototype/runtime/module-loader.js` → `prototype/runtime/host-entry.js` → `prototype/runtime/desktop.js` → `prototype/runtime/bootstrap.js`. The root document is a permanent, hand-maintained HTML transport/bootstrap file; it is never assembled or generated. The classic loader keeps the `file://` launch instruction usable, registers the Service Worker when the origin is a secure context, waits for its activation/controller, and then imports the ESM module loader. The module loader separately downloads each HTML fragment, stylesheet and local vendor dependency from the same origin before importing the host startup coordinator. HTML fragments remain independent files; scripts inside fragments and duplicate DOM IDs are rejected. The loader also exports same-origin `fetchModuleFile` and `importModule` functions for JS, JSON, WASM and custom module assets under `prototype/`. Static module requests use network-first revalidation: successful responses are cached, connection failures fall back to the last successful response, and an actual 404 is never hidden by stale data. BAP archives remain owned by the package installer/cache rather than the Service Worker. The development server maps `/` and `/index.html` to the repository-root document, `/service-worker.js` to the root worker, and `/prototype/*` to the one runtime directory. No generated `.build/web/index.html` exists or is served.
 
 ## Network API
 

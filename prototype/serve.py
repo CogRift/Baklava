@@ -9,6 +9,7 @@ import webbrowser
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
+REPOSITORY_ROOT = ROOT.parent
 HOST = os.environ.get("BAKLAVA_HOST", "0.0.0.0")
 HTTP_PORT = int(os.environ.get("BAKLAVA_HTTP_PORT", os.environ.get("BAKLAVA_PORT", "8765")))
 HTTPS_PORT = int(os.environ.get("BAKLAVA_HTTPS_PORT", str(HTTP_PORT + 1)))
@@ -19,12 +20,15 @@ KEY_FILE = Path(os.environ.get("BAKLAVA_KEY", str(TLS_DIR / "baklava-key.pem")))
 
 class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path):
-        # The public entry URL serves the deterministic build assembled from
-        # web/index.html and its local fragments. The source template is not
-        # a browser document until the include directives have been expanded.
         request_path = urlsplit(path).path
         if request_path in ("", "/", "/index.html", "/web/index.html"):
-            path = "/.build/web/index.html"
+            return str(REPOSITORY_ROOT / "index.html")
+        if request_path == "/service-worker.js":
+            return str(REPOSITORY_ROOT / "service-worker.js")
+        # Keep the prototype as the only runtime root while allowing the
+        # repository-level entrypoint to reference its files explicitly.
+        if request_path.startswith("/prototype/"):
+            path = request_path[len("/prototype"):]
         return super().translate_path(path)
 
     def __init__(self, *args, **kwargs):
@@ -109,13 +113,8 @@ def bind_server(port, use_tls=False):
 
 
 def main():
-    generated_entry = ROOT / ".build" / "web" / "index.html"
-    if not generated_entry.is_file():
-        print("Assembling the browser entrypoint from local HTML fragments", flush=True)
-        subprocess.run(
-            ["node", str(ROOT / "tools" / "build-web-entry.mjs")],
-            cwd=str(ROOT), check=True
-        )
+    if not (REPOSITORY_ROOT / "index.html").is_file():
+        raise FileNotFoundError(f"Repository entrypoint is missing: {REPOSITORY_ROOT / 'index.html'}")
     http = bind_server(HTTP_PORT)
     servers = [("HTTP", http)]
     try:

@@ -6,13 +6,15 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 
 ```text
 .
+├── index.html          # permanent browser entrypoint; no generated HTML build
+├── service-worker.js   # network-first static-module cache with offline fallback
 ├── docs/
 │   ├── architecture/   # single canonical specification and API contract
 │   ├── status/         # specification compliance and technical debt
 │   └── development/    # runtime guide, changelog and app-development notes
 ├── prototype/          # single runnable runtime
-│   ├── web/            # thin HTML assembly manifest, fragments and browser assets
-│   ├── runtime/        # bootstrapping and desktop shell entry modules
+│   ├── web/            # independent HTML fragments and browser assets
+│   ├── runtime/        # module loader, bootstrapping and desktop shell entry modules
 │   ├── modules/        # Kernel/API/Router/VDOM/UX implementation modules
 │   ├── priv-app/       # privileged application and service sources
 │   ├── test-apps/      # first-party ordinary application sources
@@ -41,7 +43,7 @@ Baklava is a browser-hosted micro-OS/runtime prototype. `prototype/` is the only
 npm run dev
 ```
 
-Or run `./run.sh` from `prototype/`. The development server assembles `prototype/web/index.html` and its local `web/fragments/*.html` sources into the ignored `prototype/.build/web/index.html`, then serves that single document at `/`, `/index.html` and `/web/index.html`. The browser never fetches HTML fragments at runtime. The assembly is deterministic and has no external build dependencies. The server listens on HTTP port `8765` and HTTPS port `8766` by default; it is intended for trusted local-network development, not direct internet exposure.
+Or run `./run.sh` from `prototype/`. The server serves the permanent repository-root `/index.html` directly. That small document starts the classic loader, which registers the root-scoped Service Worker and downloads the independent HTML fragments, CSS and local vendor/runtime modules from the same server. Missing module files are requested on demand; successful responses are cached for offline fallback. No HTML document is assembled or generated. The server listens on HTTP port `8765` and HTTPS port `8766` by default; it is intended for trusted local-network development, not direct internet exposure.
 
 See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for runtime details and browser verification requirements.
 
@@ -50,18 +52,17 @@ See [`docs/development/runtime-guide.md`](docs/development/runtime-guide.md) for
 The Ed25519 publisher private key must remain outside the repository at `~/.config/baklava/keys/dev-publisher-private.pem` (or be specified with `BAKLAVA_BAP_PRIVATE_KEY`). Keep it owner-only and never commit or bundle it.
 
 ```sh
-npm run build:web        # assemble the browser entrypoint from local fragments
 npm run build:apps       # rebuild/sign changed ordinary apps
 npm run build:system     # rebuild/sign system packages and update catalogues
 npm run build            # run both stages and verify all signed BAP files
 npm run verify:packages  # verify every release and system-package signature
 npm run check            # JavaScript syntax checks
 npm test                 # unit and integration suite
-npm run verify           # entrypoint build + checks + tests + package verification
+npm run verify           # syntax checks + tests + package verification
 ```
 
 ## Architectural constraints
 
-Keep the Kernel, system services and applications in separate execution/security boundaries. Application packages remain signed `.bap` archives. No browser CDN dependencies or direct app-level network/hardware access are introduced. `prototype/` remains the only runtime; do not recreate a second root-level application shell.
+Keep the Kernel, system services and applications in separate execution/security boundaries. Application packages remain signed `.bap` archives. No browser CDN dependencies or direct app-level network/hardware access are introduced. `prototype/` remains the only runtime; the root `index.html` is only a static transport/bootstrap document, not a second application shell.
 
 Local certificates, private signing keys, runtime state, dependency folders, scratch artifacts and backup archives are excluded from Git. Backups belong outside the repository.

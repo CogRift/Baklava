@@ -40,7 +40,6 @@ prototype/certs/
 /tools/
 /tests/
 /visual-audit/
-/index.html
 /baklava stable.html
 /prototype/prototype/
 
@@ -48,5 +47,5 @@ prototype/certs/
 /prototype/certs/
 /prototype/artifacts/
 
-# Deterministic browser entrypoint output (assembled from prototype/web sources)
+# Local intermediate application/package build artifacts
 /prototype/.build/
