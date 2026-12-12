@@ -89,6 +89,15 @@ test("a per-user package shadows the same appId in the shared System distributio
   assert.equal(findDesktopApp(inventory, userCopy.id).distribution, "user");
 });
 
+test("system service startup does not resolve an undefined documentRef and only Animation receives the frame host", async () => {
+  const source = await readFile(new URL("../runtime/desktop.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /\bdocumentRef\s*\?\./,
+    "the Desktop runtime must not reference a documentRef binding that is never declared");
+  assert.match(source, /const serviceContext = \{ core, session, windows, systemServices, desktopHost \}/);
+  assert.match(source, /if \(record\.id === [\"']com\.system\.animation[\"']\) \{[\s\S]*?const view = document\.defaultView;[\s\S]*?serviceContext\.animationHost = \{/);
+  assert.match(source, /const serviceHandle = await start\(serviceContext\)/);
+});
+
 test("trusted Desktop Host imports both inventory helpers before serving system app shortcuts", async () => {
   const source = await readFile(new URL("../runtime/desktop.js", import.meta.url), "utf8");
   assert.match(source, /import\s*\{\s*buildDesktopAppInventory\s*,\s*findDesktopApp\s*\}\s*from\s*["']\.\.\/modules\/desktop-launcher\.js(?:\?v=[^"']+)?["']/);

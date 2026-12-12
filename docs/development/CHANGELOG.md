@@ -1,3 +1,13 @@
+## 2026-12-13 — system services no longer fail on an undefined documentRef
+
+### Fixed
+- Fixed the common Desktop service-start context: it referenced an undeclared `documentRef` while constructing the argument object passed to every system service. Because that object was evaluated before any service export ran, Localization, Animation, Defaults, Design and Permissions all failed with the same `ReferenceError`.
+- The service context is now assembled without browser-only extras. The Animation host bridge is created only for `com.system.animation` and uses `document.defaultView` for `requestAnimationFrame`, cancellation and `prefers-reduced-motion`; unrelated services never evaluate or receive that capability.
+- Advanced the Desktop runtime cache key to `0.9.98` and added a regression check for the undefined-reference path and service-specific host injection.
+
+### Verification
+- Focused boot/service/runtime regression suite: **35/35 passed**; `npm --prefix prototype run check` and `git diff --check` passed.
+
 ## 2026-12-12 — Installer navigation through optional UX screen state
 
 ### Fixed

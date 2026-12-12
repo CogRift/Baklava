@@ -252,15 +252,17 @@ let serviceTasks = serviceRecords.map(record => ({
       for (const capability of record.bootstrapCapabilities || []) {
         systemServices.grantCritical(session, capability);
       }
-      const serviceHandle = await start({
-        core, session, windows, systemServices, desktopHost,
-        animationHost: {
+      const serviceContext = { core, session, windows, systemServices, desktopHost };
+      if (record.id === "com.system.animation") {
+        const view = document.defaultView;
+        serviceContext.animationHost = {
           requestRender: processIds => core.design.refreshAnimationFrames(processIds),
-          requestAnimationFrame: documentRef?.defaultView?.requestAnimationFrame?.bind(documentRef.defaultView),
-          cancelAnimationFrame: documentRef?.defaultView?.cancelAnimationFrame?.bind(documentRef.defaultView),
-          prefersReducedMotion: () => documentRef?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true
-        }
-      });
+          requestAnimationFrame: view?.requestAnimationFrame?.bind(view),
+          cancelAnimationFrame: view?.cancelAnimationFrame?.bind(view),
+          prefersReducedMotion: () => view?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true
+        };
+      }
+      const serviceHandle = await start(serviceContext);
       const dispose = typeof serviceHandle === "function" ? serviceHandle : serviceHandle?.dispose;
       if (typeof dispose !== "function") throw new Error("System service did not return a disposer: " + record.id);
       serviceHandles.set(record.id, serviceHandle);
