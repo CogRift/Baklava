@@ -19,6 +19,12 @@ Scope: executable prototype against the single canonical `docs/architecture/spec
 - UX screen transitions and FABs create tracks through the independent signed `com.system.animation` application. Design provides motion policy; Animation owns tween/spring execution, current tick values, persistent geometry/velocity and velocity-preserving retargeting. UX does not imperatively write animation frames to DOM styles: it attaches an `animationId` to the semantic tree and Design consumes trusted numeric values in its post-render compositor/RenderObject path. Core contains no animation physics engine.
 - Verification: focused Activity/UX/Installer/Animation/Design pipeline suite passed **86/86**; JavaScript syntax checks and `git diff --check` passed. `npm --prefix prototype run check` passed; `build:system` regenerated 19 signed system BAPs and 27 repository entries; `verify:packages` verified all 65 Ed25519-signed archives.
 
+## System service startup host-bridge ReferenceError — fixed (2026-12-13)
+
+- The degraded-boot report listed Localization, Animation, Defaults, Design and Permissions with the same `documentRef is not defined` exception. The common cause was Desktop's service-start argument construction: it eagerly evaluated three `documentRef` callbacks for every service, although `documentRef` was not declared in that runtime module. The exception occurred before the exported service function was called, so the five unrelated service processes all failed identically.
+- Desktop now builds a minimal common service context and adds `animationHost` only when starting `com.system.animation`. Its frame callbacks are bound to `document.defaultView`; other services receive no animation host capability. The Desktop module cache key is advanced to `0.9.98` so deployed clients cannot keep the stale module under the previous URL.
+- Added a regression assertion that rejects the old unresolved optional-chain reference and verifies Animation-only host injection. Focused boot/service/runtime regression suite passed **35/35**; `npm --prefix prototype run check` and `git diff --check` passed.
+
 ## GitHub Pages project-site package path repair (2026-12-12)
 
 - Reproduced the degraded first boot on `https://cogrift.github.io/Baklava/`: starter app and system BAP requests escaped the project-site path to origin-root `/packages/...` and returned 404, although the signed archives existed under `/Baklava/prototype/packages/`.

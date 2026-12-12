@@ -6,7 +6,7 @@ initializeBootScreen();
 const runtimeNotice = initializeRuntimeNotice();
 
 runtimeNotice.registerRuntimeDiagnostics();
-import("./desktop.js?v=0.9.97").catch(error => {
+import("./desktop.js?v=0.9.98").catch(error => {
   window.BaklavaBoot?.degrade?.(
     runtimeNotice.normalizeError(error, "Ошибка импорта ./desktop.js"),
     "desktop-shell",
