@@ -20,7 +20,7 @@ test("first boot markup remains an independently loaded HTML fragment", async ()
 test("boot journal logs actual operations and bounds retained DOM lines", async () => {
   const boot = await read("../runtime/boot-screen.js");
   assert.match(boot, /const maxLogLines = 240/);
-  assert.match(boot, /log\(phaseLabels\[phase\] \+ " — " \+ operation, "info"\)/);
+  assert.match(boot, /log\(operation\.startsWith\("\[BOOT\]"\) \? operation : phaseLabels\[phase\]/);
   assert.match(boot, /progress\.packageName/);
   assert.match(boot, /log\("Загрузка остановлена:/);
   assert.match(boot, /log\("Компонент " \+ id \+ ": " \+ message, "warn"\)/);
@@ -56,4 +56,21 @@ test("boot terminal is responsive and respects reduced-motion preference", async
   assert.match(css, /\.first-boot-console-feed\s*\{[^}]*overflow:\s*auto/s);
   assert.match(css, /\.first-boot-log-line[^}]*grid-template-columns/s);
   assert.match(css, /prefers-reduced-motion:\s*reduce[^}]*first-boot-console/s);
+  const boot = await read("../runtime/boot-screen.js");
+  assert.match(boot, /const packageRows = new Map\(/);
+  assert.match(boot, /row\.dataset\.packageId = id/);
+  assert.match(boot, /pacman -S /);
+  assert.match(boot, /phase === "packages" && logPackage\(progress\)/);
+  assert.match(boot, /logFeed\.scrollTop = logFeed\.scrollHeight/);
+});
+
+test("the pre-runtime entry paints a terminal before modules are fetched", async () => {
+  const html = await read("../../index.html");
+  const style = html.indexOf("<style>");
+  const body = html.indexOf("<body>");
+  const terminal = html.indexOf('class="entry-terminal"');
+  assert.ok(style >= 0 && style < body && terminal > body);
+  assert.match(html, /background: #080a0d/);
+  assert.match(html, /ui-monospace/);
+  assert.match(html, /\[BOOT\]/);
 });

@@ -38,8 +38,8 @@ function fixture() {
   return { records, calls, appRegistry, installer };
 }
 
-const descriptor = (id = "com.baklava.redteam-lab", version = "1.2.3") => ({
-  id, version, filename: `${id}.bap`, url: `./${id}.bap`
+const descriptor = (id = "com.baklava.redteam-lab", version = "1.2.3", dependsOn = []) => ({
+  id, version, dependsOn, filename: `${id}.bap`, url: `/packages/system/${id}.bap`
 });
 
 const fetchPackage = async () => ({ ok: true, blob: async () => new Blob(["signed package"]) });
@@ -134,6 +134,96 @@ test("a failed package fetch is reported and does not abort the base-image provi
   assert.deepEqual(errors, [["com.baklava.redteam-lab", "EIO"]]);
 });
 
+
+test("independent packages download and install concurrently", async () => {
+  const state = fixture();
+  const packages = [descriptor("com.baklava.concurrent-a"), descriptor("com.baklava.concurrent-b")];
+  let started = 0;
+  let release;
+  const bothStarted = new Promise(resolve => { release = resolve; });
+  const fetcher = async () => {
+    started++;
+    if (started === packages.length) release();
+    await bothStarted;
+    return fetchPackage();
+  };
+
+  const pending = provisionPreinstalledApps({
+    packages, ...state, fetcher, fileFactory: makeFile
+  });
+  await bothStarted;
+  assert.equal(started, 2, "both independent downloads must start before either resolves");
+  const results = await pending;
+  assert.equal(results.filter(item => !item.failed).length, 2);
+  assert.equal(state.calls.filter(([kind]) => kind === "install").length, 2);
+});
+
+test("a dependent package starts only after its prerequisite is installed", async () => {
+  const state = fixture();
+  const prerequisite = "com.baklava.prerequisite";
+  const consumer = "com.baklava.consumer";
+  const fetched = [];
+  const results = await provisionPreinstalledApps({
+    packages: [descriptor(consumer, "1.2.3", [prerequisite]), descriptor(prerequisite)],
+    ...state,
+    fetcher: async url => {
+      const id = url.split("/").pop().replace(/\.bap$/, "");
+      fetched.push(id);
+      if (id === consumer) assert.ok(state.records.has(prerequisite));
+      return fetchPackage();
+    },
+    fileFactory: makeFile
+  });
+  assert.equal(results.every(item => !item.failed), true);
+  assert.deepEqual(fetched, [prerequisite, consumer]);
+});
+
+test("missing dependencies and cycles are rejected before network or install side effects", async () => {
+  const state = fixture();
+  let downloads = 0;
+  const fetcher = async () => { downloads++; return fetchPackage(); };
+
+  await assert.rejects(
+    provisionPreinstalledApps({
+      packages: [descriptor("com.baklava.consumer", "1.2.3", ["com.baklava.missing"])],
+      ...state, fetcher, fileFactory: makeFile
+    }),
+    error => error.code === "ENOENT"
+  );
+  await assert.rejects(
+    provisionPreinstalledApps({
+      packages: [
+        descriptor("com.baklava.cycle-a", "1.2.3", ["com.baklava.cycle-b"]),
+        descriptor("com.baklava.cycle-b", "1.2.3", ["com.baklava.cycle-a"])
+      ],
+      ...state, fetcher, fileFactory: makeFile
+    }),
+    error => error.code === "ELOOP"
+  );
+  assert.equal(downloads, 0);
+  assert.equal(state.calls.length, 0);
+});
+
+test("a failed prerequisite blocks only its dependents", async () => {
+  const state = fixture();
+  const prerequisite = "com.baklava.broken";
+  const consumer = "com.baklava.blocked";
+  const downloaded = [];
+  const results = await provisionPreinstalledApps({
+    packages: [descriptor(consumer, "1.2.3", [prerequisite]), descriptor(prerequisite)],
+    ...state,
+    fetcher: async url => {
+      const id = url.split("/").pop().replace(/\.bap$/, "");
+      downloaded.push(id);
+      return id === prerequisite ? { ok: false, status: 503 } : fetchPackage();
+    },
+    fileFactory: makeFile
+  });
+  const byId = new Map(results.map(item => [item.id, item]));
+  assert.equal(byId.get(prerequisite).error.code, "EIO");
+  assert.equal(byId.get(consumer).error.code, "EDEPENDENCY");
+  assert.deepEqual(downloaded, [prerequisite]);
+});
 
 test("Red-Team system package metadata tracks the signed 1.2.4 archive", () => {
   const app = SYSTEM_IMAGE_PACKAGES.find(item => item.id === "com.baklava.redteam-lab");

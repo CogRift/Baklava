@@ -26,6 +26,15 @@ export function initializeBootScreen() {
   const maxLogLines = 240;
   let lastProgressLog = "";
   let logSequence = 0;
+  const packageRows = new Map();
+  const packageStageLabels = Object.freeze({
+    checking: "checking",
+    downloading: "downloading",
+    verifying: "verifying",
+    installing: "installing",
+    complete: "installed",
+    failed: "failed"
+  });
 
   function log(message, level = "info") {
     if (!logFeed) return;
@@ -48,6 +57,48 @@ export function initializeBootScreen() {
     if (follow) logFeed.scrollTop = logFeed.scrollHeight;
   }
 
+  function logPackage(progress) {
+    const id = typeof progress.packageId === "string" ? progress.packageId : "";
+    const stage = packageStageLabels[progress.packageStage];
+    if (!id || !stage || !logFeed) return false;
+
+    let entry = packageRows.get(id);
+    if (!entry) {
+      const row = document.createElement("div");
+      row.dataset.packageId = id;
+      row.className = "first-boot-log-line first-boot-log-info";
+      const time = document.createElement("time");
+      time.textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false });
+      const marker = document.createElement("span");
+      marker.className = "first-boot-log-marker";
+      const content = document.createElement("span");
+      content.className = "first-boot-log-message";
+      row.append(time, marker, content);
+      logFeed.append(row);
+      entry = { row, marker, content };
+      packageRows.set(id, entry);
+      while (logFeed.childElementCount > maxLogLines) {
+        const removed = logFeed.firstElementChild;
+        const removedId = removed?.dataset?.packageId;
+        if (removedId) packageRows.delete(removedId);
+        removed?.remove();
+      }
+      logSequence += 1;
+      if (logCount) logCount.textContent = logSequence + " EVENTS";
+    }
+
+    const level = stage === "failed" ? "error" : stage === "complete" ? "success" : "info";
+    entry.row.className = "first-boot-log-line first-boot-log-" + level;
+    entry.marker.textContent = stage === "failed" ? "ERR" : stage === "complete" ? "OK" : "PKG";
+    const version = typeof progress.packageVersion === "string" ? "@" + progress.packageVersion : "";
+    const extra = stage === "failed" && typeof progress.packageError === "string"
+      ? ": " + progress.packageError.slice(0, 900)
+      : "";
+    entry.content.textContent = "pacman -S " + id + version + " [" + stage + "]" + extra;
+    logFeed.scrollTop = logFeed.scrollHeight;
+    return true;
+  }
+
   function describeConsoleValue(value) {
     if (value instanceof Error) return value.stack || value.message;
     if (typeof value === "string") return value;
@@ -64,13 +115,14 @@ export function initializeBootScreen() {
     boot.dataset.state = "loading";
     if (step) step.textContent = phaseLabels[phase];
     if (detail) detail.textContent = progress.detail || progress.progressLabel || progress.packageName || "";
+    const packageProgress = phase === "packages" && logPackage(progress);
     const operation = [progress.title, progress.progressLabel, progress.packageName, progress.detail]
       .filter(value => typeof value === "string" && value.trim())
       .join(" · ");
     const signature = phase + "|" + operation;
-    if (operation && signature !== lastProgressLog) {
+    if (!packageProgress && operation && signature !== lastProgressLog) {
       lastProgressLog = signature;
-      log(phaseLabels[phase] + " — " + operation, "info");
+      log(operation.startsWith("[BOOT]") ? operation : phaseLabels[phase] + " — " + operation, "info");
     }
     if (label) label.textContent = progress.title || progress.progressLabel || phaseLabels[phase];
     if (value) value.textContent = Math.round(percent) + "%";
@@ -197,6 +249,6 @@ export function initializeBootScreen() {
       if (errorStatus) errorStatus.textContent = "Буфер обмена недоступен. Скопируйте текст из технических подробностей.";
     }
   });
-  update({ phase: "kernel", percent: 1, title: "Подготовка системы", detail: "Инициализация ядра и проверка системного образа" });
+  update({ phase: "kernel", percent: 1, title: "[BOOT] kernel", detail: "" });
   return window.BaklavaBoot;
 }

@@ -8,18 +8,24 @@
   <link rel="icon" type="image/svg+xml" href="./prototype/web/favicon.svg">
   <title>Baklava</title>
   <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111318; color: #e4e2e9; }
-    body { min-width: 320px; min-height: 100vh; margin: 0; }
+    :root { color-scheme: dark; font: 14px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; background: #080a0d; color: #d7e0e8; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; background: #080a0d; }
     #baklava-root { min-height: 100vh; }
-    .entry-state { box-sizing: border-box; display: grid; align-content: center; gap: 12px; min-height: 100vh; padding: 32px; margin: 0 auto; max-width: 760px; }
-    .entry-state h1 { margin: 0; font-size: 1.35rem; }
-    .entry-state p { margin: 0; color: #c5c3cc; line-height: 1.6; }
-    .entry-state pre { overflow: auto; max-height: 35vh; padding: 12px; border-radius: 12px; background: #20232a; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .entry-state { box-sizing: border-box; display: block; min-height: 100vh; padding: 24px clamp(16px, 4vw, 48px); margin: 0; max-width: none; }
+    .entry-terminal { margin: 0; color: #d7e0e8; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .entry-terminal-brand { color: #65d6a5; }
+    .entry-terminal-prompt { color: #83b8ff; }
+    .entry-terminal-status { color: #e4c47a; }
+    .entry-terminal-muted { color: #778391; }
   </style>
 </head>
 <body>
   <main id="baklava-root" aria-busy="true">
-    <p id="entry-loading" class="entry-state" role="status">Запуск загрузчика Baklava…</p>
+    <section class="entry-state" aria-label="Baklava boot terminal">
+      <pre class="entry-terminal" role="status" aria-live="off"><span class="entry-terminal-brand">BAKLAVA OS</span>
+<span class="entry-terminal-prompt">[BOOT]</span> <span id="entry-loading" class="entry-terminal-status">kernel / loading runtime modules…</span>
+<span class="entry-terminal-muted">initializing signed system image</span></pre>
+    </section>
   </main>
   <script src="./prototype/runtime/host-entry-loader.js?v=0.2.0" defer></script>
 </body>
