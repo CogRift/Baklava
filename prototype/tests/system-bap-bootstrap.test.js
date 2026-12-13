@@ -70,8 +70,8 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(firstBoot.skippedDownload, false);
   assert.equal(firstBoot.cachedArchives, false);
   assert.ok(progressEvents.some(event => event.phase === "packages" && event.percent >= 10));
-  assert.ok(progressEvents.some(event => event.detail?.includes("Проверка манифеста и подписи")));
-  assert.ok(progressEvents.some(event => event.detail?.includes("Установка и развёртывание пакета")));
+  assert.ok(progressEvents.some(event => event.packageStage === "verifying" && event.packageId));
+  assert.ok(progressEvents.some(event => event.packageStage === "installing" && event.packageId));
   assert.ok(progressEvents.some(event => event.percent >= 84));
   assert.ok(progressEvents.every((event, index) => index === 0 || event.percent >= progressEvents[index - 1].percent),
     "boot progress is monotonic across package install stages");

@@ -8,6 +8,28 @@ const MAX_SYSTEM_PACKAGES = 64;
 const ARCHIVE_CACHE_DB = "baklava-system-bap-cache-v2";
 const ARCHIVE_CACHE_STORE = "entries";
 
+// System package dependencies are derived from signed base-image policy, not
+// from the untrusted repository locator. Only capabilities with a package
+// provider create package-install edges; Kernel-owned APIs need no BAP edge.
+const SYSTEM_CAPABILITY_PACKAGES = Object.freeze({
+  "system.app-manager": "com.system.app-manager",
+  "system.cache": "com.system.cache",
+  "ui.design": "com.system.design",
+  "system.ui-design": "com.system.design",
+  "system.default-apps": "com.system.defaults",
+  "system.localization": "com.system.localization",
+  "system.network": "com.system.network",
+  "system.permissions": "com.system.permissions",
+  "system.processes": "com.system.process-monitor",
+  "system.window-manager": "com.system.window-manager"
+});
+const SYSTEM_PACKAGE_DEPENDENCIES = new Map(SYSTEM_PACKAGE_MANIFESTS.map(entry => [
+  entry.id,
+  Object.freeze([...new Set((entry.requested || [])
+    .map(capability => SYSTEM_CAPABILITY_PACKAGES[capability])
+    .filter(packageId => packageId && packageId !== entry.id))])
+]));
+
 function validateCatalogue(catalogue, repositoryUrl) {
   if (catalogue?.schema !== "baklava-bap-repository-v1" ||
       !Array.isArray(catalogue.packages) ||
@@ -45,7 +67,8 @@ function validateCatalogue(catalogue, repositoryUrl) {
         version: item.version,
         filename: item.filename,
         url: url.href,
-        systemPackage: true
+        systemPackage: true,
+        dependsOn: SYSTEM_PACKAGE_DEPENDENCIES.get(item.id) || Object.freeze([])
       });
     }
   }
@@ -303,16 +326,9 @@ export async function provisionSystemPackages({
     };
   };
 
-  const { provisionPreinstalledApps } = await import("./preinstalled-apps.js?v=0.1.1");
+  const { provisionPreinstalledApps } = await import("./preinstalled-apps.js?v=0.1.2");
   const stageOffset = { checking: 0.02, downloading: 0.18, verifying: 0.48, installing: 0.72, complete: 1, failed: 0.96 };
-  const stageText = {
-    checking: "Проверка установленной версии",
-    downloading: "Загрузка системного пакета",
-    verifying: "Проверка манифеста и подписи",
-    installing: "Установка и развёртывание пакета",
-    complete: "Пакет готов",
-    failed: "Ошибка установки пакета"
-  };
+  const packageProgress = new Map();
   const results = await provisionPreinstalledApps({
     packages,
     appRegistry,
@@ -320,14 +336,19 @@ export async function provisionSystemPackages({
     isSuppressed: systemServices.isPreinstallSuppressed,
     fetcher: archiveFetcher,
     onProgress: event => {
-      const offset = stageOffset[event.stage] ?? 0;
-      const ratio = (event.index + offset) / Math.max(1, event.total);
+      const previous = packageProgress.get(event.id) || 0;
+      const next = Math.max(previous, stageOffset[event.stage] ?? previous);
+      packageProgress.set(event.id, next);
+      const completedWeight = [...packageProgress.values()].reduce((sum, weight) => sum + weight, 0);
+      const ratio = completedWeight / Math.max(1, packages.length);
       report({
         phase: "packages",
         percent: Math.min(78, 13 + ratio * 64),
-        title: "Установка системных пакетов",
-        progressLabel: event.id || "Системные компоненты",
-        detail: (event.id || "Системный пакет") + " · " + (stageText[event.stage] || event.stage)
+        packageId: event.id || null,
+        packageVersion: event.version || null,
+        packageStage: event.stage,
+        packageOutcome: event.outcome || null,
+        packageError: event.error?.message || null
       });
     }
   });
