@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-13T20:36:11.638Z",
+  "generatedAt": "2026-12-13T20:54:29.632Z",
   "packages": [
     {
       "id": "com.system.animation",
@@ -117,7 +117,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.10",
+      "version": "0.2.11",
       "filename": "com.system.permissions.bap",
       "url": "./com.system.permissions.bap",
       "systemPackage": true
@@ -147,7 +147,7 @@
       "name": "Root JavaScript Console",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "filename": "com.system.root-console.bap",
       "url": "./com.system.root-console.bap",
       "systemPackage": true

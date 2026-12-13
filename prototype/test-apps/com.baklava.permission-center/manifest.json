@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.permission-center",
   "name": "Центр разрешений",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "execution_model": "main",
   "requested": [
     "input.events",
@@ -19,6 +19,7 @@
     "files.app.write",
     "fs.io.transform",
     "ui.design",
+    "ui.dialog.fullscreen",
     "application.screen.embed",
     "network.egress",
     "network.configure",

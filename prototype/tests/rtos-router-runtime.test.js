@@ -86,8 +86,8 @@ function makeRuntime(t, { dispatcher, callTimeoutMs = 1000, workerFactory = null
     watchdogMs: 2000,
     callTimeoutMs
   });
-  t.after(() => {
-    runtime.dispose();
+  t.after(async () => {
+    await runtime.dispose();
     env.kernel.disposeSessions?.();
   });
   return { env, runtime };
@@ -124,8 +124,8 @@ test("browser Worker errors retain the RTOS route and source location", async t 
     dispatcher: async () => ({ ok: true }),
     onFailure: (error, snapshot) => failures.push({ error, snapshot })
   });
-  t.after(() => {
-    runtime.dispose();
+  t.after(async () => {
+    await runtime.dispose();
     env.kernel.disposeSessions?.();
   });
   const session = env.kernel.createSession({ appId: "com.test.rtos.worker-error", uid: "u1" });
@@ -488,7 +488,24 @@ test("late READY from an older Router generation cannot replace the newer active
 });
 
 test("stale multi-route generation commit is rejected before any route is partially activated", async t => {
-  const { env, runtime } = makeRuntime(t);
+  // This test verifies supervisor-side atomic publication, not Worker execution.
+  // Keep the worker lifecycle deterministic instead of consuming OS threads.
+  const { env, runtime } = makeRuntime(t, {
+    workerFactory: () => {
+      const worker = new EventEmitter();
+      worker.postMessage = message => {
+        if (message?.type !== "BOOT") return;
+        queueMicrotask(() => worker.emit("message", {
+          type: "READY",
+          routePath: message.routePath,
+          generation: message.generation,
+          abi: 1
+        }));
+      };
+      worker.terminate = () => {};
+      return worker;
+    }
+  });
   const session = env.kernel.createSession({ appId: "com.test.rtos-atomic-publish", uid: "u1" });
   const firstPath = { routePath: "atomic.first", capability: "atomic.first", generation: 1 };
   const secondPath = { routePath: "atomic.second", capability: "atomic.second", generation: 1 };

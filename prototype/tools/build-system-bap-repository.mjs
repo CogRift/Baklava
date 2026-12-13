@@ -42,7 +42,7 @@ const roles = {
     ui: "entry.js", uiExport: "mountResourceMonitor",
     worker: "worker.js", workerExport: "runResourceMonitorWorker", uiMode: "worker-vdom", bootOrder: 100
   },
-  "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", bootOrder: 500 },
+  "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", worker: "worker.js", workerExport: "runRootConsoleWorker", bootOrder: 500 },
   "com.system.root": {
     role: "ui", ui: "entry.js", uiExport: "mountRootResetDialog",
     bootOrder: 500, presentation: "dialog"

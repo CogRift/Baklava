@@ -222,7 +222,7 @@ export async function mountPermissions(root, { core, session }) {
     pendingSecurityMode = null;
     const popup = securityPopup;
     securityPopup = null;
-    popup?.close?.();
+    try { if (popup) await core.ux.closePopup(popup); } catch {}
     errorMessage = "";
     statusMessage = "";
     try {
@@ -251,7 +251,7 @@ export async function mountPermissions(root, { core, session }) {
     securityPopup = null;
     pendingSecurityMode = null;
     if (popup) {
-      try { popup.close(); } catch {}
+      try { await core.ux.closePopup(popup); } catch {}
     }
   }
 

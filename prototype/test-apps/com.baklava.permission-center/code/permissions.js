@@ -14,6 +14,7 @@ export const APP_PERMISSIONS = Object.freeze([
   { id: "files.app.write", label: "Изменение данных другого приложения" },
   { id: "fs.io.transform", label: "Преобразование файлов" },
   { id: "ui.design", label: "Обработка интерфейса" },
+  { id: "ui.dialog.fullscreen", label: "Полноэкранные диалоги (опасное разрешение)" },
   { id: "application.screen.embed", label: "Встраивание экранов приложений" },
   { id: "network.egress", label: "Исходящие сетевые запросы" },
   { id: "network.configure", label: "Настройка сетевой обработки приложения" },
