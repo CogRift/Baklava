@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-12T21:37:17.554Z",
+  "generatedAt": "2026-12-13T20:36:11.641Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -127,7 +127,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "filename": "com.system.design.bap",
       "url": "../system/com.system.design.bap",
       "systemPackage": true
@@ -210,6 +210,16 @@
       "version": "0.2.5",
       "filename": "com.system.process-monitor.bap",
       "url": "../system/com.system.process-monitor.bap",
+      "systemPackage": true
+    },
+    {
+      "id": "com.system.root",
+      "name": "Root",
+      "description": "Подписанный системный компонент Baklava",
+      "category": "development",
+      "version": "0.1.0",
+      "filename": "com.system.root.bap",
+      "url": "../system/com.system.root.bap",
       "systemPackage": true
     },
     {

@@ -500,6 +500,7 @@ export class UiDesignPipeline {
   #session;
   #document;
   #authorize;
+  #authorizeFullscreen;
   #editorFields = new Map();
   #lastTree = null;
   #lastTarget = null;
@@ -521,7 +522,7 @@ export class UiDesignPipeline {
   #documentKeyDownListener;
   #backStateListener = null;
 
-  constructor({ router, session, documentRef = globalThis.document, authorize = null }) {
+  constructor({ router, session, documentRef = globalThis.document, authorize = null, authorizeFullscreen = null }) {
     if (!router || typeof router.process !== "function" || !session) {
       throw new TypeError("UiDesignPipeline requires Router API and a client session");
     }
@@ -529,6 +530,7 @@ export class UiDesignPipeline {
     this.#session = session;
     this.#document = documentRef;
     this.#authorize = typeof authorize === "function" ? authorize : null;
+    this.#authorizeFullscreen = typeof authorizeFullscreen === "function" ? authorizeFullscreen : null;
     this.#documentClickListener = event => this.#forwardDesignClick(event);
     this.#documentChangeListener = event => this.#forwardDesignChange(event);
     this.#documentKeyDownListener = event => this.#forwardDesignKeyDown(event);
@@ -731,6 +733,9 @@ export class UiDesignPipeline {
     if (!session) throw new TypeError("Design popup requires an owning application session");
     const parentId = target && typeof target === "object" ? this.#popupHandles.get(target) : null;
     const parent = parentId ? this.#popups.get(parentId) : null;
+    if (options.fullscreen === true && parent) {
+      throw new KernelError("EINVAL", "Fullscreen dialogs cannot be nested inside another popup");
+    }
     if (parentId && (!parent || parent.closed)) {
       throw new KernelError("ESTALE", "Parent Design popup is no longer active");
     }
@@ -738,9 +743,16 @@ export class UiDesignPipeline {
       throw new KernelError("EACCES", "Nested Design popup must use its parent popup's session");
     }
     const ownerTarget = parent ? parent.ownerTarget : normalizeTarget(target, this.#document);
+    const fullscreen = options.fullscreen === true;
+    if (fullscreen) {
+      let allowed = false;
+      try { allowed = this.#authorizeFullscreen?.(session) === true; } catch {}
+      if (!allowed) throw new KernelError("EACCES",
+        "Fullscreen dialogs require the ui.dialog.fullscreen system permission");
+    }
     const portalParent = parent
       ? parent.host
-      : (this.#document?.body || ownerTarget.parentElement || ownerTarget);
+      : (fullscreen ? this.#document?.body : ownerTarget);
     if (typeof portalParent?.appendChild !== "function") {
       throw new TypeError("Design popup requires a DOM portal target");
     }
@@ -752,6 +764,7 @@ export class UiDesignPipeline {
     host.dataset.popupId = id;
     host.dataset.parentPopupId = parent?.id || "";
     host.dataset.popupModal = String(modal !== false);
+    if (fullscreen) host.dataset.popupFullscreen = "true";
     portalParent.appendChild(host);
 
     const anchorId = typeof options.anchorId === "string" && options.anchorId.length <= 160
@@ -903,7 +916,7 @@ export class UiDesignPipeline {
       ...options,
       modal: true,
       dismissOnEscape: options.dismissOnEscape ?? (dialogTree.props?.dismissOnEscape !== false),
-      dismissOnOutside: options.dismissOnOutside ?? (dialogTree.props?.dismissOnOutside === true)
+      dismissOnOutside: options.dismissOnOutside ?? (dialogTree.props?.dismissOnOutside !== false)
     });
   }
 
@@ -1136,6 +1149,12 @@ export class UiDesignPipeline {
   async render(tree, target, session = this.#session) {
     const renderSequence = ++this.#renderSequence;
     const mount = normalizeTarget(target, this.#document);
+    const attachedPopupHosts = () => [...this.#popups.values()]
+      .filter(popup => !popup.closed && popup.host?.parentElement === mount)
+      .map(popup => popup.host);
+    const attachedDialogActivities = () => [...(mount.querySelectorAll?.("[data-baklava-dialog-id]") || [])]
+      .filter(dialog => dialog.parentElement === mount);
+    const preserveOverlays = () => [...attachedPopupHosts(), ...attachedDialogActivities()];
     this.#renderSequences.set(mount, renderSequence);
     // Keep the desired surface even when the current graph is broken. A later
     // Apply may repair the route and should restore this surface automatically.
@@ -1157,7 +1176,7 @@ export class UiDesignPipeline {
       if (this.#renderSequences.get(mount) !== renderSequence) return null;
       this.#disposeEditorFields(mount, session);
       disposeRasterizedRenderSurfaces(mount);
-      mount.replaceChildren();
+      mount.replaceChildren(...preserveOverlays());
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
       mount.dataset.displayEffects = "";
@@ -1167,7 +1186,7 @@ export class UiDesignPipeline {
     if (graphResult === null || graphResult === undefined) {
       this.#disposeEditorFields(mount, session);
       disposeRasterizedRenderSurfaces(mount);
-      mount.replaceChildren();
+      mount.replaceChildren(...preserveOverlays());
       mount.dataset.designPlugin = "";
       mount.classList.toggle("design-raw", false);
       mount.dataset.displayEffects = "";
@@ -1203,7 +1222,7 @@ export class UiDesignPipeline {
       // shared-element animation has returned to its original anchor.
       this.#disposeEditorFields(mount, session);
       disposeRasterizedRenderSurfaces(mount);
-      mount.replaceChildren(surface, previousOverlay);
+      mount.replaceChildren(surface, previousOverlay, ...preserveOverlays());
       this.#restoreScrollState(mount, scrollState);
       this.#activateEditorFields(surface, session);
       const targetAnchor = this.#findAnchor(surface, previousAnchorId);
@@ -1216,7 +1235,7 @@ export class UiDesignPipeline {
     } else {
       this.#disposeEditorFields(mount, session);
       disposeRasterizedRenderSurfaces(mount);
-      mount.replaceChildren(surface);
+      mount.replaceChildren(surface, ...preserveOverlays());
       this.#restoreScrollState(mount, scrollState);
       this.#activateEditorFields(surface, session);
       if (nextOverlay) {

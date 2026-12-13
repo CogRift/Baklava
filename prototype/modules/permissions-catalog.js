@@ -201,6 +201,18 @@ export const APP_PERMISSION_CATALOG = Object.freeze([
     scoped: false
   }),
   Object.freeze({
+    id: "ui.dialog.fullscreen",
+    category: "interface",
+    dangerous: true,
+    label: { ru: "Полноэкранные диалоги", en: "Fullscreen dialogs" },
+    description: {
+      ru: "Разрешает показывать системные модальные диалоги поверх всего рабочего стола, вне границ окна приложения.",
+      en: "Allows system modal dialogs to cover the entire desktop outside the application's window bounds."
+    },
+    managed: true,
+    scoped: false
+  }),
+  Object.freeze({
     id: "application.screen.embed",
     category: "interface",
     label: { ru: "Встраивание экранов приложений", en: "Embed application screens" },

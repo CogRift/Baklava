@@ -1,4 +1,4 @@
-import { compareBapVersions } from "./bap-manifest-validator.js?v=0.1.5";
+import { compareBapVersions } from "./bap-manifest-validator.js?v=0.1.6";
 import { checkBootDependencies, runBootTasks } from "./boot-orchestrator.js";
 
 /**

@@ -91,6 +91,15 @@ const ICONS = Object.freeze({
       "M25 30H33"
     ]
   }),
+  "com.system.root": Object.freeze({
+    glyph: "⟲",
+    accent: "#9A414A",
+    paths: [
+      "M24 5L40 12V22C40 32 33 39 24 44C15 39 8 32 8 22V12Z",
+      "M17 25A8 8 0 1 0 20 18",
+      "M17 12V19H24"
+    ]
+  }),
   "com.system.settings": Object.freeze({
     glyph: "⚙",
     accent: "#65727E",

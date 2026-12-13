@@ -2,11 +2,11 @@ import { APPLICATION_PROCESS_ENTRY_AUTHORITY } from "./application-process-entry
 import { createApplicationWorkerEntry } from "./application-worker-entry.js";
 import { hasDesktopIcon, hasMainActivity } from "./activity-eligibility.js?v=0.1.2";
 import { KernelRouter } from "./dynarouter.js?v=0.9.21";
-import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.5";
+import { validateBapManifest, compareBapVersions } from "./bap-manifest-validator.js?v=0.1.6";
 import {
   APP_PERMISSION_IDS, PRIVILEGED_PERMISSION_IDS, REQUESTABLE_PERMISSION_IDS,
   DEFAULT_INSTALL_PERMISSION_IDS, findAppPermission
-} from "./permissions-catalog.js?v=0.1.3";
+} from "./permissions-catalog.js?v=0.1.4";
 import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.2";
 import { KernelProcessManager } from "./process-manager.js?v=0.1.8";
 import { normalizePackageIdentity, normalizeInstallProfileOptions, packageRegistryKey, packageFileRoot, packageDurablePrefix, packageDataRoot, parsePackageDataPath } from "./package-identity.js";
