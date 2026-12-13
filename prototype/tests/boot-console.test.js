@@ -55,7 +55,12 @@ test("boot journal reports all five real phases, bounded output and mutable pack
   assert.match(boot, /const maxLogLines = 240/);
   assert.match(boot, /const packageRows = new Map\(/);
   assert.match(boot, /row\.dataset\.packageId = id/);
-  assert.match(boot, /pacman -S /);
+  assert.match(boot, /checking installed version/);
+  assert.match(boot, /downloading archive/);
+  assert.match(boot, /verifying manifest and signature/);
+  assert.match(boot, /already current/);
+  assert.match(boot, /journalEntry/);
+  assert.match(boot, /packageOutcomeLabels/);
   assert.match(boot, /content\.textContent = text/);
   assert.match(boot, /logFeed\.scrollTop = logFeed\.scrollHeight/);
   assert.doesNotMatch(boot, /logFeed\.innerHTML|logFeed\.insertAdjacentHTML/);

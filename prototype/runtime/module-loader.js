@@ -90,6 +90,6 @@ export async function initializeRuntimeModules({ root = document.getElementById(
   globalThis.BaklavaHostModules = host;
 
   onStatus("system shell / runtime entry");
-  await import("./host-entry.js?v=0.1.1");
+  await import("./host-entry.js?v=0.1.2");
   return host;
 }
