@@ -960,7 +960,7 @@ notifyDesktopAppsChanged();
 // A fresh user profile starts with two ordinary, removable User apps so the
 // first desktop is useful. These packages never enter the shared system image.
 try {
-  reportBoot({ phase: "desktop", percent: 94, title: "Подготовка приложений пользователя", detail: "Установка Files и Tone Player в личную область" });
+  reportBoot({ phase: "applications", percent: 94, title: "Регистрация пользовательских приложений", detail: "Установка Files и Tone Player в личную область" });
   const starterResult = await provisionStarterUserApps({
     durableStore: env.durableStore,
     installer: core.installer,

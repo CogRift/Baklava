@@ -4,29 +4,80 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#111318">
+  <meta name="theme-color" content="#080a0d">
   <link rel="icon" type="image/svg+xml" href="./prototype/web/favicon.svg">
   <title>Baklava</title>
   <style>
-    :root { color-scheme: dark; font: 14px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; background: #080a0d; color: #d7e0e8; }
-    body { min-width: 320px; min-height: 100vh; margin: 0; background: #080a0d; }
+    :root { color-scheme: dark; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; background: #080a0d; color: #d7e0e8; }
+    html, body { width: 100%; min-width: 320px; min-height: 100%; margin: 0; background: #080a0d; }
     #baklava-root { min-height: 100vh; }
-    .entry-state { box-sizing: border-box; display: block; min-height: 100vh; padding: 24px clamp(16px, 4vw, 48px); margin: 0; max-width: none; }
-    .entry-terminal { margin: 0; color: #d7e0e8; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .entry-terminal-brand { color: #65d6a5; }
-    .entry-terminal-prompt { color: #83b8ff; }
-    .entry-terminal-status { color: #e4c47a; }
-    .entry-terminal-muted { color: #778391; }
+    .boot-terminal-screen {
+      box-sizing: border-box; position: fixed; inset: 0; z-index: 99999;
+      display: flex; min-width: 320px; min-height: 100vh; min-height: 100dvh;
+      flex-direction: column; padding: 22px clamp(16px, 4vw, 48px) max(14px, env(safe-area-inset-bottom, 0px));
+      overflow: hidden; background: #080a0d; color: #d7e0e8;
+      font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .boot-terminal-header, .boot-terminal-footer {
+      display: flex; min-height: 32px; align-items: center; justify-content: space-between;
+      gap: 14px; color: #778391; letter-spacing: .12em; font-size: 9px;
+    }
+    .boot-terminal-header { padding-bottom: 12px; border-bottom: 1px solid #202832; }
+    .boot-terminal-brand { color: #65d6a5; font-size: 11px; font-weight: 800; letter-spacing: .18em; }
+    .boot-terminal-live { color: #65d6a5; }
+    .boot-terminal-live::before { display: inline-block; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: #65d6a5; content: ""; }
+    .boot-terminal-status { display: flex; flex-wrap: wrap; gap: 9px; padding: 18px 0 8px; color: #d7e0e8; }
+    .boot-terminal-prompt { color: #83b8ff; font-weight: 800; }
+    .boot-terminal-feed {
+      box-sizing: border-box; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 5px;
+      overflow: auto; overscroll-behavior: contain; padding: 10px 0 18px;
+      scrollbar-width: thin; scrollbar-color: #35404c transparent; overflow-wrap: anywhere;
+    }
+    .boot-terminal-screen[hidden] { display: none !important; }
+    .boot-terminal-screen .first-boot-log-line {
+      display: grid; grid-template-columns: 72px 36px minmax(0, 1fr); align-items: start;
+      gap: 9px; min-width: 0; overflow-wrap: anywhere;
+    }
+    .boot-terminal-screen .first-boot-log-line time { color: #778391; font-size: 10px; font-variant-numeric: tabular-nums; }
+    .boot-terminal-screen .first-boot-log-marker { color: #83b8ff; font-size: 10px; font-weight: 800; }
+    .boot-terminal-screen .first-boot-log-message { min-width: 0; color: #b9c4d0; white-space: pre-wrap; }
+    .boot-terminal-screen .first-boot-log-success .first-boot-log-marker, .boot-terminal-screen .first-boot-log-success .first-boot-log-message { color: #65d6a5; }
+    .boot-terminal-screen .first-boot-log-warn .first-boot-log-marker, .boot-terminal-screen .first-boot-log-warn .first-boot-log-message { color: #e4c47a; }
+    .boot-terminal-screen .first-boot-log-error .first-boot-log-marker, .boot-terminal-screen .first-boot-log-error .first-boot-log-message { color: #ff8585; }
+    .boot-terminal-footer { min-height: 30px; border-top: 1px solid #202832; padding-top: 9px; }
+    .boot-terminal-footer span:last-child { color: #83b8ff; font-variant-numeric: tabular-nums; }
+    .boot-terminal-error { flex: 0 0 auto; max-height: 34vh; overflow: auto; padding: 14px 0 6px; border-top: 1px solid #5c3438; color: #ff8585; }
+    .boot-terminal-error[hidden] { display: none !important; }
+    .boot-terminal-error p { margin: 0 0 8px; }
+    .boot-terminal-error details { margin-top: 8px; color: #b9c4d0; }
+    .boot-terminal-error summary { width: fit-content; cursor: pointer; color: #e4c47a; }
+    .boot-terminal-error pre { max-height: 18vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #ffaaa8; }
+    .boot-terminal-error-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 10px; }
+    .boot-terminal-error-actions button { min-height: 36px; padding: 0 13px; border: 1px solid #385a51; border-radius: 4px; background: #10221d; color: #a6edcd; font: inherit; font-size: 11px; cursor: pointer; }
+    .boot-terminal-error-actions button + button { border-color: #394451; background: #151b22; color: #d7e0e8; }
+    #first-boot-error-status { min-height: 1em; margin-top: 7px; color: #65d6a5; }
+    @media (max-width: 520px) {
+      .boot-terminal-screen { padding: 14px 12px max(12px, env(safe-area-inset-bottom, 0px)); }
+      .first-boot-log-line { grid-template-columns: 56px 31px minmax(0, 1fr); gap: 6px; font-size: 10px; }
+      .first-boot-log-line time, .first-boot-log-marker { font-size: 9px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .first-boot-log-line { animation: none !important; } }
   </style>
 </head>
 <body>
   <main id="baklava-root" aria-busy="true">
-    <section class="entry-state" aria-label="Baklava boot terminal">
-      <pre class="entry-terminal" role="status" aria-live="off"><span class="entry-terminal-brand">BAKLAVA OS</span>
-<span class="entry-terminal-prompt">[BOOT]</span> <span id="entry-loading" class="entry-terminal-status">kernel / loading runtime modules…</span>
-<span class="entry-terminal-muted">initializing signed system image</span></pre>
+    <section id="first-boot-screen" class="boot-terminal-screen" role="status" aria-label="Baklava boot terminal">
+      <header class="boot-terminal-header">
+        <span class="boot-terminal-brand">BAKLAVA OS / BOOT</span>
+        <span class="boot-terminal-live">LIVE</span>
+      </header>
+      <div class="boot-terminal-status"><span class="boot-terminal-prompt">[BOOT]</span><span id="entry-loading">kernel / loading runtime modules…</span></div>
+      <div id="first-boot-console-feed" class="boot-terminal-feed" role="log" aria-live="off" aria-relevant="additions">
+        <div class="first-boot-log-line"><time>--:--:--</time><span class="first-boot-log-marker">BOOT</span><span class="first-boot-log-message">initializing signed system image</span></div>
+      </div>
+      <footer class="boot-terminal-footer"><span>BAKLAVA / BOOT</span><span id="first-boot-console-count">0 EVENTS</span></footer>
     </section>
   </main>
-  <script src="./prototype/runtime/host-entry-loader.js?v=0.2.0" defer></script>
+  <script src="./prototype/runtime/host-entry-loader.js?v=0.2.1" defer></script>
 </body>
 </html>
