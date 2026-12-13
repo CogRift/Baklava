@@ -150,7 +150,11 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.8");
+  assert.equal(manifest.version, "0.2.9");
+  assert.ok(service.includes('import "./design.css";'));
+  assert.ok(service.includes('import "./editor-field.css";'));
+  assert.ok(archive.entries.has("code/priv-app/com.system.design/design.css"));
+  assert.ok(archive.entries.has("code/priv-app/com.system.design/editor-field.css"));
   assert.ok(service.includes("kind: rendered.kind"), "service must return the typed DisplayFrame contract");
   assert.ok(service.includes("compositorBase(stage, graph)"), "Compositor must consume the graph-connected base constant");
   assert.ok(effects.includes("kind: \"DisplayFrame\""));
@@ -183,7 +187,7 @@ test("signed Volume system activity uses the horizontal channel layout and Desig
   assert.ok(entry.includes("VerticalSlider"));
   assert.ok(entry.includes("audio-channel:"));
   assert.ok(entry.includes("audio-app:"));
-  const styles = await readFile(new URL("../web/styles.css", import.meta.url), "utf8");
+  const styles = await readFile(new URL("../priv-app/com.system.design/design.css", import.meta.url), "utf8");
   assert.match(styles, /\.volume-panel > \.design-row\.volume-panel-channels\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(styles, /\.md3-vertical-slider-track/);
   assert.match(styles, /\.md3-vertical-slider-fill/);

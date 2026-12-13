@@ -170,9 +170,7 @@ test("versioned shell assets are pre-cached under query-free keys on first insta
     "/prototype/runtime/boot-screen.js",
     "/prototype/runtime/runtime-notice.js",
     "/prototype/runtime/desktop.js",
-    "/prototype/web/styles.css",
     "/prototype/web/favicon.svg",
-    "/prototype/modules/editor-field.css",
     "/prototype/vendor/nacl-fast.min.js",
     "/prototype/web/fragments/first-boot.html",
     "/prototype/web/fragments/desktop-shell.html",
@@ -183,7 +181,7 @@ test("versioned shell assets are pre-cached under query-free keys on first insta
     assert.ok(worker.records.has(`https://baklava.test${path}`), `missing precached shell asset: ${path}`);
   }
   assert.ok(fetched.some(url => url.includes("host-entry-loader.js?v=0.2.0")));
-  assert.ok(fetched.some(url => url.includes("styles.css?v=0.8.16")));
   assert.ok(worker.records.has("https://baklava.test/prototype/runtime/host-entry-loader.js"));
-  assert.ok(worker.records.has("https://baklava.test/prototype/web/styles.css"));
+  assert.ok(!fetched.some(url => url.includes("/styles.css") || url.includes("/editor-field.css")),
+    "system CSS is distributed inside the signed Design BAP, not the static shell cache");
 });

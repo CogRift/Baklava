@@ -1,7 +1,7 @@
 {
   "id": "com.system.design",
   "name": "Design Service",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "execution_model": "main",
   "trusted_role": "system-service",
   "requested": [

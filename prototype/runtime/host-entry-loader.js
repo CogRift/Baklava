@@ -33,16 +33,6 @@
         new URL("service-worker.js", appBaseURL),
         { scope: appBaseURL.pathname }
       );
-      await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise(resolve => setTimeout(resolve, 6000))
-      ]);
-      if (!navigator.serviceWorker.controller) {
-        await Promise.race([
-          new Promise(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true })),
-          new Promise(resolve => setTimeout(resolve, 2500))
-        ]);
-      }
     } catch (error) {
       // Network loading still works when Service Workers are unavailable.
       console.warn("Baklava offline module cache is unavailable:", error);
@@ -59,7 +49,8 @@
       return;
     }
 
-    await prepareOfflineCache(new URL("../../", scriptURL));
+    // Offline caching is opportunistic and must never gate the critical boot path.
+    void prepareOfflineCache(new URL("../../", scriptURL));
     const loaderURL = new URL("./module-loader.js?v=0.1.0", scriptURL);
     const { initializeRuntimeModules } = await import(loaderURL.href);
     await initializeRuntimeModules({
