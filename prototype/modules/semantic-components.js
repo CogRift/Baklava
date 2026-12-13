@@ -218,7 +218,7 @@ export function Dialog(props = {}, children = []) {
   return node("Dialog", {
     title: String(props.title ?? "Dialog"),
     body: String(props.body ?? ""),
-    dismissOnOutside: props.dismissOnOutside === true,
+    dismissOnOutside: props.dismissOnOutside !== false,
     dismissOnEscape: props.dismissOnEscape !== false,
     alert: props.alert === true,
     containerToken: "md.sys.color.surfaceContainerHigh",

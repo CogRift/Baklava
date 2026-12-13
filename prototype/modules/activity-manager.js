@@ -351,14 +351,21 @@ export class ActivityManager {
       intent: { action: intent.action, mimeType: intent.mimeType, data },
       origin: { appId: callerSession.appId, uid: callerSession.uid }
     };
-    const parentHost = this.#windows.getActivityHost?.(callerSession.processId) || null;
+    const parentHost = this.#getActivityHost(callerSession.processId);
     const parentWindowId = parentHost?.windowId || null;
     let openedWindowId = null;
     const createWindowOptions = (targetRuntime = runtime) => ({
       ...targetRuntime.windowProcessOptions(targetRuntime.session, args),
-      onActivityClosed: () => {
-        const hasOtherActivityInstances = (this.#windows.list?.() || [])
-          .some(item => item.activities?.includes(targetRuntime.record.id));
+      onActivityClosed: ({ result = null } = {}) => {
+        const resultTarget = parentHost?.dialogLayer || parentHost?.activityLayer;
+        const EventCtor = resultTarget?.ownerDocument?.defaultView?.CustomEvent || globalThis.CustomEvent;
+        if (resultTarget && typeof EventCtor === "function") {
+          resultTarget.dispatchEvent(new EventCtor("baklava:activity-result", {
+            detail: { appId: targetRuntime.record.id, activityId: activity.id, result }
+          }));
+        }
+        const hasOtherActivityInstances = this.#windows.hasActivityInstances?.(targetRuntime.record.id) === true ||
+          (this.#windows.list?.() || []).some(item => item.activities?.includes(targetRuntime.record.id));
         if (!hasOtherActivityInstances && !this.hasMountedScreen(targetRuntime.record.id, {
           distribution: targetRuntime.session.packageDistribution,
           ownerUid: targetRuntime.session.packageOwnerUid,
@@ -397,6 +404,25 @@ export class ActivityManager {
       singleton: activity.launchMode === "singleTask"
     });
     const windowOptions = createWindowOptions();
+    if (activity.presentation === "dialog" || activity.presentation === "fullscreen-dialog") {
+      const dialogLayer = parentHost?.dialogLayer || parentHost?.activityLayer;
+      if (!dialogLayer) {
+        throw appError("ESTALE", "A dialog Activity requires an active parent window or screen");
+      }
+      const fullscreen = activity.presentation === "fullscreen-dialog";
+      if (fullscreen && !this.#core.policy.check(runtime.session, "ui.dialog.fullscreen")) {
+        throw appError("EACCES", "The fullscreen dialog Activity owner requires ui.dialog.fullscreen");
+      }
+      if (typeof this.#windows.launchDialog !== "function") {
+        throw appError("ENOSYS", "Window Manager dialog Activity host is unavailable");
+      }
+      const dialogId = this.#windows.launchDialog(
+        runtime.windowIds.get(activity.id),
+        dialogLayer,
+        { ...windowOptions, fullscreen, parentWindowId }
+      );
+      return { windowId: parentWindowId, dialogId, appId: runtime.record.id, activityId: activity.id };
+    }
     let windowId;
     if (parentWindowId && typeof this.#windows.pushActivity === "function") {
       await this.#windows.pushActivity(parentWindowId, runtime.windowIds.get(activity.id), windowOptions);
@@ -419,7 +445,7 @@ export class ActivityManager {
     );
     if (screenMount) return this.#closeScreenMount(screenMount.id, "activity_finished");
     if (typeof this.#windows.closeProcess === "function") {
-      return this.#windows.closeProcess(session?.processId);
+      return this.#windows.closeProcess(session?.processId, result === undefined ? null : result);
     }
     throw appError("ENOSYS", "Activity window lifecycle is unavailable");
   }
@@ -905,12 +931,12 @@ export class ActivityManager {
 
   #getActivityHost(processId) {
     const windowHost = this.#windows.getActivityHost?.(processId);
-    if (windowHost?.activityLayer) return windowHost;
+    if (windowHost) return windowHost;
     const parentScreen = [...this.#screenMounts.values()].find(item =>
       item.childSession.processId === processId && !item.closing
     );
     if (parentScreen?.root) {
-      return { appId: parentScreen.appId, activityLayer: parentScreen.root };
+      return { appId: parentScreen.appId, activityLayer: parentScreen.root, dialogLayer: parentScreen.root };
     }
     const parentSurface = [...this.#surfaces.values()].find(item =>
       item.processId === processId && !item.closing
@@ -918,7 +944,10 @@ export class ActivityManager {
     if (!parentSurface) return null;
     const activityLayer = parentSurface.activityLayer ||
       parentSurface.element.querySelector("[data-baklava-activity-layer]");
-    return activityLayer ? { appId: parentSurface.targetAppId, activityLayer } : null;
+    return activityLayer ? {
+      appId: parentSurface.targetAppId, activityLayer,
+      dialogLayer: parentSurface.activityLayer || activityLayer || parentSurface.element
+    } : null;
   }
 
   #registerParentCleanup(processId, cleanup) {

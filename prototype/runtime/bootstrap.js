@@ -1,4 +1,5 @@
-import { createCore } from "./core.js?v=0.8.15";
+import { createCore } from "./core.js?v=0.8.16";
+import { createSystemPackageArchiveCache } from "../modules/system-package-boot.js?v=0.1.20";
 import { createCryptoProvider } from "../modules/crypto-provider.js?v=0.8.5";
 import { createKernelHarness } from "../modules/kernel-mock.js?v=0.9.48";
 import { computeFlow } from "../modules/flow.js";
@@ -14,14 +15,14 @@ import { RouterFilesystemApi } from "../modules/user-filesystem.js";
 import { ThreadgenCache } from "../modules/threadgen-cache.js?v=0.1.1";
 import { RtosRouterRuntime } from "../modules/rtos-router-runtime.js?v=0.9.12";
 import { KernelModuleManager } from "../modules/kernel-module-manager.js";
-import { createDurableStateStore, MemoryDurableStateStore } from "../modules/durable-state-store.js?v=0.9.1";
+import { createDurableStateStore, MemoryDurableStateStore } from "../modules/durable-state-store.js?v=0.9.2";
 import { KernelNucleus } from "../modules/kernel-nucleus.js";
 import { SystemExtensionManager } from "../modules/system-extension-manager.js?v=0.9.0";
 import { PublisherTrustStore } from "../modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "../modules/kernel-migration-runner.js";
-import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.18";
+import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.19";
 import { SystemInstaller } from "../modules/system-installer.js?v=0.1.2";
-import { WindowManager } from "../modules/window-manager.js?v=0.8.17";
+import { WindowManager } from "../modules/window-manager.js?v=0.8.18";
 import { LocalizationClient } from "../modules/localization.js";
 
 export function createPrototypeEnvironment({
@@ -95,7 +96,9 @@ export function createPrototypeEnvironment({
   const network=new NetworkService({policy,systemServices,cache,router,transport:networkTransport});
   const design=new UiDesignPipeline({
     router, session:systemSession, documentRef,
-    authorize: candidate => Boolean(candidate && kernel.hasGrant(candidate, "ui.design"))
+    authorize: candidate => Boolean(candidate && kernel.hasGrant(candidate, "ui.design")),
+    authorizeFullscreen: candidate => Boolean(candidate &&
+      kernel.hasGrant(candidate, "ui.dialog.fullscreen"))
   });
   const appManager=new AppManager(systemServices);
   const installer=new SystemInstaller(systemServices,appManager);
@@ -294,6 +297,20 @@ export function createPrototypeEnvironment({
       systemServices.networkAudit(session, type, detail);
       // Fail closed: privileged code does not execute until its audit record is durable.
       await kernel.flushAuditJournal();
+    },
+    resetSystemState: async () => {
+      const archiveCache = createSystemPackageArchiveCache();
+      if (archiveCache?.clear) await archiveCache.clear();
+      if (typeof durableStore.clearAll !== "function") {
+        throw Object.assign(new Error("Durable store does not support a complete factory reset"), { code: "ENOSYS" });
+      }
+      await durableStore.clearAll();
+      // Local and session storage currently hold only shell preferences, but a
+      // factory reset must not preserve even those user-owned values.
+      try { globalThis.localStorage?.clear?.(); } catch {}
+      try { globalThis.sessionStorage?.clear?.(); } catch {}
+      const location = globalThis.location;
+      if (typeof location?.reload === "function") location.reload();
     }
   });
   return Object.freeze({

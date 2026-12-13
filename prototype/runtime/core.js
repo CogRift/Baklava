@@ -48,7 +48,10 @@ function wrap(name, methods, modules) {
   )));
 }
 
-export function createCore({ kernel, modules, auditRootConsole = null, cryptoProvider = globalThis.crypto }) {
+export function createCore({
+  kernel, modules, auditRootConsole = null, resetSystemState = null,
+  cryptoProvider = globalThis.crypto
+}) {
   if (!kernel || typeof kernel.createSession !== "function") {
     throw new TypeError("A Kernel implementation is required");
   }
@@ -179,6 +182,30 @@ export function createCore({ kernel, modules, auditRootConsole = null, cryptoPro
       });
       try { return structuredClone(value); }
       catch { return String(value); }
+    },
+    async reset(session, options = {}) {
+      if (!session || session.appId !== "com.system.root" || session.uid !== "system" ||
+          session.packageDistribution !== "system" || session.packageOwnerUid !== "system" ||
+          session.systemPackage !== true || session.trustedRole !== "ui" ||
+          session.packagePrivilegeLevel !== "root" ||
+          typeof kernel.hasRootAuthority !== "function" || !kernel.hasRootAuthority(session)) {
+        const error = new Error("Full system reset is restricted to the signed Root debug application");
+        error.code = "EACCES";
+        throw error;
+      }
+      if (!options || options.confirmed !== true) {
+        const error = new Error("Full system reset requires explicit user confirmation");
+        error.code = "ECANCELED";
+        throw error;
+      }
+      if (typeof resetSystemState !== "function" || typeof auditRootConsole !== "function") {
+        const error = new Error("Full system reset service is unavailable");
+        error.code = "ENOSYS";
+        throw error;
+      }
+      await auditRootConsole(session, "root.system.factory-reset", { scope: "full-system" });
+      await resetSystemState(session);
+      return Object.freeze({ reset: true, restarting: true });
     }
   });
   return Object.freeze(publicCore);

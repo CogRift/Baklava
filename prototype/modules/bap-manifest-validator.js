@@ -1,5 +1,5 @@
 import { KernelError } from "./contracts.js";
-import { findAppPermission, REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js?v=0.1.2";
+import { findAppPermission, REQUESTABLE_PERMISSION_IDS } from "./permissions-catalog.js?v=0.1.3";
 import { normalizeBapPath } from "./bap-archive.js";
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -267,7 +267,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
     if (!item || typeof item !== "object" || Array.isArray(item) ||
         Object.keys(item).some(key => ![
           "id", "entry", "exported", "embeddable", "embeddableTo", "screen", "background", "defaultRoles",
-          "actions", "mimeTypes", "launchMode", "inputSchema"
+          "actions", "mimeTypes", "launchMode", "inputSchema", "presentation"
         ].includes(key))) {
       fail("EINVAL", "Activity descriptor is malformed or contains unknown fields");
     }
@@ -323,6 +323,10 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
     if (!["standard", "singleTask"].includes(launchMode)) {
       fail("EINVAL", "Activity launchMode must be standard or singleTask: " + id);
     }
+    const presentation = item.presentation ?? "window";
+    if (!["window", "dialog", "fullscreen-dialog"].includes(presentation)) {
+      fail("EINVAL", "Activity presentation must be window, dialog or fullscreen-dialog: " + id);
+    }
     const activity = Object.freeze({
       id, entry, exported: item.exported ?? id === "main",
       embeddable, embeddableTo: Object.freeze([...embeddableTo]),
@@ -330,7 +334,7 @@ function validateActivities(value, mainEntry, entries, applicationDefaultRoles =
       ...(item.background === true ? { background: true } : {}),
       defaultRoles: Object.freeze([...activityDefaultRoles]),
       actions: Object.freeze([...actions]), mimeTypes: Object.freeze([...mimeTypes]),
-      launchMode, inputSchema: validateActivityInputSchema(item.inputSchema)
+      launchMode, presentation, inputSchema: validateActivityInputSchema(item.inputSchema)
     });
     if (id === "main" && entry !== mainEntry) {
       fail("EINVAL", "The main activity entry must match manifest.entry");
