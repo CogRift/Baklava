@@ -27,12 +27,17 @@ export function initializeBootScreen() {
   const maxLogLines = 240;
   const packageRows = new Map();
   const packageStageLabels = Object.freeze({
-    checking: "checking",
-    downloading: "downloading",
-    verifying: "verifying",
+    checking: "checking installed version",
+    downloading: "downloading archive",
+    verifying: "verifying manifest and signature",
     installing: "installing",
-    complete: "installed",
+    complete: "complete",
     failed: "failed"
+  });
+  const packageOutcomeLabels = Object.freeze({
+    installed: "installed",
+    unchanged: "already current",
+    suppressed: "skipped (suppressed)"
   });
 
   function log(message, level = "info") {
@@ -84,9 +89,10 @@ export function initializeBootScreen() {
       content.className = "first-boot-log-message";
       row.append(time, marker, content);
       logFeed.append(row);
-      entry = { row, marker, content };
+      const journalEntry = { time: time.textContent, level: "info", message: id };
+      entry = { row, marker, content, journalEntry };
       packageRows.set(id, entry);
-      journal.push({ time: time.textContent, level: "info", message: "pacman -S " + id });
+      journal.push(journalEntry);
       while (logFeed.childElementCount > maxLogLines) {
         const removed = logFeed.firstElementChild;
         const removedId = removed?.dataset?.packageId;
@@ -98,14 +104,23 @@ export function initializeBootScreen() {
       if (logCount) logCount.textContent = logSequence + " EVENTS";
     }
 
-    const level = stage === "failed" ? "error" : stage === "installed" ? "success" : "info";
+    const failed = progress.packageStage === "failed";
+    const complete = progress.packageStage === "complete";
+    const level = failed ? "error" : complete ? "success" : "info";
     entry.row.className = "first-boot-log-line first-boot-log-" + level;
-    entry.marker.textContent = stage === "failed" ? "ERR" : stage === "installed" ? "OK" : "PKG";
+    entry.marker.textContent = failed ? "ERR" : complete ? "OK" : "PKG";
     const version = typeof progress.packageVersion === "string" ? "@" + progress.packageVersion : "";
-    const extra = stage === "failed" && typeof progress.packageError === "string"
+    const packageName = id + version;
+    const state = complete
+      ? (packageOutcomeLabels[progress.packageOutcome] || "complete")
+      : stage;
+    const extra = failed && typeof progress.packageError === "string"
       ? ": " + progress.packageError.slice(0, 900)
       : "";
-    entry.content.textContent = "pacman -S " + id + version + " [" + stage + "]" + extra;
+    const message = packageName + " — " + state + extra;
+    entry.content.textContent = message;
+    entry.journalEntry.level = level;
+    entry.journalEntry.message = message;
     if (follow) logFeed.scrollTop = logFeed.scrollHeight;
     return true;
   }

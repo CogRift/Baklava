@@ -1,5 +1,5 @@
 /* Stable host startup order: boot API → notice/diagnostics → desktop graph. */
-import { initializeBootScreen } from "./boot-screen.js?v=0.1.2";
+import { initializeBootScreen } from "./boot-screen.js?v=0.1.3";
 import { initializeRuntimeNotice } from "./runtime-notice.js";
 
 initializeBootScreen();

@@ -132,7 +132,7 @@
 
     // Offline caching is opportunistic and must never gate the critical boot path.
     void prepareOfflineCache(new URL("../../", scriptURL));
-    const loaderURL = new URL("./module-loader.js?v=0.1.1", scriptURL);
+    const loaderURL = new URL("./module-loader.js?v=0.1.2", scriptURL);
     const { initializeRuntimeModules } = await import(loaderURL.href);
     await initializeRuntimeModules({ root, onStatus: recordStatus });
   }
