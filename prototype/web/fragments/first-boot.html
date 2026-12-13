@@ -1,65 +1,27 @@
-  <section id="first-boot-screen" class="first-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Baklava">
-    <div class="first-boot-layout">
-    <div class="first-boot-card">
-      <div class="first-boot-brand">
-        <div class="first-boot-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48" fill="none">
-            <path d="M24 4.5 39.5 13.25v21.5L24 43.5 8.5 34.75v-21.5L24 4.5Z" stroke="currentColor" stroke-width="1.5" opacity=".55"/>
-            <path d="m24 11 11 6.25v13.5L24 37l-11-6.25v-13.5L24 11Z" fill="currentColor" opacity=".12"/>
-            <path d="m24 11 11 6.25-11 6.25-11-6.25L24 11Z" fill="currentColor"/>
-            <path d="m13 17.5 11 6.25v13.5l-11-6.5V17.5Z" fill="currentColor" opacity=".72"/>
-            <path d="m35 17.5-11 6.25v13.5l11-6.5V17.5Z" fill="currentColor" opacity=".42"/>
-          </svg>
-        </div>
-        <div>
-          <p class="first-boot-eyebrow">BAKLAVA</p>
-          <h1 id="first-boot-title">Baklava</h1>
-        </div>
-      </div>
-
-      <div class="first-boot-status">
-        <div class="first-boot-spinner" aria-hidden="true"></div>
-        <div class="first-boot-copy">
-          <h2 id="first-boot-step">Запуск</h2>
-          <p id="first-boot-detail"></p>
-        </div>
-      </div>
-
-      <div class="first-boot-progress-track" id="first-boot-progress-track" role="progressbar" aria-label="Прогресс загрузки Baklava" aria-valuemin="0" aria-valuemax="100" aria-valuenow="1">
-        <div id="first-boot-progress-fill" class="first-boot-progress-fill"></div>
-      </div>
-      <div class="first-boot-progress-meta">
-        <span id="first-boot-progress-label">Ядро</span>
-        <strong id="first-boot-progress-value">1%</strong>
-      </div>
-
-      <ol class="first-boot-stages" aria-label="Этапы запуска">
-        <li data-boot-stage="kernel" data-state="active"><span>01</span>Ядро</li>
-        <li data-boot-stage="packages" data-state="pending"><span>02</span>Пакеты</li>
-        <li data-boot-stage="services" data-state="pending"><span>03</span>Службы</li>
-        <li data-boot-stage="desktop" data-state="pending"><span>04</span>Рабочий стол</li>
-      </ol>
-
-      <div id="first-boot-error" class="first-boot-error" hidden>
-        <p>Система не смогла завершить запуск. Текущие данные не будут перезаписаны повторной попыткой.</p>
-        <details>
-          <summary>Технические подробности</summary>
-          <pre id="first-boot-error-details"></pre>
-        </details>
-        <div class="first-boot-error-actions">
-          <button id="first-boot-retry" type="button">Повторить запуск</button>
-          <button id="first-boot-copy" type="button">Скопировать диагностику</button>
-        </div>
-        <p id="first-boot-error-status" role="status"></p>
-      </div>
+  <section id="first-boot-screen" class="boot-terminal-screen" role="status" aria-live="off" aria-label="Baklava boot terminal">
+    <header class="boot-terminal-header">
+      <span class="boot-terminal-brand">BAKLAVA OS / BOOT</span>
+      <span class="boot-terminal-live">LIVE</span>
+    </header>
+    <div class="boot-terminal-status">
+      <span class="boot-terminal-prompt">[BOOT]</span>
+      <span id="entry-loading">loading system runtime</span>
     </div>
-      <aside class="first-boot-console" aria-label="Консоль загрузки">
-        <header class="first-boot-console-header">
-          <div><span class="first-boot-console-indicator" aria-hidden="true"></span><strong>ЖУРНАЛ ЗАГРУЗКИ</strong></div>
-          <span class="first-boot-console-live">LIVE</span>
-        </header>
-        <div id="first-boot-console-feed" class="first-boot-console-feed" role="log" aria-live="off" aria-relevant="additions"></div>
-        <footer class="first-boot-console-footer"><span>BAKLAVA / BOOT</span><span id="first-boot-console-count">0 EVENTS</span></footer>
-      </aside>
-    </div>
+    <div id="first-boot-console-feed" class="boot-terminal-feed" role="log" aria-live="off" aria-relevant="additions"></div>
+    <footer class="boot-terminal-footer">
+      <span>BAKLAVA / BOOT</span>
+      <span id="first-boot-console-count">0 EVENTS</span>
+    </footer>
+    <section id="first-boot-error" class="boot-terminal-error" role="alert" hidden>
+      <p>BOOT FAILED · System initialization stopped.</p>
+      <details open>
+        <summary>Technical diagnostics</summary>
+        <pre id="first-boot-error-details"></pre>
+      </details>
+      <div class="boot-terminal-error-actions">
+        <button id="first-boot-retry" type="button">Retry boot</button>
+        <button id="first-boot-copy" type="button">Copy diagnostics</button>
+      </div>
+      <p id="first-boot-error-status" role="status"></p>
+    </section>
   </section>

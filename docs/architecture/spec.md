@@ -1305,10 +1305,11 @@ Desktop shortcut visibility is controlled independently by the optional boolean 
 <a id="section-67"></a>
 ## §67. First-boot operation console
 
-- A text-only console appears beside the progress card during startup, logs each changed boot phase/operation and current package action, mirrors boot-time warnings/errors, and preserves the DevTools console output.
-- The journal is capped at 240 rendered lines, uses text nodes only, shows timestamp/level/counter, and follows new output only while the user is near the bottom. Wide screens use a two-column layout; mobile screens stack the log under progress. Reduced-motion mode disables entry animations.
-- Optional console DOM must not prevent startup; logging failures must never abort Kernel, package, service or desktop initialization.
-- Regression coverage verifies markup, bounded text rendering, operation progress capture, responsive layout and reduced-motion behavior.
+- One full-screen terminal is the only visible boot surface from the first HTML paint until actual desktop/application readiness. The pre-runtime document and the runtime-loaded first-boot fragment use the same terminal structure and visual style; replacing the early shell must not create a card/console transition or lose messages already emitted by the loader.
+- The terminal records the five real phases (Kernel initialization, signed system BAP provisioning, system-service deployment, desktop preparation and application registration), changed operations, current package action, warnings and errors. Per-package installation uses one mutable `pacman -S <package>` row keyed by package identity; it is updated through checking, downloading, verification, installation and completion/failure.
+- The journal is capped at 240 rendered lines, uses text nodes only, shows timestamp/level/counter, and follows new output only while the user is near the bottom. It fills the viewport on desktop and mobile; reduced-motion mode disables entry animations.
+- The initial terminal is inline-critical and independent of optional CSS, Desktop and application packages. Boot diagnostics, retry and copy-diagnostics actions remain usable after a fatal loader/startup error. Logging failures must never abort Kernel, package, service or desktop initialization; DevTools console output remains intact.
+- Regression coverage verifies the shared early/runtime terminal surface, pre-runtime message handoff, bounded text rendering, five-phase progress capture, one-row-per-package updates, responsive layout and reduced-motion behavior.
 
 
 <a id="section-67-1"></a>
@@ -1333,8 +1334,9 @@ Desktop shortcut visibility is controlled independently by the optional boolean 
 <a id="section-67-2"></a>
 ### §67.2. Early boot screen and deployment progress
 
-- Before Desktop import, the user sees an independent early Baklava boot surface layered above the shell. It remains visible until the system is ready and must not depend on optional desktop components to render diagnostics.
-- The screen reports five real phases: Kernel initialization; verification/installation of signed system BAPs; system-service deployment; desktop preparation; and application registration. The percentage is derived from actual installer transitions (current-version check, download when allowed, manifest/signature verification and atomic install) and service/UI startup events. It must not simulate progress or display completion before the underlying work finishes.
+- Before Desktop import, the user sees the same independent full-screen terminal that was painted by the root `index.html`; runtime module loading must preserve the terminal's status line and carry its queued events into the runtime journal.
+- The terminal reports five real phases: Kernel initialization; verification/installation of signed system BAPs; system-service deployment; desktop preparation; and application registration. It reports actual installer transitions (current-version check, download when allowed, manifest/signature verification and atomic install) and service/UI startup events; it must not simulate progress or display completion before the underlying work finishes.
+- The terminal remains visible until the host confirms desktop and application registration readiness. A fatal pre-runtime loader error uses the same terminal layout and retains technical diagnostics plus retry/copy actions; package signature and trust checks are never bypassed.
 - On failure, the screen remains usable, shows a concise error plus technical stack/diagnostics, and offers retry and copy-diagnostics actions. Signature verification and package trust checks are never disabled to recover boot.
 - Regression checks cover phase ordering, real progress transitions, responsive layout, retry/copy diagnostics and continued degraded boot when optional components fail.
 

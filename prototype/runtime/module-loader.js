@@ -70,7 +70,7 @@ function createFragment(markup, path, seenIds) {
 export async function initializeRuntimeModules({ root = document.getElementById("baklava-root"), onStatus = () => {} } = {}) {
   if (!root) throw new Error("The root Baklava mount point is missing.");
 
-  onStatus("Загрузка HTML-модулей и локальных зависимостей");
+  onStatus("HTML modules / local dependencies");
   const [fragmentMarkup] = await Promise.all([
     Promise.all(htmlFragments.map(path => fetchModuleFile(path, { as: "text" }))),
     loadClassicScript("vendor/nacl-fast.min.js", "1")
@@ -79,7 +79,8 @@ export async function initializeRuntimeModules({ root = document.getElementById(
   const fragments = fragmentMarkup.map((markup, index) => createFragment(markup, htmlFragments[index], seenIds));
 
   root.replaceChildren(...fragments);
-  root.removeAttribute("aria-busy");
+  // Boot remains busy until the terminal records actual desktop/application readiness.
+  root.setAttribute("aria-busy", "true");
 
   const host = Object.freeze({
     fetch: fetchModuleFile,
@@ -88,7 +89,7 @@ export async function initializeRuntimeModules({ root = document.getElementById(
   });
   globalThis.BaklavaHostModules = host;
 
-  onStatus("Запуск системной оболочки");
-  await import("./host-entry.js?v=0.1.0");
+  onStatus("system shell / runtime entry");
+  await import("./host-entry.js?v=0.1.1");
   return host;
 }
