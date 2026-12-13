@@ -194,9 +194,10 @@ function buildTree(state) {
   ]);
 }
 
-export async function mountRootConsole(root, { core, session }) {
-  if (!root || !core?.design || !core?.policy || !core?.rootConsole || !session) {
-    throw new TypeError("Root Console requires the trusted system Core, Design API and session");
+export async function mountRootConsole(root, { core, session, workerEntryUrl }) {
+  if (!root || !core?.design || !core?.policy || !core?.rootConsole || !session ||
+      typeof workerEntryUrl !== "string" || !workerEntryUrl.startsWith("blob:")) {
+    throw new TypeError("Root Console requires the trusted system Core, Design API, session and signed Worker entry");
   }
   await ensureSystemPermissions(core, session, ["ui.design"]);
 
@@ -276,7 +277,7 @@ export async function mountRootConsole(root, { core, session }) {
 
     try {
       if (state.mode === "root") {
-        const value = await core.rootConsole.execute(session, source);
+        const value = await core.rootConsole.execute(session, source, { workerEntryUrl });
         state.output = value === undefined ? "undefined" :
           typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? String(value);
         state.resultStatus = "Выполнено в Root";

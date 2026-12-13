@@ -78,6 +78,7 @@ export class RtosRouterRuntime {
   #starting = new Map();
   #staged = new Set();
   #retired = new Set();
+  #terminatingWorkers = new Set();
   #nextThread = 1;
   #nextCall = 1;
   #watchdogMs;
@@ -593,12 +594,16 @@ export class RtosRouterRuntime {
   }
 
   dispose() {
-    for (const thread of [...this.#threads.values(), ...this.#staged, ...this.#retired]) {
+    const threads = new Set([...this.#threads.values(), ...this.#staged, ...this.#retired]);
+    for (const thread of threads) {
       this.#terminateThread(thread, new KernelError("ESTALE", "Router RTOS runtime disposed"));
     }
     this.#threads.clear();
     this.#staged.clear();
     this.#retired.clear();
+    // Node Workers release their OS thread asynchronously. Return the drain
+    // promise so test and shutdown callers can avoid accumulating live threads.
+    return Promise.allSettled([...this.#terminatingWorkers]);
   }
 
   #snapshot(thread) {
@@ -824,6 +829,18 @@ export class RtosRouterRuntime {
     }
   }
 
+  #terminateWorker(worker) {
+    try {
+      const result = worker?.terminate?.();
+      if (!result || typeof result.then !== "function") return;
+      let tracked;
+      tracked = Promise.resolve(result)
+        .catch(() => {})
+        .finally(() => this.#terminatingWorkers.delete(tracked));
+      this.#terminatingWorkers.add(tracked);
+    } catch {}
+  }
+
   #failThread(thread, error) {
     if (thread.state === "failed" || thread.state === "stopped") return;
     thread.state = "failed";
@@ -848,7 +865,7 @@ export class RtosRouterRuntime {
     if (this.#threads.get(thread.routePath) === thread) this.#threads.delete(thread.routePath);
     this.#staged.delete(thread);
     this.#retired.delete(thread);
-    try { thread.worker.terminate(); } catch {}
+    this.#terminateWorker(thread.worker);
     try { this.#onFailure(thread.lastError, this.#snapshot(thread)); } catch {}
   }
 
@@ -868,7 +885,7 @@ export class RtosRouterRuntime {
     thread.ipc.clear();
     thread.pending.clear();
     thread.inFlight = 0;
-    thread.worker.terminate?.();
+    this.#terminateWorker(thread.worker);
     this.#notifyThreadStop(thread);
     this.#staged.delete(thread);
     this.#retired.delete(thread);

@@ -1,3 +1,26 @@
+## 2026-12-13 — hierarchical CPU reservations and soft Worker scheduling
+
+### Fixed
+- Replaced ancestor CPU-usage summation with partitioned reservations. Each child receives an explicit/default CPU slice from its budget parent; the parent retains only its unreserved remainder. A child's measured execution never consumes its parent's or sibling's CPU usage a second time. Grandchildren reserve from their own parent allocation. The resource-budget parent is tracked separately from lifecycle parentage so `startIndependent()` cannot escape its caller's budget.
+- Applied the same CPU reservation path to Normal, Privileged and Root processes. Root no longer bypasses a parent container's allocated slice.
+- Separated `beginCpuWork`/`finishCpuWork` wall-clock work tickets from CPU accounting. Router, IPC, I/O and Animation waits no longer appear as CPU consumption.
+- Removed quota-triggered process/Worker termination. Dedicated Worker callbacks use a private START/GRANT/END scheduler handshake: an over-budget callback may finish, while the next callback waits for the PID's next CPU window. PID, Worker state, session and parent/child relationship remain intact.
+- Kept app-window iframe accounting explicitly post-callback-only because iframe JavaScript shares the renderer main thread and cannot be preempted by a separate Kernel timer.
+- Made RTOS Worker disposal await Node's asynchronous thread termination; test cleanup now drains workers before subsequent test files allocate more native threads. The stale multi-route publication test uses a deterministic mock because it verifies supervisor atomicity, not WASM execution.
+- Moved Root Console Root-mode source execution out of the renderer main thread into a Kernel-managed child Dedicated Worker. Its CPU slice is reserved from the Root Console parent allocation; it cannot add quota above its container.
+- Added a bounded reverse Core RPC for the Root command Worker. It receives public Core modules only; process/session management and nested unmanaged Worker creation are not exposed. The System BAP now ships a signed Worker entry and Root Console version `0.2.6`.
+- Root Console now treats any child PID exit before `ROOT_CONSOLE_RESULT` as `EWORKER`, including exit code 0; the result is audited immediately and both message/signal subscriptions are detached without waiting for the 120-second command watchdog.
+- Stabilized `npm test` at both repository and prototype roots by invoking each test file in its own isolated Node test-runner process. The previous single multi-file runner could remain indefinitely pending on the first test file in this environment despite that file passing independently; the per-file runner completes the full suite and preserves fail-fast behavior.
+- Added the mandatory Git commit completion rule to SPEC §26: validated logical changes must be committed with their tests, documentation and versioned artifacts, while push remains governed by the release workflow or explicit request.
+- Added the dangerous `ui.dialog.fullscreen` permission to Permission Center's own signed manifest and UI catalogue so its ordinary-permission inventory matches the canonical permission catalogue; rebuilt Permission Center as `1.0.10`.
+- Fixed Permissions UI to close opaque UX popup handles through `core.ux.closePopup(handle)` before re-rendering the refreshed application permissions view; advanced the signed Permissions system BAP to `0.2.11`.
+
+### Verification
+- Process Manager regression suite: **16/16 passed**, including nested Root reservations, sibling independence, reservation return on exit, no ECPU termination and Worker resume after CPU-window renewal.
+- Root/System authorization and Root Console audit/Worker-boundary suite: **4/4 passed**; Root Console UI and signed Worker package integration: **15/15 passed**.
+- RTOS Router regression suite: **31/31 passed**. Full prototype test suite: **733/733 passed**, including process hierarchy, soft CPU throttling, Root Console isolation and Worker cleanup.
+- `npm run check` passed; `npm run verify:packages` verified **65/65** Ed25519-signed BAP archives.
+
 ## 2026-12-13 — system services no longer fail on an undefined documentRef
 
 ### Fixed

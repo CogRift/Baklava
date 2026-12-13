@@ -21,7 +21,8 @@ function findNode(tree, component, predicate = () => true) {
 }
 
 function createHarness({ consent = true } = {}) {
-  const calls = { ensure: [], check: [], revoke: [], execute: [] };
+  const calls = { ensure: [], check: [], revoke: [], execute: [], workerEntryUrls: [] };
+  const workerEntryUrl = "blob:https://baklava.invalid/root-console-worker";
   let rootGrant = false;
   const editor = {
     value: "",
@@ -87,13 +88,14 @@ function createHarness({ consent = true } = {}) {
       }
     },
     rootConsole: {
-      async execute(_session, source) {
+      async execute(_session, source, options) {
         calls.execute.push(source);
+        calls.workerEntryUrls.push(options?.workerEntryUrl);
         return { executed: true, sourceLength: source.length };
       }
     }
   };
-  return { root, editor, session, core, calls, hasRootGrant: () => rootGrant };
+  return { root, editor, session, core, calls, workerEntryUrl, hasRootGrant: () => rootGrant };
 }
 
 function segmentTarget(value) {
@@ -128,7 +130,7 @@ async function waitFor(predicate, message, timeoutMs = 1000) {
 test("Root Console starts in Kernel Root mode without a Root permission prompt", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
-    core: harness.core, session: harness.session
+    core: harness.core, session: harness.session, workerEntryUrl: harness.workerEntryUrl
   });
   try {
     assert.deepEqual(harness.calls.ensure, ["ui.design"]);
@@ -148,7 +150,7 @@ test("Root Console starts in Kernel Root mode without a Root permission prompt",
 test("Sandbox changes only execution mode and does not revoke Kernel Root authority", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
-    core: harness.core, session: harness.session
+    core: harness.core, session: harness.session, workerEntryUrl: harness.workerEntryUrl
   });
   try {
     harness.root.click(segmentTarget("sandbox"));
@@ -172,7 +174,7 @@ test("Sandbox changes only execution mode and does not revoke Kernel Root author
 test("Root execution goes through Core without a separate permission check", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
-    core: harness.core, session: harness.session
+    core: harness.core, session: harness.session, workerEntryUrl: harness.workerEntryUrl
   });
   try {
     harness.root.input("return await core.fs.list('/');");
@@ -180,6 +182,8 @@ test("Root execution goes through Core without a separate permission check", asy
     await waitFor(() => harness.calls.execute.length === 1,
       "Root Console did not execute");
     assert.equal(harness.calls.execute[0], "return await core.fs.list('/');");
+    assert.deepEqual(harness.calls.workerEntryUrls, [harness.workerEntryUrl],
+      "Root execution must use the signed package Worker entry passed by the Desktop supervisor");
     assert.deepEqual(harness.calls.ensure, ["ui.design"]);
     assert.deepEqual(harness.calls.check, []);
     assert.match(findNode(harness.root.tree, "CodeBlock")?.props.value || "", /executed/);
@@ -191,7 +195,7 @@ test("Root execution goes through Core without a separate permission check", asy
 test("Closing Root Console does not revoke the package's Root authority", async () => {
   const harness = createHarness();
   const dispose = await mountRootConsole(harness.root, {
-    core: harness.core, session: harness.session
+    core: harness.core, session: harness.session, workerEntryUrl: harness.workerEntryUrl
   });
   dispose();
   assert.deepEqual(harness.calls.revoke, []);

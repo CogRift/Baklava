@@ -7,6 +7,112 @@ import { createApplicationApi } from "../modules/application-api.js";
 import { createCore } from "../runtime/core.js";
 import { startSignedSystemProcess } from "./helpers/system-packages.js";
 
+function createRootConsoleTestCore(env, { auditRootConsole = null } = {}) {
+  const handlers = new Map();
+  let processSequence = 0;
+  let spawnCount = 0;
+  let lastDescriptor = null;
+  const emit = value => {
+    for (const handler of [...(handlers.get("message") || [])]) {
+      handler({ signal: "message", detail: { processId: lastDescriptor?.processId, value } });
+    }
+  };
+  const emitSignal = (signal, detail) => {
+    for (const handler of [...(handlers.get(signal) || [])]) {
+      handler({ signal, detail });
+    }
+  };
+  const process = {
+    ...env.modules.process,
+    on(session, signal, handler) {
+      const listeners = handlers.get(signal) || new Set();
+      listeners.add(handler);
+      handlers.set(signal, listeners);
+      return () => {
+        listeners.delete(handler);
+        if (!listeners.size) handlers.delete(signal);
+      };
+    },
+    async spawn(session, descriptor) {
+      spawnCount += 1;
+      lastDescriptor = {
+        ...descriptor,
+        processId: "root-console-worker-" + (++processSequence)
+      };
+      assert.equal(descriptor.name, "root-console-command");
+      assert.match(descriptor.entryUrl, /^blob:/);
+      setTimeout(() => {
+        const source = descriptor.args.source;
+        const simulatedExitCode = source.includes("/* simulate-root-worker-clean-exit */")
+          ? 0
+          : source.includes("/* simulate-root-worker-crash */") ? 1 : null;
+        if (simulatedExitCode !== null) {
+          emitSignal("SIGCHLD", {
+            processId: lastDescriptor.processId,
+            exitCode: simulatedExitCode
+          });
+          return;
+        }
+        if (source.includes("core.fs.list('/');")) {
+          emit({
+            type: "ROOT_CONSOLE_RPC",
+            id: 1,
+            namespace: "fs",
+            method: "list",
+            args: ["/"]
+          });
+          return;
+        }
+        const returnMatch = source.match(/^return\s+("(?:\\\\.|[^"\\\\])*");$/);
+        if (returnMatch) {
+          emit({ type: "ROOT_CONSOLE_RESULT", ok: true, value: JSON.parse(returnMatch[1]) });
+          return;
+        }
+        const throwMatch = source.match(/^throw new Error\(("(?:\\\\.|[^"\\\\])*")\);$/);
+        if (throwMatch) {
+          emit({
+            type: "ROOT_CONSOLE_RESULT",
+            ok: false,
+            error: { name: "Error", code: "Error", message: JSON.parse(throwMatch[1]) }
+          });
+          return;
+        }
+        emit({ type: "ROOT_CONSOLE_RESULT", ok: true, value: undefined });
+      });
+      return { processId: lastDescriptor.processId };
+    },
+    send(session, processId, value) {
+      if (value?.type === "ROOT_CONSOLE_RPC_RESULT" && value.ok) {
+        queueMicrotask(() => emit({
+          type: "ROOT_CONSOLE_RESULT",
+          ok: true,
+          value: value.value
+        }));
+      }
+      return true;
+    },
+    signal() { return true; }
+  };
+  const modules = { ...env.modules, process };
+  const core = createCore({
+    kernel: env.kernel,
+    modules,
+    cryptoProvider: globalThis.crypto,
+    auditRootConsole: auditRootConsole || (async (session, type, detail) => {
+      env.systemServices.networkAudit(session, type, detail);
+      await env.kernel.flushAuditJournal();
+    })
+  });
+  return Object.freeze({
+    core,
+    get spawnCount() { return spawnCount; },
+    get lastDescriptor() { return lastDescriptor; },
+    get listenerCount() {
+      return [...handlers.values()].reduce((total, listeners) => total + listeners.size, 0);
+    }
+  });
+}
+
 test("Kernel owns a non-application principal with narrowly bootstrapped capabilities", () => {
   const { kernel, systemServices } = createKernelHarness();
   const kernelPrincipal = systemServices.createKernelSession();
@@ -118,38 +224,69 @@ test("dangerous Root and System execution require the matching confirmed install
   assert.deepEqual(await env.core.policy.request(consoleSession, "files.system.write"), {
     status: "granted", capability: "files.system.write", implicit: true
   });
-  const rootEntries = await env.core.rootConsole.execute(
-    consoleSession, "return await core.fs.list('/');"
+  const workerEntryUrl = "blob:https://baklava.invalid/root-console-worker";
+  const workerHarness = createRootConsoleTestCore(env);
+  const rootEntries = await workerHarness.core.rootConsole.execute(
+    consoleSession, "return await core.fs.list('/');", { workerEntryUrl }
   );
-  assert.ok(Array.isArray(rootEntries), "Root Console binds Core FS calls to its authenticated session");
+  assert.ok(Array.isArray(rootEntries), "Root Console brokers Core FS calls through the child Worker");
   assert.ok(rootEntries.length > 0, "Root Console can enumerate the full mounted filesystem");
+  assert.equal(workerHarness.lastDescriptor.args.session.__baklavaRootConsoleSession, true);
+  assert.equal(workerHarness.lastDescriptor.args.api.process, undefined,
+    "Root Console commands cannot create independent or unparented processes");
+  assert.equal(workerHarness.spawnCount, 1);
 
-  const blockedCore = createCore({
-    kernel: env.kernel,
-    modules: env.modules,
-    cryptoProvider: globalThis.crypto,
-    auditRootConsole: async () => { throw Object.assign(new Error("simulated durable audit failure"), { code: "EIO" }); }
-  });
   const auditFailureMarker = "__baklavaRootConsoleMustNotExecute";
   delete globalThis[auditFailureMarker];
+  const blockedHarness = createRootConsoleTestCore(env, {
+    auditRootConsole: async () => {
+      throw Object.assign(new Error("simulated durable audit failure"), { code: "EIO" });
+    }
+  });
   await assert.rejects(
-    blockedCore.rootConsole.execute(consoleSession, `globalThis.${auditFailureMarker}=true;`),
+    blockedHarness.core.rootConsole.execute(consoleSession,
+      `globalThis.${auditFailureMarker}=true;`, { workerEntryUrl }),
     error => error.code === "EIO"
   );
+  assert.equal(blockedHarness.spawnCount, 0,
+    "the child Worker must not start before the durable pre-execution audit barrier");
   assert.equal(globalThis[auditFailureMarker], undefined,
-    "host-realm source must not execute before the pre-execution audit barrier succeeds");
+    "Root Console source must never execute in the host realm");
+  const successfulHostRealmMarker = "__baklavaRootConsoleMustStayOutOfHostRealm";
+  delete globalThis[successfulHostRealmMarker];
+  await workerHarness.core.rootConsole.execute(
+    consoleSession, `globalThis.${successfulHostRealmMarker}=true;`, { workerEntryUrl }
+  );
+  assert.equal(globalThis[successfulHostRealmMarker], undefined,
+    "successful Root commands must also stay inside the Kernel child Worker");
 
   const privateMarker = "root-console-source-must-not-enter-the-audit";
-  assert.equal(await env.core.rootConsole.execute(consoleSession,
-    `return ${JSON.stringify(privateMarker)};`), privateMarker);
-  await assert.rejects(env.core.rootConsole.execute(consoleSession,
-    "throw new Error('failed-root-console-command');"),
+  assert.equal(await workerHarness.core.rootConsole.execute(consoleSession,
+    `return ${JSON.stringify(privateMarker)};`, { workerEntryUrl }), privateMarker);
+  await assert.rejects(workerHarness.core.rootConsole.execute(consoleSession,
+    'throw new Error("failed-root-console-command");', { workerEntryUrl }),
   error => error.message === "failed-root-console-command");
+  const spawnCountBeforeCrash = workerHarness.spawnCount;
+  await assert.rejects(workerHarness.core.rootConsole.execute(
+    consoleSession, "/* simulate-root-worker-crash */", { workerEntryUrl }
+  ), error => error.code === "EWORKER" &&
+    /exited before returning a result/.test(error.message));
+  assert.equal(workerHarness.spawnCount, spawnCountBeforeCrash + 1);
+  assert.equal(workerHarness.listenerCount, 0,
+    "message and SIGCHLD listeners must both be detached after child exit");
+  const spawnCountBeforeCleanExit = workerHarness.spawnCount;
+  await assert.rejects(workerHarness.core.rootConsole.execute(
+    consoleSession, "/* simulate-root-worker-clean-exit */", { workerEntryUrl }
+  ), error => error.code === "EWORKER" &&
+    /exited before returning a result \(exit 0\)/.test(error.message));
+  assert.equal(workerHarness.spawnCount, spawnCountBeforeCleanExit + 1);
+  assert.equal(workerHarness.listenerCount, 0,
+    "listeners must also be detached after a clean child exit without a result");
   const consoleEvents = env.kernel.audit.filter(event =>
     event.appId === "com.system.root-console" && ["root.console.execute", "root.console.result"].includes(event.type)
   );
-  assert.equal(consoleEvents.filter(event => event.type === "root.console.execute").length, 3);
-  assert.equal(consoleEvents.filter(event => event.type === "root.console.result").length, 3);
+  assert.equal(consoleEvents.filter(event => event.type === "root.console.execute").length, 6);
+  assert.equal(consoleEvents.filter(event => event.type === "root.console.result").length, 6);
   assert.equal(consoleEvents[0].detail.bytes > 0, true);
   assert.match(consoleEvents[0].detail.sourceHash, /^[a-f0-9]{64}$/);
   assert.equal(consoleEvents.some(event => JSON.stringify(event).includes(privateMarker)), false);

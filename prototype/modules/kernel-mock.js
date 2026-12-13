@@ -365,7 +365,7 @@ export class MockKernel {
   #processWorkers = new Map();
   #processEntryBundles = new Map();
   #processPorts = new Map();
-  #processExecutionWatchdogs = new Map();
+  #processExecutionSlices = new Map();
   #processExecutors = new Map();
   #independentProcesses = new Map();
   #independentProcessReservations = new Map();
@@ -2847,11 +2847,13 @@ export class MockKernel {
       memoryGrantLimit, requestedResources.memoryBytes || 0
     );
     const parentProcessId = parentSession?.processId || options.parentProcessId || null;
+    const cpuBudgetParentProcessId = options.cpuBudgetParentProcessId ?? parentProcessId;
     const processId = this.#processManager.create({
       appId,
       uid,
       sessionId,
       parentProcessId,
+      cpuBudgetParentProcessId,
       limits: Object.keys(requestedResources).length ? requestedResources : null,
       allowPolicyExpansion: memoryGrantLimit > 0,
       role: options.processRole || (appId === "kernel" ? "kernel" :
@@ -2988,11 +2990,11 @@ export class MockKernel {
       const worker = this.#processWorkers.get(record.processId);
       const port = this.#processPorts.get(record.processId);
       const executor = this.#processExecutors.get(record.processId);
-      const executionWatchdog = this.#processExecutionWatchdogs.get(record.processId);
-      if (executionWatchdog?.timer !== null && executionWatchdog?.timer !== undefined) {
-        clearTimeout(executionWatchdog.timer);
+      const executionSlice = this.#processExecutionSlices.get(record.processId);
+      if (executionSlice?.timer !== null && executionSlice?.timer !== undefined) {
+        clearTimeout(executionSlice.timer);
       }
-      this.#processExecutionWatchdogs.delete(record.processId);
+      this.#processExecutionSlices.delete(record.processId);
       this.#processWorkers.delete(record.processId);
       const entryBundle = this.#processEntryBundles.get(record.processId);
       this.#processEntryBundles.delete(record.processId);
@@ -3149,79 +3151,82 @@ export class MockKernel {
         this.#processPorts.get(session.processId) !== port) return;
     if (message.type === "EXECUTION_START") {
       if (!Number.isSafeInteger(message.executionId) || message.executionId < 1 ||
-          this.#processExecutionWatchdogs.has(session.processId)) {
+          this.#processExecutionSlices.has(session.processId)) {
         this.#finishProcess(session, "execution_protocol_error", {
-          exitCode: 152,
+          exitCode: 1,
           error: Object.assign(new Error("Invalid or overlapping Worker execution slice"), { code: "EPROTO" })
         });
         return;
       }
-      let remainingMs;
-      try {
-        remainingMs = this.#processManager.availableCpuBudget(session.processId);
-      } catch (error) {
-        this.#finishProcess(session, "cpu_budget_unavailable", { exitCode: 152, error });
-        return;
-      }
-      if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
-        this.#finishProcess(session, "cpu_budget_exceeded", {
-          exitCode: 152,
-          error: Object.assign(new Error("Worker exhausted its process-tree CPU budget"), { code: "ECPU" })
-        });
-        return;
-      }
-      const startedAt = globalThis.performance?.now?.() ?? Date.now();
-      const watchdog = {
-        executionId: message.executionId,
-        startedAt,
-        timer: null
+
+      const slice = { executionId: message.executionId, state: "queued", timer: null };
+      this.#processExecutionSlices.set(session.processId, slice);
+      const grantWhenAvailable = () => {
+        if (this.#processExecutionSlices.get(session.processId) !== slice ||
+            !this.#processManager.isRunning(session.processId)) return;
+        let remainingMs;
+        try {
+          remainingMs = this.#processManager.availableCpuBudget(session.processId);
+        } catch (error) {
+          this.#processExecutionSlices.delete(session.processId);
+          this.#finishProcess(session, "cpu_accounting_unavailable", { exitCode: 1, error });
+          return;
+        }
+        if (remainingMs > 0) {
+          slice.state = "granted";
+          slice.timer = null;
+          try {
+            port.postMessage({ type: "EXECUTION_GRANT", executionId: slice.executionId });
+          } catch (error) {
+            this.#processExecutionSlices.delete(session.processId);
+            this.#finishProcess(session, "execution_channel_failed", { exitCode: 1, error });
+          }
+          return;
+        }
+
+        // The child's reserved allocation is exhausted. Keep its PID alive and
+        // wait for its own quota window; parents and siblings keep their slices.
+        let delayMs = 0;
+        try {
+          delayMs = this.#processManager.cpuThrottleDelayMs(session.processId);
+        } catch (error) {
+          this.#processExecutionSlices.delete(session.processId);
+          this.#finishProcess(session, "cpu_accounting_unavailable", { exitCode: 1, error });
+          return;
+        }
+        slice.state = "throttled";
+        slice.timer = setTimeout(() => {
+          slice.timer = null;
+          grantWhenAvailable();
+        }, Math.max(1, Math.ceil(delayMs || 16)));
       };
-      watchdog.timer = setTimeout(() => {
-        if (this.#processExecutionWatchdogs.get(session.processId) !== watchdog) return;
-        this.#finishProcess(session, "cpu_watchdog", {
-          exitCode: 152,
-          error: Object.assign(new Error(
-            "Dedicated Worker did not yield before its CPU budget expired"
-          ), { code: "ECPU" })
-        });
-      }, Math.max(1, Math.ceil(remainingMs)));
-      this.#processExecutionWatchdogs.set(session.processId, watchdog);
+      grantWhenAvailable();
       return;
     }
     if (message.type === "EXECUTION_END") {
-      const watchdog = this.#processExecutionWatchdogs.get(session.processId);
-      if (!watchdog || watchdog.executionId !== message.executionId) {
+      const slice = this.#processExecutionSlices.get(session.processId);
+      if (!slice || slice.executionId !== message.executionId || slice.state !== "granted") {
         this.#finishProcess(session, "execution_protocol_error", {
-          exitCode: 152,
-          error: Object.assign(new Error("Worker execution slice did not match its start frame"), { code: "EPROTO" })
+          exitCode: 1,
+          error: Object.assign(new Error("Worker execution slice did not match its granted start frame"), { code: "EPROTO" })
         });
         return;
       }
-      clearTimeout(watchdog.timer);
-      this.#processExecutionWatchdogs.delete(session.processId);
-      const endedAt = globalThis.performance?.now?.() ?? Date.now();
-      const durationMs = Math.max(0, endedAt - watchdog.startedAt);
+      this.#processExecutionSlices.delete(session.processId);
       try {
-        this.#processManager.accountExecution(session.processId, durationMs);
+        // Duration comes from performance.now() in the Worker and excludes
+        // the IPC/message scheduling time spent in the Kernel.
+        this.#processManager.accountExecution(session.processId, Number(message.durationMs));
       } catch (error) {
-        this.#finishProcess(session, error?.code === "ECPU"
-          ? "cpu_budget_exceeded" : "execution_accounting_failed", {
-          exitCode: error?.code === "ECPU" ? 152 : 1,
-          error
-        });
+        this.#finishProcess(session, "execution_accounting_failed", { exitCode: 1, error });
       }
       return;
     }
-    // Backward compatibility for runtimes that have not yet been cache-busted.
     if (message.type === "EXECUTION_SAMPLE") {
       try {
         this.#processManager.accountExecution(session.processId, Number(message.durationMs));
       } catch (error) {
-        this.#finishProcess(session, error?.code === "ECPU"
-          ? "cpu_budget_exceeded" : "execution_accounting_failed", {
-          exitCode: error?.code === "ECPU" ? 152 : 1,
-          error
-        });
+        this.#finishProcess(session, "execution_accounting_failed", { exitCode: 1, error });
       }
       return;
     }
@@ -3361,7 +3366,7 @@ export class MockKernel {
       appId: parentSession.appId,
       uid: parentSession.uid,
       sandboxMode: parentSession.sandboxMode,
-      ...(independent ? {} : { parentSession }),
+      ...(independent ? { cpuBudgetParentProcessId: parentSession.processId } : { parentSession }),
       processName: name,
       processKind: independent ? "independent-worker" : "worker",
       processRole: independent ? "independent-app-process" : "application-worker",
@@ -3371,7 +3376,7 @@ export class MockKernel {
     let worker;
     let channel;
     try {
-      const runtimeUrl = new URL("./process-worker-runtime.js?v=0.2.2", import.meta.url);
+      const runtimeUrl = new URL("./process-worker-runtime.js?v=0.2.3", import.meta.url);
       worker = new this.#processWorkerCtor(runtimeUrl, {
         type: "module",
         name: parentSession.appId + ":" + name
@@ -5768,16 +5773,7 @@ export class MockKernel {
       case "processAccountExecution": {
         const [session, durationMs] = args;
         this.#assertSession(session);
-        try {
-          return this.#processManager.accountExecution(session.processId, durationMs);
-        } catch (error) {
-          if (error?.code === "ECPU") {
-            try {
-              await this.#finishProcess(session, "cpu_budget_exceeded", { exitCode: 152 });
-            } catch {}
-          }
-          throw error;
-        }
+        return this.#processManager.accountExecution(session.processId, durationMs);
       }      case "processStatus": {
         const [session] = args;
         this.#assertSession(session);

@@ -460,9 +460,9 @@ test("broken ui.design aborts only its WASM thread, audits ENOTCONN and renders 
     session: env.systemSession,
     documentRef
   });
-  t.after(() => {
-    disposeService?.();
-    env.rtosRuntime?.dispose();
+  t.after(async () => {
+    await disposeService?.();
+    await env.rtosRuntime?.dispose();
     env.kernel.disposeSessions?.();
   });
 
@@ -642,7 +642,11 @@ test("UiDesignPipeline compresses a large application screen before RTOS dispatc
   const design = new UiDesignPipeline({
     router: env.modules.router, session: env.systemSession, documentRef
   });
-  t.after(() => { design.dispose(); dispose?.(); env.rtosRuntime?.dispose(); });
+  t.after(async () => {
+    design.dispose();
+    await dispose?.();
+    await env.rtosRuntime?.dispose();
+  });
   const tree = {
     kind: "component", component: "Column", props: { className: "large-package-list" },
     children: Array.from({ length: 220 }, (_, index) => ({
@@ -757,10 +761,10 @@ test("ui.design releases surfaces by owner session and prunes sessions invalidat
   const live = new FakeElement("div", documentRef);
   const stale = new FakeElement("div", documentRef);
   const tree = { kind: "component", component: "Text", props: { value: "owned surface" }, children: [] };
-  t.after(() => {
+  t.after(async () => {
     design.dispose();
-    disposeService?.();
-    env.rtosRuntime?.dispose();
+    await disposeService?.();
+    await env.rtosRuntime?.dispose();
     env.kernel.disposeSessions?.();
   });
 
@@ -808,10 +812,10 @@ test("applying a changed UI graph rerenders the current surface without a new re
   const mount = new FakeElement("div", documentRef);
   const secondMount = new FakeElement("div", documentRef);
   const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
-  t.after(() => {
+  t.after(async () => {
     design.dispose();
-    disposeService?.();
-    env.rtosRuntime?.dispose();
+    await disposeService?.();
+    await env.rtosRuntime?.dispose();
     env.kernel.disposeSessions?.();
   });
   const graph = createVisualGraph(env.core.router.list());
