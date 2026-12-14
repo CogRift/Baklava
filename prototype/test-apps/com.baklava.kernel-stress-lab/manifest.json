@@ -1,9 +1,9 @@
 {
   "id": "com.baklava.kernel-stress-lab",
   "name": "Kernel Stress Lab",
-  "version": "1.0.2",
+  "version": "1.0.5",
   "execution_model": "main",
-  "description": "Bounded stability and backpressure tests for the Baklava Kernel.",
+  "description": "CPU, GPU, render and Kernel API stress tests for Baklava.",
   "requested": [
     "system-api.dynarouter.read",
     "audio.out.speaker"
