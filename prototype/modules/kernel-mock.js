@@ -28,6 +28,14 @@ const MAX_INDEPENDENT_PROCESSES_PER_PRINCIPAL = 8;
 const MAX_INDEPENDENT_LAUNCH_DEPTH = 8;
 const MAX_INDEPENDENT_STARTS_PER_MINUTE = 8;
 const INDEPENDENT_START_WINDOW_MS = 60 * 1000;
+
+// These are real Kernel VFS mount points, not directories inferred from the
+// presence of files. Empty mounts remain visible and navigable to Root.
+const ROOT_VFS_MOUNT_PATHS = Object.freeze([
+  "/boot", "/sys", "/state", "/vdom", "/apps", "/users", "/tmp", "/cache",
+  "/system", "/system/apps", "/vdom/nodes",
+  "/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"
+]);
 class InstalledAppRegistry extends Map {
   set(_key, input) {
     const identity = normalizePackageIdentity(input);
@@ -3835,13 +3843,15 @@ export class MockKernel {
 
   #systemPathHasChildren(path) {
     const prefix = path === "/" ? "/" : path + "/";
-    return [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item =>
-      item !== path && item.startsWith(prefix)
-    );
+    return ROOT_VFS_MOUNT_PATHS.some(mount => mount !== path && mount.startsWith(prefix)) ||
+      [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item =>
+        item !== path && item.startsWith(prefix)
+      );
   }
 
   #systemPathIsDirectory(path) {
-    return path === "/" || this.#userFsMeta.get(path)?.kind === "directory" ||
+    return path === "/" || ROOT_VFS_MOUNT_PATHS.includes(path) ||
+      this.#userFsMeta.get(path)?.kind === "directory" ||
       (!this.#files.has(path) && !this.#userFsFiles.has(path) && this.#systemPathHasChildren(path));
   }
 
@@ -4186,7 +4196,7 @@ export class MockKernel {
       const resolved = userDataPath ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
       const type = this.#files.has(resolved) || this.#userFsFiles.has(resolved)
         ? "file" : this.#userFsMeta.get(resolved)?.kind;
-      if (!type && resolved !== this.#userDataRoot(fsOwner) &&
+      if (!type && resolved !== this.#userDataRoot(fsOwner) && !this.#systemPathIsDirectory(resolved) &&
           ![...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item => item.startsWith(resolved + "/"))) {
         throw new KernelError("ENOENT");
       }
@@ -4287,6 +4297,18 @@ export class MockKernel {
       const prefix = directory === "/" ? "/" : directory + "/";
       const children = new Map();
       const rootAccess = this.#hasRootFsAccess(session);
+      for (const mount of ROOT_VFS_MOUNT_PATHS) {
+        const separator = mount.lastIndexOf("/");
+        const parent = mount.slice(0, separator) || "/";
+        if (parent !== directory) continue;
+        const name = mount.slice(separator + 1);
+        if (!name) continue;
+        if (!rootAccess && directory === "/" &&
+            ["users", "security", "vdom", "system", "packages"].includes(name)) continue;
+        if (!rootAccess && directory === "/tmp" && ["scoped", "dom"].includes(name)) continue;
+        if (!rootAccess && directory === "/cache" && ["scoped", "raw"].includes(name)) continue;
+        children.set(name, { name, type: "directory" });
+      }
       for (const candidate of [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()]) {
         if (!candidate.startsWith(prefix) || candidate === directory) continue;
         const rest = candidate.slice(prefix.length);
@@ -4341,7 +4363,7 @@ export class MockKernel {
       const prefix = resolved === "/" ? "/" : resolved + "/";
       const rootMetadataChildren = this.#hasRootFsAccess(session)
         ? await this.#rootUserDirectoryEntries(session, resolved) : [];
-      if (resolved === "/" || resolved === "/users" || resolved === this.#userDataRoot(fsOwner) ||
+      if (this.#systemPathIsDirectory(resolved) || resolved === this.#userDataRoot(fsOwner) ||
           rootMetadataChildren.length > 0 ||
           [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item => item.startsWith(prefix))) {
         return Object.freeze({ path: resolved, type: "directory", size: 0 });
@@ -4370,7 +4392,7 @@ export class MockKernel {
         path: normalized, type: "file", size: this.#files.get(normalized).byteLength
       });
       const prefix = normalized + "/";
-      if (normalized === this.#userDataRoot(fsOwner) ||
+      if (normalized === this.#userDataRoot(fsOwner) || this.#systemPathIsDirectory(normalized) ||
           [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item => item.startsWith(prefix))) {
         return Object.freeze({ path: normalized, type: "directory", size: 0 });
       }
