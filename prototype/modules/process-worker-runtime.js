@@ -1,5 +1,5 @@
 import { applyApplicationWorkerCapabilityLockdown } from "./application-capability-lockdown.js";
-import { createWorkerCompositorRpc } from "./worker-compositor-rpc.js";
+import { createWorkerCompositorRpc } from "./dom/worker-compositor-rpc.js";
 
 let active = true;
 let controlPort = null;

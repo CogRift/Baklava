@@ -260,16 +260,82 @@ test("integration: FIFO has bounded runtime buffer, session-owned descriptors an
 });
 
 
-test("integration: /tmp/dom descriptor is committed to owner-scoped /vdom", async () => {
-  const env = createPrototypeEnvironment();
+test("integration: source DOM and every VDOM mutation persist by full package identity and recover offline", async () => {
+  const durableStore = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: durableStore });
+  await env.ready;
   const session = env.kernel.createSession({ appId: "vdom.demo", uid: "alice" });
-  const committed = await env.core.vdom.publish(session, "node-a", {
-    tag: "section", text: "hello VDOM", attrs: { role: "region" }
+  const source = {
+    tag: "section",
+    key: "root",
+    attrs: { role: "region" },
+    on: { click: "root.activate" },
+    children: [
+      { text: "hello DOM" },
+      {
+        tag: "button", key: "run", attrs: { type: "button" },
+        on: { click: "button.run" }, children: [{ text: "Run" }]
+      }
+    ]
+  };
+  const committed = await env.core.vdom.publish(session, "node-a", source);
+  assert.equal(committed.path, "/vdom/nodes/alice/user/alice/vdom.demo/node-a.json");
+  assert.equal(committed.sourcePath, "/dom/alice/user/alice/vdom.demo/node-a.json");
+  assert.equal(committed.livePath, "/tmp/vdom/alice/user/alice/vdom.demo/node-a.json");
+  assert.equal(committed.revision, 1);
+  assert.deepEqual(await env.core.vdom.readSource(session, "node-a"), {
+    tag: "section", key: "root", attrs: { role: "region" },
+    on: { click: "root.activate" },
+    children: [
+      { text: "hello DOM" },
+      {
+        tag: "button", key: "run", attrs: { type: "button" },
+        on: { click: "button.run" }, children: [{ text: "Run" }]
+      }
+    ]
   });
-  assert.equal(committed.path, "/vdom/nodes/alice/vdom.demo/node-a.json");
-  assert.deepEqual(await env.core.vdom.read(session, "node-a"), {
-    tag: "section", text: "hello VDOM", attrs: { role: "region" }
-  });
+
+  const patched = await env.core.vdom.patch(session, "node-a", [
+    { type: "setText", path: [0], value: "updated text" },
+    { type: "setAttribute", path: [1], name: "title", value: "Updated" },
+    { type: "setEvent", path: [1], event: "change", action: "button.changed" },
+    { type: "setKey", path: [1], key: "run-updated" },
+    {
+      type: "insert", parentPath: [], index: 2,
+      node: { tag: "span", key: "extra", attrs: {}, on: {}, children: [{ text: "Extra" }] }
+    },
+    { type: "move", path: [2], parentPath: [], index: 0 },
+    { type: "replace", path: [1], node: { text: "replaced child" } },
+    { type: "remove", path: [2] }
+  ], 1);
+  assert.equal(patched.revision, 2);
+  assert.equal((await env.core.vdom.readState(session, "node-a")).revision, 2);
+  const live = await env.core.vdom.read(session, "node-a");
+  assert.equal(live.children[0].key, "extra");
+  assert.equal(live.children[0].children[0].text, "Extra");
+  assert.equal(live.children[1].text, "replaced child");
+  assert.deepEqual(await env.core.vdom.readSource(session, "node-a"), {
+    tag: "section", key: "root", attrs: { role: "region" },
+    on: { click: "root.activate" },
+    children: [
+      { text: "hello DOM" },
+      {
+        tag: "button", key: "run", attrs: { type: "button" },
+        on: { click: "button.run" }, children: [{ text: "Run" }]
+      }
+    ]
+  }, "the source DOM is immutable across live VDOM patches");
+  await assert.rejects(
+    env.core.vdom.patch(session, "node-a", [{ type: "setText", path: [0], value: "stale" }], 1),
+    error => error.code === "ESTALE"
+  );
+
+  const restored = createPrototypeEnvironment({ documentRef: null, durableStateStore: durableStore });
+  await restored.ready;
+  const nextSession = restored.kernel.createSession({ appId: "vdom.demo", uid: "alice" });
+  assert.deepEqual(await restored.core.vdom.read(nextSession, "node-a"), live);
+  assert.deepEqual(await restored.core.vdom.readSource(nextSession, "node-a"), await env.core.vdom.readSource(session, "node-a"));
+  assert.equal((await restored.core.vdom.readState(nextSession, "node-a")).revision, 2);
 });
 
 test("integration: content-addressed cache hit and checksum mismatch refusal", async () => {

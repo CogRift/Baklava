@@ -36,7 +36,22 @@ function createWorker(networkFetch, settings = {}) {
     URL,
     Request,
     Response,
-    fetch: (...args) => networkFetch(...args)
+    fetch: (...args) => {
+      const request = args[0];
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/prototype/runtime/offline-assets.json")) {
+        const assets = settings.offlineAssets || [
+          "./prototype/modules/kernel-mock.js?v=0.9.51",
+          "./prototype/modules/dom/host-compositor.js"
+        ];
+        return Promise.resolve(new Response(JSON.stringify({
+          schema: "baklava-offline-assets-v1",
+          version: 1,
+          assets
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return networkFetch(...args);
+    }
   });
   return {
     records,
@@ -170,6 +185,7 @@ test("versioned shell assets are pre-cached under query-free keys on first insta
     "/prototype/runtime/boot-screen.js",
     "/prototype/runtime/runtime-notice.js",
     "/prototype/runtime/desktop.js",
+    "/prototype/runtime/offline-assets.json",
     "/prototype/web/favicon.svg",
     "/prototype/vendor/nacl-fast.min.js",
     "/prototype/web/fragments/first-boot.html",
@@ -182,6 +198,49 @@ test("versioned shell assets are pre-cached under query-free keys on first insta
   }
   assert.ok(fetched.some(url => url.includes("host-entry-loader.js?v=0.2.0")));
   assert.ok(worker.records.has("https://baklava.test/prototype/runtime/host-entry-loader.js"));
+  assert.ok(worker.records.has("https://baklava.test/prototype/runtime/offline-assets.json"));
+  assert.ok(worker.records.has("https://baklava.test/prototype/modules/kernel-mock.js"));
+  assert.ok(worker.records.has("https://baklava.test/prototype/modules/dom/host-compositor.js"));
   assert.ok(!fetched.some(url => url.includes("/styles.css") || url.includes("/editor-field.css")),
     "system CSS is distributed inside the signed Design BAP, not the static shell cache");
+});
+
+test("manifest-listed runtime scripts are available offline even when they were never requested before", async () => {
+  let online = true;
+  const fetched = [];
+  const scope = "https://baklava.test/Baklava/";
+  const worker = createWorker(async request => {
+    fetched.push(request.url);
+    if (!online) throw new TypeError("network disconnected");
+    const path = new URL(request.url).pathname;
+    return new Response("source:" + path, {
+      status: 200,
+      headers: { "Content-Type": "application/javascript", "Content-Length": String(7 + path.length) }
+    });
+  }, {
+    scope,
+    offlineAssets: [
+      "./prototype/modules/kernel-mock.js?v=0.9.51",
+      "./prototype/modules/dom/host-compositor.js?v=0.1.0"
+    ]
+  });
+
+  await worker.install();
+  assert.ok(worker.records.has("https://baklava.test/Baklava/prototype/modules/kernel-mock.js"));
+  assert.ok(worker.records.has("https://baklava.test/Baklava/prototype/modules/dom/host-compositor.js"));
+  assert.ok(fetched.some(url => url.endsWith("/prototype/modules/kernel-mock.js?v=0.9.51")));
+
+  online = false;
+  const response = await worker.request(
+    "https://baklava.test/Baklava/prototype/modules/kernel-mock.js?v=0.9.99"
+  );
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /source:.*kernel-mock\.js$/);
+});
+
+test("offline manifest rejects paths outside the prototype scope", async () => {
+  const worker = createWorker(async () => new Response("ok", { status: 200 }), {
+    offlineAssets: ["../secrets.txt"]
+  });
+  await assert.rejects(worker.install(), /outside the prototype scope/);
 });

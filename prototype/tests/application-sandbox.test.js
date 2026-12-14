@@ -523,18 +523,38 @@ test("application Worker RPC schemas require package-relative entryPath for spaw
   }
 });
 
-test("RPC schemas validate network options, VDOM descriptors and object store calls", () => {
+test("RPC schemas validate network options, complete VDOM trees, patch batches and object store calls", () => {
   assert.equal(validateApplicationRpcArguments("network", "request", [
     "https://example.com/data", { method: "GET", maxBytes: 4096, headers: { accept: "application/json" } }
   ]), true);
   assert.throws(() => validateApplicationRpcArguments("network", "request", [
     "https://example.com/data", { method: "TRACE", redirect: "follow" }
   ]), error => error.code === "EINVAL");
-  assert.equal(validateApplicationRpcArguments("vdom", "publish", [
-    "status-card", { tag: "section", text: "Ready", attrs: { role: "status", "data-state": "ok" } }
+  const tree = {
+    tag: "section",
+    key: "status",
+    attrs: { role: "status", "data-state": "ok" },
+    on: { click: "status.open" },
+    children: [
+      { text: "Ready" },
+      {
+        tag: "button", key: "refresh", attrs: { type: "button" },
+        on: { click: "status.refresh" }, children: [{ text: "Refresh" }]
+      }
+    ]
+  };
+  assert.equal(validateApplicationRpcArguments("vdom", "publish", ["status-card", tree]), true);
+  assert.equal(validateApplicationRpcArguments("vdom", "patch", [
+    "status-card", [{ type: "setText", path: [0], value: "Loaded" }], 1
   ]), true);
+  assert.equal(validateApplicationRpcArguments("vdom", "readState", ["status-card"]), true);
+  assert.throws(() => validateApplicationRpcArguments("vdom", "patch", [
+    "status-card", "setText", 1
+  ]), error => error.code === "EINVAL");
+  const cyclicTree = { tag: "section", children: [] };
+  cyclicTree.children.push(cyclicTree);
   assert.throws(() => validateApplicationRpcArguments("vdom", "publish", [
-    "status-card", { tag: "script", text: "alert(1)" }
+    "status-card", cyclicTree
   ]), error => error.code === "EINVAL");
   assert.equal(validateApplicationRpcArguments("kernel.objects", "set", [
     "local", "theme", { mode: "dark" }, "window-1"

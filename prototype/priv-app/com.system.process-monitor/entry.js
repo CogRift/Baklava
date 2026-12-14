@@ -1,5 +1,5 @@
 import { ensureSystemPermissions } from "../../modules/system-permissions.js";
-import { createHostCompositor, HOST_COMPOSITOR_PROTOCOL } from "../../modules/host-compositor.js";
+import { createHostCompositor, HOST_COMPOSITOR_PROTOCOL } from "../../modules/dom/host-compositor.js";
 
 const STYLE = `
 .resource-monitor{display:grid;gap:14px;padding:18px;min-height:100%;box-sizing:border-box;color:var(--md-sys-color-on-surface,#e8eaf0);background:var(--md-sys-color-surface,#111318);font:13px/1.45 system-ui,sans-serif}

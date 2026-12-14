@@ -53,7 +53,7 @@ test("Baklava Files declares two Activities and an opaque, tightly validated edi
   assert.equal(Object.hasOwn(editorActivity.inputSchema.properties, "path"), false);
   assert.equal(editorActivity.inputSchema.properties.readOnly.type, "boolean");
   assert.equal(editorActivity.inputSchema.properties.binary.type, "boolean");
-  assert.equal(sourceManifest.version, "1.0.19");
+  assert.equal(sourceManifest.version, "1.0.20");
   const mainSource = await readFile(join(appRoot, "code/main.js"), "utf8");
   assert.ok(mainSource.includes('core.policy?.check?.("files.system.read", {})'),
     "system root visibility must be based on the active Kernel read grant");
@@ -139,10 +139,10 @@ test("ordinary repository catalogue contains the signed current Baklava Files re
   const catalogue = JSON.parse(await readFile(new URL("../packages/repository/index.json", import.meta.url), "utf8"));
   const item = catalogue.packages.find(entry => entry.id === "com.baklava.files");
   assert.ok(item);
-  assert.equal(item.version, "1.0.19");
+  assert.equal(item.version, "1.0.20");
   assert.equal(item.systemPackage, false);
-  assert.equal(item.url, "../releases/com.baklava.files-1.0.19.bap");
-  const archive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.files-1.0.19.bap", import.meta.url))]));
+  assert.equal(item.url, "../releases/com.baklava.files-1.0.20.bap");
+  const archive = await readBapArchive(new Blob([await readFile(new URL("../packages/releases/com.baklava.files-1.0.20.bap", import.meta.url))]));
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
-  assert.equal(manifest.version, "1.0.19");
+  assert.equal(manifest.version, "1.0.20");
 });

@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-14T16:01:54.415Z",
+  "generatedAt": "2026-12-14T20:19:17.418Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -17,9 +17,9 @@
       "name": "Baklava Files",
       "description": "Secure user file manager for Baklava OS.",
       "category": "productivity",
-      "version": "1.0.19",
-      "filename": "com.baklava.files-1.0.19.bap",
-      "url": "../releases/com.baklava.files-1.0.19.bap",
+      "version": "1.0.20",
+      "filename": "com.baklava.files-1.0.20.bap",
+      "url": "../releases/com.baklava.files-1.0.20.bap",
       "systemPackage": false
     },
     {
@@ -97,7 +97,7 @@
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "com.system.app-manager.bap",
       "url": "../system/com.system.app-manager.bap",
       "systemPackage": true
@@ -207,7 +207,7 @@
       "name": "Resource Monitor",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "filename": "com.system.process-monitor.bap",
       "url": "../system/com.system.process-monitor.bap",
       "systemPackage": true
@@ -247,7 +247,7 @@
       "name": "UX Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "filename": "com.system.ux.bap",
       "url": "../system/com.system.ux.bap",
       "systemPackage": true

@@ -145,7 +145,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   const graphEditorPackage = packages.find(item => item.id === "com.system.dynarouter.ui");
   assert.equal(graphEditorPackage?.version, "0.3.20");
   const processMonitorPackage = packages.find(item => item.id === "com.system.process-monitor");
-  assert.equal(processMonitorPackage?.version, "0.2.5");
+  assert.equal(processMonitorPackage?.version, "0.2.6");
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
   assert.equal(rootConsolePackage?.version, "0.2.6");
   assert.equal(rootConsolePackage?.system?.workerEntry, "code/worker.js",
@@ -183,7 +183,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   }
 
   const appManagerRecord = packages.find(item => item.id === "com.system.app-manager");
-  assert.equal(appManagerRecord?.version, "0.2.8",
+  assert.equal(appManagerRecord?.version, "0.2.9",
     "App Manager must be rebuilt whenever its trusted service API changes");
   const appManagerService = await env.systemServices.readInstalledModule(
     "com.system.app-manager", "code/priv-app/com.system.app-manager/service.js"
@@ -462,7 +462,7 @@ test("an existing signed system image is incrementally migrated when a new UX se
     baseUrl: "http://localhost/"
   });
   assert.equal(result.packages.length, 20);
-  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.8"));
+  assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.9"));
   assert.deepEqual(requests, ["/prototype/packages/repository/index.json", "/prototype/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
 });

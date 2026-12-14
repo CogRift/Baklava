@@ -4,7 +4,7 @@
  * bootstrapCapabilities are explicit non-dangerous capabilities issued during boot.
  */
 export const SYSTEM_PACKAGE_MANIFESTS = Object.freeze([
-  { id: "com.system.app-manager", name: "Application Manager Service", version: "0.2.8", requested: ["system.app-manager"], bootstrapCapabilities: ["system.app-manager"], role: "service", category: "system" },
+  { id: "com.system.app-manager", name: "Application Manager Service", version: "0.2.9", requested: ["system.app-manager"], bootstrapCapabilities: ["system.app-manager"], role: "service", category: "system" },
   { id: "com.system.cache", name: "Cache Service", version: "0.1.2", requested: ["system.cache"], bootstrapCapabilities: ["system.cache"], role: "service", category: "system" },
   { id: "com.system.design", name: "Design Service", version: "0.2.10", requested: ["ui.design", "system.ui-design"], bootstrapCapabilities: ["ui.design", "system.ui-design"], role: "service", category: "development" },
   { id: "com.system.animation", name: "Animation Service", version: "0.1.0", requested: [], bootstrapCapabilities: [], role: "service", category: "system" },
@@ -16,11 +16,11 @@ export const SYSTEM_PACKAGE_MANIFESTS = Object.freeze([
   { id: "com.system.localization", name: "Localization Service", version: "0.1.2", requested: ["system.localization"], bootstrapCapabilities: ["system.localization"], role: "service", category: "system" },
   { id: "com.system.network", name: "Network Service", version: "0.1.2", requested: ["system.network"], bootstrapCapabilities: ["system.network"], role: "service", category: "system" },
   { id: "com.system.permissions", name: "Permissions", version: "0.2.11", requested: ["system.permissions", "ui.design", "system.localization"], bootstrapCapabilities: ["system.permissions", "ui.design", "system.localization"], role: "permissions-manager", desktop: true, category: "security" },
-  { id: "com.system.process-monitor", name: "Resource Monitor", version: "0.2.5", requested: ["system.processes"], bootstrapCapabilities: ["system.processes"], role: "service-ui", desktop: true, category: "system" },
+  { id: "com.system.process-monitor", name: "Resource Monitor", version: "0.2.6", requested: ["system.processes"], bootstrapCapabilities: ["system.processes"], role: "service-ui", desktop: true, category: "system" },
   { id: "com.system.root-console", name: "Root JavaScript Console", version: "0.2.6", requested: ["ui.design"], bootstrapCapabilities: ["ui.design"], privilegeLevel: "root", role: "ui", desktop: true, category: "development" },
   { id: "com.system.root", name: "Reset", version: "0.1.1", requested: ["ui.design"], bootstrapCapabilities: ["ui.design"], privilegeLevel: "root", role: "ui", desktop: true, category: "system" },
   { id: "com.system.settings", name: "System Settings", version: "0.1.7", requested: ["system.window-manager", "system.ui-design", "ui.design", "system.localization", "system.default-apps"], bootstrapCapabilities: ["system.window-manager", "system.ui-design", "ui.design", "system.localization", "system.default-apps"], role: "ui", desktop: true, category: "system" },
-  { id: "com.system.ux", name: "UX Service", version: "0.1.8", requested: ["system.ui-design"], bootstrapCapabilities: ["system.ui-design"], role: "service", category: "system" },
+  { id: "com.system.ux", name: "UX Service", version: "0.1.9", requested: ["system.ui-design"], bootstrapCapabilities: ["system.ui-design"], role: "service", category: "system" },
   { id: "com.system.window-manager", name: "Window Manager Service", version: "0.1.2", requested: ["system.window-manager"], bootstrapCapabilities: ["system.window-manager"], role: "service", category: "system" },
   { id: "com.system.windows", name: "Window Manager UI", version: "0.1.5", requested: ["system.window-manager", "ui.design", "system.localization"], bootstrapCapabilities: ["system.window-manager", "ui.design", "system.localization"], role: "ui", desktop: true, category: "system" },
   { id: "com.system.volume", name: "Громкость", version: "0.1.8", requested: ["ui.design", "system.localization"], bootstrapCapabilities: ["ui.design", "system.localization"], role: "ui", desktop: true, category: "system" },
