@@ -134,6 +134,8 @@
 - [§71 Application layouts, default applications and embedded editor](#section-71)
 - [§72 Repository structure and incremental build](#section-72)
 - [§73 Optional UX screen sequences and independent Animation application](#section-73)
+- [§74 Dialog Activities, window-scoped UI and debug-only Reset application](#section-74)
+- [§75 Application viewport and scroll ownership](#section-75)
 ---
 
 <a id="section-1"></a>
@@ -1494,3 +1496,11 @@ An unconnected data input is not a graph compilation or execution error. The exe
 - `com.system.root` is the signed, system-distributed, Root-privilege application named **Reset**, with an explicit desktop icon. It is for debugging and system recovery only; it is not a general terminal, installer or user application. Its main Activity uses presentation: "dialog" and offers the irreversible `Reset` action or refusal without opening a normal application window.
 - `Reset` is exposed only through the trusted Core reset API and is restricted to the exact signed `com.system.root` system package with system ownership, UI trusted role, Root privilege and Kernel Root authority. The API additionally requires explicit user confirmation. It clears all Kernel durable records and virtual files, stored cryptographic keys and leases, the signed system-BAP archive cache, Local/Session Storage, every enumerated IndexedDB database, every Cache Storage cache, every Service Worker registration, Origin Private File System entries, and all cookies accessible to the current origin. Once every supported store is cleared, it immediately navigates to the site entry URL with a fresh cache-busting token and starts clean first-boot provisioning. Server-hosted HTML/JS/CSS assets and the signed base-image package sources are retained as trusted deployment inputs and fetched again; browser-managed HTTP cache outside page control is bypassed for the entry navigation but cannot be directly erased by page JavaScript. Reset does not weaken package signature verification or Root authorization.
 - No ordinary application, root-console package, user-installed package, `/priv-app` path or caller-supplied intent can invoke the Reset service. Failure to clear any supported origin store, durable Kernel state or package cache prevents Reset from reporting success or navigating to the clean boot. A blocked IndexedDB deletion fails closed and requires other open Baklava tabs to be closed before retrying.
+
+<a id="section-75"></a>
+## §75. Application viewport and scroll ownership
+
+- A top-level Window's Activity root and every pushed Activity root are viewport-sized host surfaces. They clip overflow (`overflow: hidden`) and must never become user-scrollable containers. Scrolling must not move the window title bar, window controls, desktop, or taskbar.
+- Every sandboxed application iframe has one bounded application viewport. The iframe document's `html` and `body` do not scroll; `#baklava-app-root` is the default application scroll root (`overflow: auto`) and contains scroll chaining with `overscroll-behavior: contain`.
+- Applications may define additional nested scroll regions when their layout gives those regions bounded dimensions. Such regions own their local content scrolling; overflow must not escape to the iframe document or host Window/Activity surface.
+- Initial Activity launch, in-window Activity navigation, dialog Activities, embedded Activities, installer/package-manager flows and ordinary application windows follow the same ownership contract.

@@ -42,8 +42,10 @@ test("sandbox ignores only browser-generated ResizeObserver loop diagnostics", (
   }), false, "an actual application Error must remain fatal");
   assert.equal(isResizeObserverLoopDiagnostic({ message: "TypeError: Cannot read properties of null", error: null }), false);
   assert.match(sandboxDocument(), /if\(isResizeObserverLoopDiagnostic\(event\)\)return/);
-  assert.match(sandboxDocument(), /#baklava-app-root\{height:100%;min-height:100%;width:100%;box-sizing:border-box\}/,
-    "the app root must have a definite height so full-surface UX layouts can resolve height: 100%");
+  assert.match(sandboxDocument(), /html,body\{width:100%;height:100%;margin:0;overflow:hidden;/,
+    "the iframe document must not become a second scroll surface");
+  assert.match(sandboxDocument(), /#baklava-app-root\{height:100%;min-height:0;width:100%;box-sizing:border-box;overflow:auto;overscroll-behavior:contain\}/,
+    "the app root must own contained scrolling while retaining a definite height for full-surface UX layouts");
 });
 
 test("application iframe disables browser-native I/O regardless of app security level", async () => {

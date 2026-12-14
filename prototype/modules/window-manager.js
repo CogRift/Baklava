@@ -357,7 +357,7 @@ export class WindowManager {
     const content = element.querySelector("[data-window-content]");
     const activityRoot = this.document.createElement("div");
     activityRoot.className = "window-activity-surface";
-    activityRoot.style.cssText = "position:absolute;inset:0;overflow:auto";
+    activityRoot.style.cssText = "position:absolute;inset:0;overflow:hidden;overscroll-behavior:contain";
     content.append(activityRoot);
     const record = {
       id, appId, taskbarId: app.manifest.packageKey || app.manifest.packageId || app.manifest.id, element, content, dispose: null,
@@ -474,7 +474,7 @@ export class WindowManager {
     const root = this.document.createElement("div");
     root.className = "baklava-dialog-activity-root window-activity-surface";
     root.dataset.activityAppId = appId;
-    root.style.cssText = "position:absolute;inset:0;overflow:auto";
+    root.style.cssText = "position:absolute;inset:0;overflow:hidden;overscroll-behavior:contain";
     surface.append(root);
     overlay.append(surface);
 
@@ -690,7 +690,7 @@ export class WindowManager {
     const root = this.document.createElement("div");
     root.className = "window-activity-surface";
     root.dataset.activityAppId = appId;
-    root.style.cssText = "position:absolute;inset:0;overflow:auto";
+    root.style.cssText = "position:absolute;inset:0;overflow:hidden;overscroll-behavior:contain";
     const entry = { appId, activityId: options.args?.activityId || null, root, processSession,
       options: { ...options }, dispose: null, terminateProcess: options.terminateProcess,
       accountExecution: typeof options.accountExecution === "function"

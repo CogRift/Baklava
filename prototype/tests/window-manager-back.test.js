@@ -158,8 +158,10 @@ test("host Escape and Alt-Left shortcuts use the same system Back dispatcher", a
 test("Activity mount receives launch and pushed intent arguments", async () => {
   const env = fixture();
   const received = [];
+  const mountedRoots = [];
   env.manager.registerApp({ id: "com.test.activity-args", name: "Activity Args" }, (_root, context) => {
     received.push(context.args);
+    mountedRoots.push(_root);
     return () => {};
   });
   const session = {
@@ -183,6 +185,19 @@ test("Activity mount receives launch and pushed intent arguments", async () => {
   });
 
   assert.deepEqual(received, [launchArgs, detailsArgs]);
+  const activityRootStyle = "position:absolute;inset:0;overflow:hidden;overscroll-behavior:contain";
+  assert.deepEqual(mountedRoots.map(root => root.style.cssText), [activityRootStyle, activityRootStyle],
+    "window and pushed Activity surfaces must clip host overflow instead of becoming scroll containers");
+
+  const dialogContainer = new FakeElement();
+  dialogContainer.ownerDocument = env.documentRef;
+  dialogContainer.isConnected = true;
+  const dialogId = env.manager.launchDialog("com.test.activity-args", dialogContainer, {
+    core: {}, session
+  });
+  assert.equal(mountedRoots[2].style.cssText, activityRootStyle,
+    "dialog Activity surfaces must also clip host overflow");
+  await env.manager.closeDialog(dialogId);
   await env.manager.close(windowId);
   await env.manager.dispose();
 });

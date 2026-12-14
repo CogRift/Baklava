@@ -22,7 +22,7 @@ import { PublisherTrustStore } from "../modules/publisher-trust-store.js";
 import { KernelMigrationRunner } from "../modules/kernel-migration-runner.js";
 import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.20";
 import { SystemInstaller } from "../modules/system-installer.js?v=0.1.2";
-import { WindowManager } from "../modules/window-manager.js?v=0.8.18";
+import { WindowManager } from "../modules/window-manager.js?v=0.8.19";
 import { LocalizationClient } from "../modules/localization.js";
 import { clearBrowserOriginData, navigateToFreshBoot } from "../modules/origin-data-reset.js";
 
