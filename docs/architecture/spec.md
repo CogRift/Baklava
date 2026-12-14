@@ -385,6 +385,7 @@
 - **Динамическая тема:** Генерация палитры из seed-цвета (Material You) процедурно в WASM.
 - **Физика:** Spring-based motion (пружинная физика).
 - **Компоненты:** Button, Card, Dialog, TopAppBar. Squircle-формы.
+- Semantic `Row` is a shared horizontal flex layout with an 8px inter-item gap, vertical centering and wrapping when the available width is insufficient; every semantic Row receives this behavior from System Design rather than relying on application-specific CSS.
 - **Переходы:** Blur + shared element.
 - Компоненты используют семантические design tokens (включая цвет и shape); значения темы не зашиваются в компоненты. Палитра детерминированно строится из seed color, а JS-facing API и имена токенов не зависят от реализации генератора.
 - Motion задаётся spring-параметрами stiffness, damping, mass и duration; все переходы соблюдают `prefers-reduced-motion`.
