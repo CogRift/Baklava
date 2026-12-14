@@ -265,7 +265,8 @@ test("real Router/Kernel permission prompt accepts a trusted Allow click exactly
 
     const harness = createPromptHarness(env.core);
     disposePrompt = mountPermissionPrompts(harness.root, {
-      core: harness.core, session: manager.session, pollInterval: 60000
+      core: harness.core, session: manager.session, pollInterval: 60000,
+      windowManager: { getActivityHost: () => ({ activityLayer: harness.root }) }
     });
     await waitFor(
       () => harness.root.buttons.some(button => button.dataset.action === "permission-allow"),
@@ -360,7 +361,8 @@ test("trusted Deny click completes the same Kernel request without creating a gr
 
     const harness = createPromptHarness(env.core);
     disposePrompt = mountPermissionPrompts(harness.root, {
-      core: harness.core, session: manager.session, pollInterval: 60000
+      core: harness.core, session: manager.session, pollInterval: 60000,
+      windowManager: { getActivityHost: () => ({ activityLayer: harness.root }) }
     });
     await waitFor(
       () => harness.root.buttons.some(button => button.dataset.action === "permission-deny"),

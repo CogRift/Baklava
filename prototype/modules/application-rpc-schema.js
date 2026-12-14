@@ -204,10 +204,13 @@ const schemas = {
   "ux.updatePopup": [designPopupId, cloneable],
   "ux.closePopup": [designPopupId],
 
-  "policy.request": [str(128), optional(scope)],
+  "policy.request": [str(128), optional(scope), optional(obj({
+    presentation: optional(str(16, 1, "^(window|fullscreen)$"))
+  }, [], false))],
   "policy.ensure": [str(128), optional(scope), optional(obj({
     timeoutMs: optional(int(1000, 300000)),
-    pollMs: optional(int(50, 1000))
+    pollMs: optional(int(50, 1000)),
+    presentation: optional(str(16, 1, "^(window|fullscreen)$"))
   }, [], false))],
   "policy.check": [str(128), optional(scope)],
   "policy.revoke": [str(128)],

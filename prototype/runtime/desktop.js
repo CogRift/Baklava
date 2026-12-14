@@ -1,9 +1,9 @@
-import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.50";
+import { createPrototypeEnvironment } from "./bootstrap.js?v=0.9.51";
 import { createApplicationApi } from "../modules/application-api.js?v=0.8.18";
-import { mountPermissionPrompts } from "../modules/permission-prompts.js?v=0.8.5";
+import { mountPermissionPrompts } from "../modules/permission-prompts.js?v=0.8.7";
 import {
   createApplicationApiShape, mountSandboxedApplication
-} from "../modules/application-sandbox.js?v=0.9.28";
+} from "../modules/application-sandbox.js?v=0.9.29";
 import { provisionSystemPackages } from "../modules/system-package-boot.js?v=0.1.20";
 import { provisionStarterUserApps } from "../modules/starter-app-boot.js?v=0.1.2";
 import { createSystemPackageRuntime, estimatePackageMemoryBudget } from "../modules/system-package-runtime.js?v=0.2.1";
@@ -713,7 +713,7 @@ let disposePermissionPrompts = null;
 if (permissionPromptSession) {
   try {
     disposePermissionPrompts = mountPermissionPrompts(document.querySelector("#system-permission-overlay"), {
-      core, session: permissionPromptSession
+      core, session: permissionPromptSession, windowManager: windows
     });
   } catch (error) {
     window.BaklavaBoot?.warn?.([{ id: "permission-prompt-overlay", message: "Не удалось инициализировать системные запросы разрешений: " + String(error?.message || error) }]);

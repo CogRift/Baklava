@@ -746,13 +746,25 @@ export class UiDesignPipeline {
     const fullscreen = options.fullscreen === true;
     if (fullscreen) {
       let allowed = false;
-      try { allowed = this.#authorizeFullscreen?.(session) === true; } catch {}
+      try { allowed = this.#authorizeFullscreen?.(session, options) === true; } catch {}
       if (!allowed) throw new KernelError("EACCES",
         "Fullscreen dialogs require the ui.dialog.fullscreen system permission");
     }
+    // A trusted system portal can render in a different visible Activity while
+    // retaining ownerTarget as its event endpoint. Application RPC cannot pass
+    // DOM nodes here because its public designOptions schema excludes portalTarget.
+    const portalTarget = !parent && !fullscreen ? options.portalTarget || null : null;
+    if (portalTarget && (
+        typeof portalTarget.appendChild !== "function" ||
+        portalTarget.ownerDocument !== this.#document ||
+        portalTarget === this.#document?.body ||
+        portalTarget === this.#document?.documentElement
+    )) {
+      throw new KernelError("EINVAL", "Popup portal target must be an element in the current document");
+    }
     const portalParent = parent
       ? parent.host
-      : (fullscreen ? this.#document?.body : ownerTarget);
+      : (fullscreen ? this.#document?.body : (portalTarget || ownerTarget));
     if (typeof portalParent?.appendChild !== "function") {
       throw new TypeError("Design popup requires a DOM portal target");
     }
@@ -765,6 +777,8 @@ export class UiDesignPipeline {
     host.dataset.parentPopupId = parent?.id || "";
     host.dataset.popupModal = String(modal !== false);
     if (fullscreen) host.dataset.popupFullscreen = "true";
+    if (portalTarget) host.dataset.popupWindow = "true";
+    if (options.permissionPrompt === true) host.dataset.popupPermission = "true";
     portalParent.appendChild(host);
 
     const anchorId = typeof options.anchorId === "string" && options.anchorId.length <= 160

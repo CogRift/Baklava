@@ -143,6 +143,138 @@ test("permission prompt queue is visible only to the trusted Permissions app", a
   } finally { dispose(); }
 });
 
+test("fullscreen prompt uses the trusted desktop portal only for a Kernel-authorized queue item", async () => {
+  let pending = true;
+  let decision = null;
+  const request = {
+    requestId: "request-fullscreen",
+    appId: "mock.permission.demo",
+    appName: "Mock Permission Demo",
+    capability: "device.location",
+    scope: {},
+    processId: "fullscreen-request-process",
+    presentation: "fullscreen"
+  };
+  const portal = {};
+  const router = {
+    async process(_session, path, payload) {
+      assert.equal(path, "system.permissions");
+      if (payload.action === "pending") return pending ? [request] : [];
+      if (payload.action === "decide") {
+        decision = payload.approved;
+        pending = false;
+        return { status: payload.approved ? "granted" : "denied", capability: request.capability };
+      }
+      throw new Error("Unexpected permission prompt action: " + payload.action);
+    }
+  };
+  class TestButton {
+    constructor(action, owner) { this.dataset = { action }; this.disabled = false; this.owner = owner; }
+    click() {
+      this.owner.listeners.get("baklava:design-action")?.({
+        detail: { action: this.dataset.action, originalEvent: { isTrusted: true } }
+      });
+    }
+  }
+  const root = {
+    ownerDocument: { documentElement: { lang: "ru" } },
+    dataset: {}, hidden: true, buttons: [], listeners: new Map(),
+    addEventListener(type, listener) { this.listeners.set(type, listener); },
+    removeEventListener(type) { this.listeners.delete(type); },
+    replaceChildren() { this.buttons = []; },
+    querySelectorAll() { return this.buttons; },
+    querySelector() { return null; }
+  };
+  const core = {
+    kernel: { router },
+    design: {
+      async openPopup(tree, target, _session, options) {
+        assert.equal(options.fullscreen, true);
+        assert.equal(options.systemPermissionPrompt, true);
+        assert.equal(options.permissionPrompt, true);
+        assert.equal(options.portalTarget, undefined);
+        const render = nextTree => {
+          target.buttons = [];
+          const visit = node => {
+            if (node?.component === "Button" && node.props?.action) {
+              target.buttons.push(new TestButton(node.props.action, target));
+            }
+            for (const child of node?.children || []) visit(child);
+          };
+          visit(nextTree);
+        };
+        render(tree);
+        return {
+          update: async nextTree => render(nextTree),
+          close: () => { target.buttons = []; }
+        };
+      }
+    }
+  };
+  const dispose = mountPermissionPrompts(root, {
+    core, session: {}, pollInterval: 60000,
+    windowManager: { getActivityHost() { assert.fail("Fullscreen prompts must not resolve an app window"); } }
+  });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const button = root.buttons.find(item => item.dataset.action === "permission-allow");
+    assert.ok(button, "fullscreen permission prompt should be rendered");
+    button.click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(decision, true);
+    assert.equal(pending, false);
+  } finally { dispose(); }
+});
+
+test("fullscreen permission presentation requires its own existing grant and preserves the caller process", async () => {
+  const { env, appSession, managerSession, dispose } = await setup([
+    "device.location", "ui.dialog.fullscreen"
+  ]);
+  try {
+    assert.throws(
+      () => env.core.policy.request(appSession, "device.location", {}, { presentation: "fullscreen" }),
+      error => error.code === "EACCES"
+    );
+    let queue = await env.core.kernel.router.process(
+      managerSession, "system.permissions", { action: "pending" }
+    );
+    assert.equal(queue.length, 0,
+      "Kernel must reject a fullscreen prompt before it reaches the trusted queue");
+
+    const fullscreenGrant = env.core.policy.request(
+      appSession, "ui.dialog.fullscreen", {}, { presentation: "window" }
+    );
+    assert.equal(fullscreenGrant.status, "pending");
+    assert.equal(fullscreenGrant.presentation, "window");
+    queue = await env.core.kernel.router.process(
+      managerSession, "system.permissions", { action: "pending" }
+    );
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].presentation, "window");
+    await env.core.kernel.router.process(managerSession, "system.permissions", {
+      action: "decide",
+      requestId: fullscreenGrant.requestId,
+      capability: fullscreenGrant.capability,
+      approved: true
+    });
+    assert.equal(env.core.policy.check(appSession, "ui.dialog.fullscreen"), true);
+
+    const request = env.core.policy.request(
+      appSession, "device.location", {}, { presentation: "fullscreen" }
+    );
+    assert.equal(request.status, "pending");
+    assert.equal(request.presentation, "fullscreen");
+    queue = await env.core.kernel.router.process(
+      managerSession, "system.permissions", { action: "pending" }
+    );
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].requestId, request.requestId);
+    assert.equal(queue[0].presentation, "fullscreen");
+    assert.equal(queue[0].processId, appSession.processId,
+      "queue metadata must retain the exact requesting process for window routing");
+  } finally { dispose(); }
+});
+
 test("read-only permission queue polling does not append per-poll audit noise", async () => {
   const { env, managerSession, dispose } = await setup();
   try {
@@ -241,8 +373,11 @@ test("MD3 permission prompt buttons directly commit Allow and Deny decisions", a
       appId: "mock.permission.demo",
       appName: "Mock Permission Demo",
       capability: "device.location",
-      scope: {}
+      scope: {},
+      processId: "permission-request-process",
+      presentation: "window"
     };
+    const portalTarget = {};
     const router = {
       async process(_session, path, payload) {
         assert.equal(path, "system.permissions");
@@ -278,7 +413,10 @@ test("MD3 permission prompt buttons directly commit Allow and Deny decisions", a
     const core = {
       kernel: { router },
       design: {
-        async openPopup(tree, target) {
+        async openPopup(tree, target, _session, options) {
+          assert.equal(options.fullscreen, false);
+          assert.equal(options.portalTarget, portalTarget);
+          assert.equal(options.permissionPrompt, true);
           const render = nextTree => {
             target.buttons = [];
             const visit = node => {
@@ -298,7 +436,15 @@ test("MD3 permission prompt buttons directly commit Allow and Deny decisions", a
         }
       }
     };
-    const dispose = mountPermissionPrompts(root, { core, session: {}, pollInterval: 60000 });
+    const dispose = mountPermissionPrompts(root, {
+      core, session: {}, pollInterval: 60000,
+      windowManager: {
+        getActivityHost(processId) {
+          assert.equal(processId, request.processId);
+          return { activityLayer: portalTarget };
+        }
+      }
+    });
     try {
       await new Promise(resolve => setTimeout(resolve, 0));
       const action = approved ? "permission-allow" : "permission-deny";

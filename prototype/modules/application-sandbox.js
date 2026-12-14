@@ -19,7 +19,7 @@ import {
   APPLICATION_RPC_SCHEMAS,
   APPLICATION_RPC_SESSION_METHODS,
   validateApplicationRpcArguments
-} from "./application-rpc-schema.js?v=0.10.4";
+} from "./application-rpc-schema.js?v=0.10.5";
 
 function errorRecord(error) {
   return {
