@@ -332,6 +332,7 @@ test("UX screen sequence rolls back sibling Activities when an initial mount fai
 test("UX ResizeObserver deliveries defer adaptive layout writes to an animation frame", async () => {
   const frames = new Map();
   const observers = [];
+  const injectedStyles = [];
   let nextFrame = 0;
   class FakeElement {
     constructor(ownerDocument) {
@@ -358,7 +359,7 @@ test("UX ResizeObserver deliveries defer adaptive layout writes to an animation 
     getBoundingClientRect() { return this.rect; }
   }
   const doc = {
-    head: { append() {} },
+    head: { append(style) { injectedStyles.push(style.textContent); } },
     defaultView: {
       ResizeObserver: class {
         constructor(callback) { this.callback = callback; observers.push(this); }
@@ -386,6 +387,12 @@ test("UX ResizeObserver deliveries defer adaptive layout writes to an animation 
     template: "split.horizontal", ratio: 0.58, minPaneSize: 260, breakpoint: 760,
     gap: 10, slots: { start: null, end: null }
   });
+  const singleLayout = await surface.createLayout({ template: "single", slots: { content: null } });
+  assert.equal(singleLayout.element.dataset.template, "single");
+  assert.equal(singleLayout.slot("content").className, "baklava-ux-slot");
+  assert.ok(injectedStyles.some(css => css.includes('.baklava-ux-layout[data-template="single"]>.baklava-ux-slot{height:100%;min-height:0}')),
+    "single-layout slots must be height-bounded so system-owned overflow can scroll");
+  await singleLayout.dispose();
   const element = root.children[0];
   const observer = observers.find(item => item.target === element);
   assert.ok(observer, "the layout root is observed for responsive mode changes");

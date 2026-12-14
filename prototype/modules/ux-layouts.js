@@ -163,6 +163,7 @@ export function createUxLayoutSurface({ root, remoteUx, activities, session, ani
       [data-adaptive-mode="vertical"]>.baklava-ux-divider{cursor:row-resize}
       [data-adaptive-mode="horizontal"]>.baklava-ux-divider{cursor:col-resize}
       .baklava-ux-layout[data-template="single"]{display:block}
+      .baklava-ux-layout[data-template="single"]>.baklava-ux-slot{height:100%;min-height:0}
       .baklava-ux-layout[data-template="stack.tabs"]{display:flex;flex-direction:column}
       .baklava-ux-tabs{display:flex;gap:4px;padding:4px;border-bottom:1px solid var(--md-sys-color-outline-variant,#555);flex:0 0 auto}
       .baklava-ux-tab{border:0;border-radius:8px;padding:7px 12px;background:transparent;color:inherit;cursor:pointer}
