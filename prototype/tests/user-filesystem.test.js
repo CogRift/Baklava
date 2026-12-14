@@ -360,12 +360,14 @@ test("privileged user packages do not bypass home, cross-app or VFS-root filesys
   }
   const systemRoot = await env.core.fs.list(viewer, "/");
   assert.ok(Array.isArray(systemRoot));
-  assert.equal(systemRoot.some(item => ["users", "security", "vdom"].includes(item.name)), false,
+  assert.equal(systemRoot.some(item => ["users", "security", "dom", "vdom"].includes(item.name)), false,
     "system root must not enumerate personal, secret or VDOM mounts");
   assert.equal((await env.core.fs.stat(viewer, "/")).type, "directory");
   assert.deepEqual((await env.core.fs.list(viewer, "/tmp")).map(item => item.name)
-    .filter(name => ["scoped", "dom"].includes(name)), [],
+    .filter(name => ["scoped", "dom", "vdom"].includes(name)), [],
     "process-scoped temporary mounts remain hidden from non-Root privileged sessions");
+  await assert.rejects(env.core.fs.list(viewer, "/dom"), error => error.code === "ENOENT");
+  await assert.rejects(env.core.fs.list(viewer, "/tmp/vdom"), error => error.code === "ENOENT");
   assert.deepEqual((await env.core.fs.list(viewer, "/cache")).map(item => item.name)
     .filter(name => ["scoped", "raw"].includes(name)), [],
     "process-scoped cache mounts remain hidden from non-Root privileged sessions");
@@ -445,12 +447,12 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
 
   // Empty, declared VFS mounts remain browsable before any file is stored.
   const rootMounts = await env.core.fs.list(root, "/");
-  for (const name of ["apps", "boot", "cache", "state", "sys", "system", "tmp", "users", "vdom"]) {
+  for (const name of ["apps", "boot", "cache", "dom", "state", "sys", "system", "tmp", "users", "vdom"]) {
     assert.ok(rootMounts.some(item => item.name === name && item.type === "directory"),
       "Root must enumerate the empty or populated /" + name + " mount");
     assert.equal((await env.core.fs.stat(root, "/" + name)).type, "directory");
   }
-  for (const path of ["/system/apps", "/vdom/nodes", "/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"]) {
+  for (const path of ["/system/apps", "/dom", "/vdom/nodes", "/tmp/scoped", "/tmp/dom", "/tmp/vdom", "/cache/scoped", "/cache/raw"]) {
     assert.equal((await env.core.fs.stat(root, path)).type, "directory",
       "Root must recognize the mounted directory " + path);
     assert.equal((await env.core.fs.lstat(root, path)).type, "directory");
@@ -458,7 +460,7 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   }
   assert.ok((await env.core.fs.list(root, "/system")).some(item => item.name === "apps"));
   assert.ok((await env.core.fs.list(root, "/vdom")).some(item => item.name === "nodes"));
-  for (const [path, names] of [["/tmp", ["dom", "scoped"]], ["/cache", ["raw", "scoped"]]]) {
+  for (const [path, names] of [["/tmp", ["dom", "scoped", "vdom"]], ["/cache", ["raw", "scoped"]]]) {
     const children = await env.core.fs.list(root, path);
     for (const name of names) {
       assert.ok(children.some(item => item.name === name && item.type === "directory"),

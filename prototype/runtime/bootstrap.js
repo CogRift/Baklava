@@ -5,7 +5,7 @@ import { createKernelHarness } from "../modules/kernel-mock.js?v=0.9.51";
 import { computeFlow } from "../modules/flow.js";
 import { transitionPopup, closePopup, getSharedElementTransform, springKeyframes } from "../modules/animation.js?v=0.2.1";
 import { ChecksumCache } from "../modules/checksum-cache.js";
-import { DomVdomBridge } from "../modules/dom-vdom-bridge.js";
+import { DomVdomBridge } from "../modules/dom/dom-vdom-bridge.js";
 import { AppManager } from "../modules/app-manager.js?v=0.8.5";
 // The Router instance is boot-owned by Kernel; bootstrap only obtains its restricted API.
 import { PolicyClient } from "../modules/policy.js";

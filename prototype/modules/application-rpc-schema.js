@@ -44,11 +44,6 @@ const networkOptions = obj({
   maxBytes: optional(int(1, 8 * 1024 * 1024)),
   cache: optional(bool)
 }, [], false);
-const vdomDescriptor = obj({
-  tag: str(16, 1, "^(section|article|div|p|span|button|ul|li|strong)$"),
-  text: optional(str(65536, 0)),
-  attrs: optional(obj({}, [], true))
-}, ["tag"], false);
 const idPattern = "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$";
 const fsPath = str(512, 0,
   "^(?!.*//)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*%(?:2f|5c))(?!.*\\\\)(?:/|/?[^/]+(?:/[^/]+)*)?$");
@@ -156,8 +151,11 @@ const schemas = {
     samples: optional(int(2, 256))
   }, [], false))],
 
-  "vdom.publish": [str(64, 1, idPattern), vdomDescriptor],
+  "vdom.publish": [str(64, 1, idPattern), cloneable],
+  "vdom.patch": [str(64, 1, idPattern), array(cloneable, 512), optional(int(0))],
   "vdom.read": [str(64, 1, idPattern)],
+  "vdom.readSource": [str(64, 1, idPattern)],
+  "vdom.readState": [str(64, 1, idPattern)],
 
   "cache.digest": [union(str(1024 * 1024, 0), bytes)],
   "cache.put": [str(256), union(str(1024 * 1024, 0), bytes)],
@@ -295,7 +293,7 @@ export const APPLICATION_RPC_SESSION_METHODS = Object.freeze(new Set([
   "process.spawn", "process.startIndependent", "process.signal", "process.exit",
   "process.heapAllocate", "process.heapWrite", "process.heapRead",
   "process.heapStoreObject", "process.heapLoadObject", "process.heapRelease",
-  "vdom.publish", "vdom.read",
+  "vdom.publish", "vdom.patch", "vdom.read", "vdom.readSource", "vdom.readState",
   "router.detach", "router.process", "router.processMap",
   "router.visualGraphRead", "router.visualGraphCommit", "router.toolboxNodes",
   "router.registerToolboxNodes", "router.registerNode", "router.unregisterNode", "router.unregisterToolboxNode", "router.unregisterGraphHandler",

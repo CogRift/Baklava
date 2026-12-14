@@ -15,7 +15,7 @@ function moduleSet() {
     },
     layout: { compute: () => "layout-a" },
     animation: { open: noop, close: noop },
-    vdom: { publish: noop, read: noop },
+    vdom: { publish: noop, patch: noop, read: noop, readSource: noop, readState: noop },
     cache: { put: noop, get: noop, gc: noop, status: noop, digest: noop },
     apps: { install: noop, get: noop, list: noop, uninstall: noop },
     router: {

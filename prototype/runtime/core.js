@@ -8,7 +8,7 @@ const CONTRACTS = Object.freeze({
   ],
   layout: ["compute"],
   animation: ["open", "close"],
-  vdom: ["publish", "read"],
+  vdom: ["publish", "patch", "read", "readSource", "readState"],
   cache: ["get", "put", "gc", "status", "digest"],
   apps: ["install", "get", "list", "uninstall"],
   router: [

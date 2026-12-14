@@ -180,3 +180,33 @@ desktop.js подписывается на события App Manager и доп�
 - **Anchored confirmation surfaces — IMPLEMENTED prototype:** `ui.design` exposes `AnchoredDialog` and anchorable semantic `Button` components. System Design owns anchor geometry, viewport clamping, app-content scroll restoration, focus/dismissal and shared-element open/close motion. Installer declares content and action IDs only; it does not create or position modal DOM.
 - **Проверено:** Chrome 152 first-boot, Installer launch, actual move-confirmation render from the matching button anchor, focus inside the alert dialog, completed morph, Cancel and reverse morph/cleanup; no runtime exceptions. Installer window remains the clipping boundary for the anchored surface.
 - **Ограничения:** the transition uses browser DOM/WAAPI in the trusted UI renderer, not a native compositor primitive. It honors reduced-motion for the CSS backdrop but still relies on runtime animation APIs for the shared-element morph; environments without Web Animations fall back to a visible non-morphing semantic dialog.
+
+## P1.5 — VFS data visibility, DOM/VDOM durability and offline runtime (2026-12-14)
+
+### 14. Source DOM and live VDOM were not durable
+
+- **Статус:** FIX IMPLEMENTED IN WORKING BRANCH; browser reload/E2E confirmation remains required.
+- **Root cause:** `DomVdomBridge` staged only a flat one-element descriptor under `/tmp/dom`, while Kernel `vdomCommit` wrote the live descriptor only into the volatile `#files` Map. The operation did not persist a source/original tree or full package identity and was lost when Kernel was reconstructed. The API also could not represent a complete keyed semantic tree or all compositor mutation categories.
+- **Target layout:** `/dom/<userUid>/<distribution>/<ownerUid>/<appId>/<nodeId>.json` is the published source semantic tree; `/tmp/vdom/...` is the durable current VDOM checkpoint with revision; `/vdom/nodes/...` is the active index. Browser DOM Node objects and JS listeners are not serialized; Host Compositor reconstructs DOM from the verified semantic tree.
+- **Implementation in branch:** source/live/index records are committed atomically through the existing HMAC/SHA-256 system-FS overlay and a fenced lease. `core.vdom.patch` provides bounded insert/remove/replace/move, text, attribute, event, key and children changes. Revision compare-and-swap rejects stale patches with ESTALE. Patches modify the live tree but do not overwrite source DOM.
+- **Verification:** integration coverage exercises all patch classes, immutable source DOM, stale revision refusal and Kernel reconstruction. Browser IndexedDB page-reload/close-reopen coverage must still be run before this item is considered production-verified.
+
+### 15. Baklava Files reported USER while running with Root authority
+
+- **Статус:** FIX IMPLEMENTED IN WORKING BRANCH; signed BAP rebuild and browser verification required.
+- **Root cause:** the header contained a literal `VFS / USER` label; it did not read Kernel authority. The label therefore contradicted the authenticated Root session even when `files.system.write` was effectively granted.
+- **Implementation in branch:** the header now derives `VFS / ROOT` versus `VFS / USER` from the Kernel-backed effective Root filesystem grant. The `docs/development/repository-map.md` and this debt entry record the screenshot finding. The app package must be rebuilt as a new immutable signed release; an already installed old BAP will not change merely because its source file changed.
+
+### 16. Offline runtime cache was opportunistic rather than complete
+
+- **Статус:** DETERMINISTIC PRE-CACHE IMPLEMENTED IN WORKING BRANCH; browser airplane-mode boot smoke remains required.
+- **Root cause:** Service Worker registration ran in the background and network-first caching only retained modules that happened to be requested. The static shell's module-loader version also did not match the currently imported version.
+- **Implementation in branch:** `build-offline-assets.mjs` generates a deterministic manifest from runtime, modules, web and vendor; Service Worker v3 pre-caches the shell and manifest assets in bounded batches. Version query parameters share one cache key. Signed BAP archives remain in the separate verified Durable Package Cache and are not duplicated in Cache Storage. A completed signed system image must boot without repository/archive fetches (§62).
+- **Remaining boundary:** a fresh browser profile with no previously saved shell, scripts or signed package image cannot boot without network; the offline guarantee begins after one successful online install/provisioning and successful Service Worker activation. Real browser offline boot still needs an automated smoke proof.
+
+## P2.1 — Repository organization audit (2026-12-14)
+
+- **Статус:** first domain reorganization implemented; import/build/test audit recorded in `docs/development/repository-map.md`.
+- DOM/VDOM bridge, Host Compositor and Worker Compositor RPC were moved under `prototype/modules/dom/`. `prototype/modules/priv-app-stubs.js` was removed after no active imports or references were found.
+- The active tree has no current root-level standalone shell, `src/` or `dist/` architecture to revive. Versioned signed BAP releases are immutable deployable artifacts and must not be deleted as stale build output. Local `.worktrees/` content is not canonical repository data and was deliberately left untouched.
+- Remaining module-level moves require a complete check of static/dynamic imports, BAP dependency collection, tests, service-worker manifest and docs; no additional files are deleted on filename heuristics alone.

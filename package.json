@@ -7,7 +7,7 @@
     "dev": "npm --prefix prototype run dev",
     "check": "npm --prefix prototype run check",
     "test": "cd prototype && for file in ./tests/*.test.js; do node --import ./tests/register-css-module-loader.mjs --test --test-concurrency=1 \"$file\" || exit 1; done",
-    "build": "npm --prefix prototype run build",
+    "build": "node prototype/tools/build-all.mjs",
     "build:apps": "npm --prefix prototype run build:apps",
     "build:system": "npm --prefix prototype run build:system",
     "verify": "npm --prefix prototype run verify",

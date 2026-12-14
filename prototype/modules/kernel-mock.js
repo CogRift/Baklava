@@ -9,6 +9,7 @@ import {
 } from "./permissions-catalog.js?v=0.1.4";
 import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.2";
 import { KernelProcessManager } from "./process-manager.js?v=0.1.8";
+import { validateHostVdomTree } from "./dom/host-compositor.js";
 import { normalizePackageIdentity, normalizeInstallProfileOptions, packageRegistryKey, packageFileRoot, packageDurablePrefix, packageDataRoot, parsePackageDataPath } from "./package-identity.js";
 export { KernelProcessManager };
 
@@ -32,8 +33,8 @@ const INDEPENDENT_START_WINDOW_MS = 60 * 1000;
 // These are real Kernel VFS mount points, not directories inferred from the
 // presence of files. Empty mounts remain visible and navigable to Root.
 const ROOT_VFS_MOUNT_PATHS = Object.freeze([
-  "/boot", "/sys", "/state", "/vdom", "/apps", "/users", "/tmp", "/cache",
-  "/system", "/system/apps", "/vdom/nodes",
+  "/boot", "/sys", "/state", "/dom", "/vdom", "/apps", "/users", "/tmp", "/cache",
+  "/system", "/system/apps", "/vdom/nodes", "/tmp/vdom",
   "/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"
 ]);
 class InstalledAppRegistry extends Map {
@@ -3707,10 +3708,10 @@ export class MockKernel {
     const normalized = normalizeFsPath(path);
     const segments = normalized.split("/").filter(Boolean);
     const first = segments[0];
-    const protectedPath = ["users", "security", "vdom", "packages"].includes(first) ||
+    const protectedPath = ["users", "security", "dom", "vdom", "packages"].includes(first) ||
       (first === "system" &&
         (normalized === "/system/apps" || normalized.startsWith("/system/apps/"))) ||
-      ["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
+      ["/tmp/scoped", "/tmp/dom", "/tmp/vdom", "/cache/scoped", "/cache/raw"].some(prefix =>
         normalized === prefix || normalized.startsWith(prefix + "/")) ||
       (first === "apps" && segments[2] === "staging");
     if (protectedPath) return false;
@@ -3766,8 +3767,8 @@ export class MockKernel {
     if (first === "security") {
       throw new KernelError("ENOENT", "Security mount is hidden in every application namespace");
     }
-    if (first === "vdom" && operation === "write") {
-      throw new KernelError("EACCES", "VDOM writes require the Kernel bridge");
+    if ((first === "dom" || first === "vdom" || normalized.startsWith("/tmp/vdom/")) && operation === "write") {
+      throw new KernelError("EACCES", "DOM/VDOM writes require the Kernel bridge");
     }
     if (first === "cache" && normalized.startsWith("/cache/raw/")) {
       throw new KernelError("EACCES", "Raw cache is Kernel-managed");
@@ -3819,9 +3820,9 @@ export class MockKernel {
     }
 
     const segments = normalized.split("/").filter(Boolean);
-    const protectedSystemPath = ["users", "security", "vdom", "packages"].includes(first) ||
+    const protectedSystemPath = ["users", "security", "dom", "vdom", "packages"].includes(first) ||
       (first === "system" && !normalized.startsWith("/system/apps/")) ||
-      ["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
+      ["/tmp/scoped", "/tmp/dom", "/tmp/vdom", "/cache/scoped", "/cache/raw"].some(prefix =>
         normalized === prefix || normalized.startsWith(prefix + "/")) ||
       (first === "apps" && segments[2] === "staging");
     // Privileged applications without the confirmed Root profile get an
@@ -4379,8 +4380,8 @@ export class MockKernel {
         const name = mount.slice(separator + 1);
         if (!name) continue;
         if (!rootAccess && directory === "/" &&
-            ["users", "security", "vdom", "system", "packages"].includes(name)) continue;
-        if (!rootAccess && directory === "/tmp" && ["scoped", "dom"].includes(name)) continue;
+            ["users", "security", "dom", "vdom", "system", "packages"].includes(name)) continue;
+        if (!rootAccess && directory === "/tmp" && ["scoped", "dom", "vdom"].includes(name)) continue;
         if (!rootAccess && directory === "/cache" && ["scoped", "raw"].includes(name)) continue;
         children.set(name, { name, type: "directory" });
       }
@@ -4392,8 +4393,8 @@ export class MockKernel {
         // Only a confirmed Root session may enumerate the global user, VDOM,
         // package and process-private mount entries. Other profiles retain the
         // deliberately narrow system-root view.
-        if (!rootAccess && directory === "/" && ["users", "security", "vdom", "system", "packages"].includes(name)) continue;
-        if (!rootAccess && directory === "/tmp" && ["scoped", "dom"].includes(name)) continue;
+        if (!rootAccess && directory === "/" && ["users", "security", "dom", "vdom", "system", "packages"].includes(name)) continue;
+        if (!rootAccess && directory === "/tmp" && ["scoped", "dom", "vdom"].includes(name)) continue;
         if (!rootAccess && directory === "/cache" && ["scoped", "raw"].includes(name)) continue;
         const immediate = !rest.includes("/");
         const type = immediate ? (this.#userFsMeta.get(candidate)?.kind || "file") : "directory";
@@ -5649,6 +5650,52 @@ export class MockKernel {
     return this.#startProcessDescriptor(descriptor);
   }
 
+  #vdomStoragePaths(session, nodeId) {
+    const identity = {
+      userUid: session.userUid || session.uid,
+      distribution: session.packageDistribution || (session.uid === "system" ? "system" : "user"),
+      ownerUid: session.packageOwnerUid || (session.uid === "system" ? "system" : session.uid),
+      appId: session.appId
+    };
+    if (!SAFE_ID.test(identity.userUid || "") || !SAFE_ID.test(identity.ownerUid || "") ||
+        !SAFE_ID.test(identity.appId || "") ||
+        !["system", "user"].includes(identity.distribution) ||
+        (identity.distribution === "system" && identity.ownerUid !== "system") ||
+        (identity.distribution === "user" && identity.ownerUid === "system")) {
+      throw new KernelError("EACCES", "VDOM storage requires a complete authenticated package identity");
+    }
+    const root = "/" + identity.userUid + "/" + identity.distribution + "/" +
+      identity.ownerUid + "/" + identity.appId + "/";
+    return {
+      identity,
+      sourcePath: "/dom" + root + nodeId + ".json",
+      livePath: "/tmp/vdom" + root + nodeId + ".json",
+      indexPath: "/vdom/nodes" + root + nodeId + ".json"
+    };
+  }
+
+  async #readVdomStorageRecord(path, schema, identity, nodeId) {
+    let payload;
+    try {
+      payload = JSON.parse(text(await this.#readSystemFsFileForCompare(path)));
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+    if (!payload || payload.schema !== schema || payload.nodeId !== nodeId ||
+        payload.userUid !== identity.userUid || payload.distribution !== identity.distribution ||
+        payload.ownerUid !== identity.ownerUid || payload.appId !== identity.appId ||
+        !Number.isSafeInteger(payload.updatedAt) || !Number.isSafeInteger(payload.createdAt)) {
+      throw new KernelError("E_INTEGRITY", "Persisted DOM/VDOM record identity or schema is invalid");
+    }
+    if (schema === "baklava-vdom-state-v1" &&
+        (!Number.isSafeInteger(payload.revision) || payload.revision < 1)) {
+      throw new KernelError("E_INTEGRITY", "Persisted VDOM revision is invalid");
+    }
+    const normalized = validateHostVdomTree(payload.tree).tree;
+    return { ...payload, tree: normalized };
+  }
+
   async _system(authority, operation, ...args) {
     if (authority !== SYSTEM_AUTHORITY) throw new KernelError("EACCES", "Kernel system service only");
     switch (operation) {
@@ -5702,23 +5749,103 @@ export class MockKernel {
         return true;
       }
       case "vdomCommit": {
-        const [session, nodeId, descriptor] = args;
+        const [session, nodeId, descriptor, options = {}] = args;
         this.#assertSession(session);
-        if (!SAFE_ID.test(nodeId) || !descriptor || typeof descriptor !== "object" || typeof descriptor.tag !== "string") {
-          throw new KernelError("EINVAL", "Invalid VDOM descriptor");
+        if (!SAFE_ID.test(nodeId) || !options || typeof options !== "object" || Array.isArray(options)) {
+          throw new KernelError("EINVAL", "Invalid VDOM commit identity or options");
         }
-        const path = `/vdom/nodes/${session.uid}/${session.appId}/${nodeId}.json`;
-        this.#files.set(path, bytes(JSON.stringify(descriptor)));
-        this.#recordAuditEvent("vdom.commit", session, { nodeId, path });
-        return { path };
+        const normalized = validateHostVdomTree(descriptor).tree;
+        const encodedTree = JSON.stringify(normalized);
+        if (encoder.encode(encodedTree).byteLength > 4 * 1024 * 1024) {
+          throw new KernelError("EFBIG", "VDOM tree exceeds the 4 MiB Kernel limit");
+        }
+        const paths = this.#vdomStoragePaths(session, nodeId);
+        const baseRevision = options.baseRevision ?? 0;
+        if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 ||
+            (options.updateSource !== undefined && typeof options.updateSource !== "boolean")) {
+          throw new KernelError("EINVAL", "Invalid VDOM revision or source update flag");
+        }
+        return this.#withDurableLease("systemfs/locks/tree", async lease => {
+          const current = await this.#readVdomStorageRecord(
+            paths.livePath, "baklava-vdom-state-v1", paths.identity, nodeId
+          );
+          if ((current?.revision ?? 0) !== baseRevision) {
+            throw new KernelError("ESTALE", "VDOM changed since the caller read its base revision");
+          }
+          if (!current && options.updateSource === false) {
+            throw new KernelError("ENOENT", "Cannot patch a VDOM tree before its source has been published");
+          }
+          const now = Date.now();
+          const revision = baseRevision + 1;
+          const stateRecord = {
+            schema: "baklava-vdom-state-v1", ...paths.identity, nodeId, revision,
+            createdAt: current?.createdAt ?? now, updatedAt: now, tree: normalized
+          };
+          const indexRecord = {
+            schema: "baklava-vdom-index-v1", ...paths.identity, nodeId, revision,
+            sourcePath: paths.sourcePath, livePath: paths.livePath, updatedAt: now
+          };
+          const updates = new Map([
+            [paths.livePath, { kind: "file", content: bytes(JSON.stringify(stateRecord)) }],
+            [paths.indexPath, { kind: "file", content: bytes(JSON.stringify(indexRecord)) }]
+          ]);
+          if (options.updateSource !== false) {
+            const sourceRecord = {
+              schema: "baklava-dom-source-v1", ...paths.identity, nodeId,
+              createdAt: current?.createdAt ?? now, updatedAt: now, tree: normalized
+            };
+            updates.set(paths.sourcePath, {
+              kind: "file", content: bytes(JSON.stringify(sourceRecord))
+            });
+          }
+          await this.#persistSystemFsUpdates(session, updates, lease);
+          this.#recordAuditEvent("vdom.commit", session, {
+            nodeId, path: paths.indexPath,
+            sourcePath: options.updateSource === false ? null : paths.sourcePath,
+            livePath: paths.livePath, revision,
+            nodes: validateHostVdomTree(normalized).stats.nodes
+          });
+          return {
+            path: paths.indexPath, sourcePath: paths.sourcePath, livePath: paths.livePath,
+            revision, committed: true, durable: this.#durableStore?.persistent === true
+          };
+        }, 30000);
+      }
+      case "vdomReadState": {
+        const [session, nodeId] = args;
+        this.#assertSession(session);
+        if (!SAFE_ID.test(nodeId)) throw new KernelError("EINVAL", "Invalid VDOM node id");
+        const paths = this.#vdomStoragePaths(session, nodeId);
+        const record = await this.#readVdomStorageRecord(
+          paths.livePath, "baklava-vdom-state-v1", paths.identity, nodeId
+        );
+        if (!record) throw new KernelError("ENOENT", "VDOM state does not exist");
+        return {
+          tree: record.tree, revision: record.revision, updatedAt: record.updatedAt,
+          sourcePath: paths.sourcePath, livePath: paths.livePath
+        };
       }
       case "vdomRead": {
         const [session, nodeId] = args;
         this.#assertSession(session);
-        const path = `/vdom/nodes/${session.uid}/${session.appId}/${nodeId}.json`;
-        const value = this.#files.get(path);
-        if (!value) throw new KernelError("ENOENT");
-        return JSON.parse(text(value));
+        if (!SAFE_ID.test(nodeId)) throw new KernelError("EINVAL", "Invalid VDOM node id");
+        const paths = this.#vdomStoragePaths(session, nodeId);
+        const record = await this.#readVdomStorageRecord(
+          paths.livePath, "baklava-vdom-state-v1", paths.identity, nodeId
+        );
+        if (!record) throw new KernelError("ENOENT", "VDOM state does not exist");
+        return record.tree;
+      }
+      case "vdomReadSource": {
+        const [session, nodeId] = args;
+        this.#assertSession(session);
+        if (!SAFE_ID.test(nodeId)) throw new KernelError("EINVAL", "Invalid DOM node id");
+        const paths = this.#vdomStoragePaths(session, nodeId);
+        const record = await this.#readVdomStorageRecord(
+          paths.sourcePath, "baklava-dom-source-v1", paths.identity, nodeId
+        );
+        if (!record) throw new KernelError("ENOENT", "Source DOM does not exist");
+        return record.tree;
       }
       case "visualGraphRead": {
         return await this.#readVisualGraphState();
@@ -7520,8 +7647,10 @@ export function createKernelHarness(options = {}) {
     processWorkFinish: (session, ticket) => kernel._system(SYSTEM_AUTHORITY, "processWorkFinish", session, ticket),
     cacheIntegrityFailure: (key, expected, actual) => kernel._system(SYSTEM_AUTHORITY, "cacheIntegrityFailure", key, expected, actual),
     compiledIntegrityFailure: (key, reason) => kernel._system(SYSTEM_AUTHORITY, "compiledIntegrityFailure", key, reason),
-    vdomCommit: (session, nodeId, descriptor) => kernel._system(SYSTEM_AUTHORITY, "vdomCommit", session, nodeId, descriptor),
+    vdomCommit: (session, nodeId, descriptor, options) => kernel._system(SYSTEM_AUTHORITY, "vdomCommit", session, nodeId, descriptor, options),
     vdomRead: (session, nodeId) => kernel._system(SYSTEM_AUTHORITY, "vdomRead", session, nodeId),
+    vdomReadState: (session, nodeId) => kernel._system(SYSTEM_AUTHORITY, "vdomReadState", session, nodeId),
+    vdomReadSource: (session, nodeId) => kernel._system(SYSTEM_AUTHORITY, "vdomReadSource", session, nodeId),
     cachePut: (sha, value) => kernel._system(SYSTEM_AUTHORITY, "cachePut", sha, value),
     cacheRead: sha => kernel._system(SYSTEM_AUTHORITY, "cacheRead", sha),
     cacheIndexSet: (keyHash, sha) => kernel._system(SYSTEM_AUTHORITY, "cacheIndexSet", keyHash, sha),

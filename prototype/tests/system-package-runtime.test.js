@@ -96,7 +96,7 @@ test("signed Resource Monitor BAP contains its Worker entry and isolated polling
   const ui = new TextDecoder().decode(archive.entries.get(uiPath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.process-monitor");
-  assert.equal(manifest.version, "0.2.5");
+  assert.equal(manifest.version, "0.2.6");
   assert.equal(manifest.system.workerEntry, workerEntryPath);
   assert.ok(workerEntry.includes("runResourceMonitorWorker as run"));
   assert.ok(worker.includes("createResourceMonitorWorkerModel"));
@@ -387,10 +387,10 @@ test("signed UX Service BAP ships the adaptive split layout and pointer-resize f
   const manifest = JSON.parse(new TextDecoder().decode(archive.entries.get("manifest.json")));
   const layouts = new TextDecoder().decode(archive.entries.get("code/modules/ux-layouts.js") || new Uint8Array());
   assert.equal(manifest.id, "com.system.ux");
-  assert.equal(manifest.version, "0.1.8");
+  assert.equal(manifest.version, "0.1.9");
   assert.ok(layouts.includes('element.style.height = "100%"'));
   assert.ok(layouts.includes('applyRatio(vertical ?'));
   assert.ok(layouts.includes('column-gap:var(--ux-gap)'));
   const catalogue = JSON.parse(await readFile(new URL("../packages/system/index.json", import.meta.url), "utf8"));
-  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.8");
+  assert.equal(catalogue.packages.find(item => item.id === "com.system.ux")?.version, "0.1.9");
 });

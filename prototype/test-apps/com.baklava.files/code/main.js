@@ -101,7 +101,7 @@ export async function mount(root, { core, session }) {
         <div class="files-header-actions">
           <button class="files-icon-button" data-action="refresh" title="Refresh" aria-label="Refresh">↻</button>
           <span class="files-header-divider"></span>
-          <span class="files-storage-label">VFS / USER</span>
+          <span class="files-storage-label" data-ui="storageMode">VFS / USER</span>
         </div>
       </header>
       <div class="files-session-banner" data-ui="sessionBanner" role="alert" hidden></div>
@@ -171,7 +171,7 @@ export async function mount(root, { core, session }) {
   const q = selector => appRoot.querySelector(selector);
   for (const [key, selector] of Object.entries({
     title:'[data-ui="title"]', subtitle:'[data-ui="subtitle"]', sessionBanner:'[data-ui="sessionBanner"]',
-    locationsLabel:'[data-ui="locationsLabel"]',
+    locationsLabel:'[data-ui="locationsLabel"]', storageMode:'[data-ui="storageMode"]',
     isolationNote:'[data-ui="isolationNote"]', columnName:'[data-ui="columnName"]',
     columnType:'[data-ui="columnType"]', columnSize:'[data-ui="columnSize"]',
     homeLocation:'[data-ui="homeLocation"]',
@@ -447,10 +447,12 @@ export async function mount(root, { core, session }) {
       // Root includes the system read view even if a future profile omits the
       // separate read grant from its effective permission set.
       systemReadGranted = systemReadGranted || rootFilesystemAccess;
+      if (ui.storageMode) ui.storageMode.textContent = rootFilesystemAccess ? "VFS / ROOT" : "VFS / USER";
     } catch {
       systemReadGranted = false;
       systemWriteGranted = false;
       rootFilesystemAccess = false;
+      if (ui.storageMode) ui.storageMode.textContent = "VFS / USER";
     }
     if (!disposed) {
       syncSystemLocationVisibility();

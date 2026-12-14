@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-14T15:49:08.395Z",
+  "generatedAt": "2026-12-14T20:19:17.415Z",
   "packages": [
     {
       "id": "com.system.animation",
@@ -17,7 +17,7 @@
       "name": "Application Manager Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "com.system.app-manager.bap",
       "url": "./com.system.app-manager.bap",
       "systemPackage": true
@@ -127,7 +127,7 @@
       "name": "Resource Monitor",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "filename": "com.system.process-monitor.bap",
       "url": "./com.system.process-monitor.bap",
       "systemPackage": true
@@ -167,7 +167,7 @@
       "name": "UX Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "system",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "filename": "com.system.ux.bap",
       "url": "./com.system.ux.bap",
       "systemPackage": true

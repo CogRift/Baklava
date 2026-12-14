@@ -1,15 +1,17 @@
-const CACHE_NAME = "baklava-static-v2";
+const CACHE_NAME = "baklava-static-v3";
 const APP_BASE_URL = new URL(self.registration.scope);
 const APP_BASE_PATH = APP_BASE_URL.pathname;
+const OFFLINE_MANIFEST = "./prototype/runtime/offline-assets.json?v=1";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./prototype/runtime/host-entry-loader.js?v=0.2.0",
-  "./prototype/runtime/module-loader.js?v=0.1.0",
+  "./prototype/runtime/module-loader.js?v=0.1.2",
   "./prototype/runtime/host-entry.js?v=0.1.0",
   "./prototype/runtime/boot-screen.js",
   "./prototype/runtime/runtime-notice.js",
   "./prototype/runtime/desktop.js?v=0.9.97",
+  "./prototype/runtime/offline-assets.json?v=1",
   "./prototype/web/favicon.svg",
   "./prototype/vendor/nacl-fast.min.js?v=1",
   "./prototype/web/fragments/first-boot.html",
@@ -29,11 +31,13 @@ const CACHEABLE_PREFIXES = [
   "vendor/"
 ];
 const MAX_CACHE_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_OFFLINE_ASSETS = 4096;
+const PRECACHE_BATCH_SIZE = 12;
 
 function cacheKeyFor(url) {
   const key = new URL(url.href);
-  // Only the explicit asset version is a cache-busting parameter. Preserve
-  // every other query parameter because it may select distinct module data.
+  // Only the explicit asset version is cache-busting. Preserve functional
+  // query parameters because they may select distinct module or data content.
   key.searchParams.delete("v");
   key.hash = "";
   return key.href;
@@ -46,8 +50,8 @@ function isCacheableRequest(request, url) {
   const relativePath = path.slice(APP_BASE_PATH.length);
   if (relativePath === "" || relativePath === "index.html" || relativePath === "web/index.html") return true;
   if (!CACHEABLE_PREFIXES.some(prefix => relativePath.startsWith(prefix))) return false;
-  // Signed BAP archives are handled by the package installer/cache and must
-  // not be duplicated in the browser's static-module cache.
+  // Signed BAP archives are cached by the verified package store, not duplicated
+  // in Cache Storage as unverified static responses.
   if (/\.(?:bap|zip)$/i.test(path)) return false;
   if (/\/packages\/(?:releases|system)\//.test(path)) return false;
   return true;
@@ -107,17 +111,51 @@ async function networkFirst(request) {
   return response;
 }
 
+async function fetchPrecacheAsset(cache, asset) {
+  if (typeof asset !== "string" || !asset.startsWith("./") ||
+      asset.startsWith("../") || asset.includes("/../") || asset.startsWith("//")) {
+    throw new Error("Baklava offline manifest contains an invalid asset path");
+  }
+  const url = new URL(asset, APP_BASE_URL);
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(APP_BASE_PATH)) {
+    throw new Error("Baklava offline asset escapes the application origin or scope");
+  }
+  const response = await fetch(new Request(url.href, { cache: "no-cache" }));
+  if (!response.ok || response.type === "opaque" || response.status === 206) {
+    throw new Error(`Baklava offline precache failed: ${url.pathname} (${response.status})`);
+  }
+  const length = Number(response.headers.get("content-length") || 0);
+  if (length > MAX_CACHE_ENTRY_BYTES) {
+    throw new Error(`Baklava offline asset exceeds the per-file cache limit: ${url.pathname}`);
+  }
+  await cache.put(cacheKeyFor(url), response);
+}
+
 async function precacheShell(cache) {
-  await Promise.all(SHELL_ASSETS.map(async asset => {
-    const url = new URL(asset, APP_BASE_URL);
-    const response = await fetch(new Request(url.href, { cache: "no-cache" }));
-    if (!response.ok || response.type === "opaque") {
-      throw new Error(`Baklava shell precache failed: ${url.pathname} (${response.status})`);
-    }
-    // Store under the same query-free key used by runtime fetch lookups.
-    // This lets ?v=... URLs share one last-known-good offline copy.
-    await cache.put(cacheKeyFor(url), response);
-  }));
+  await Promise.all(SHELL_ASSETS.map(asset => fetchPrecacheAsset(cache, asset)));
+
+  const manifestUrl = new URL(OFFLINE_MANIFEST, APP_BASE_URL);
+  const manifestResponse = await fetch(new Request(manifestUrl.href, { cache: "no-cache" }));
+  if (!manifestResponse.ok || manifestResponse.type === "opaque") {
+    throw new Error(`Baklava offline asset manifest is unavailable (${manifestResponse.status})`);
+  }
+  const manifest = await manifestResponse.json();
+  if (manifest?.schema !== "baklava-offline-assets-v1" ||
+      manifest.version !== 1 || !Array.isArray(manifest.assets) ||
+      manifest.assets.length > MAX_OFFLINE_ASSETS) {
+    throw new Error("Baklava offline asset manifest failed schema validation");
+  }
+
+  // Bound concurrent requests: a phone must not open hundreds of network
+  // connections just to prepare the offline runtime cache.
+  if (manifest.assets.some(asset => typeof asset !== "string" || !asset.startsWith("./prototype/") ||
+      asset.startsWith("../") || asset.includes("/../"))) {
+    throw new Error("Baklava offline manifest contains an asset outside the prototype scope");
+  }
+  for (let offset = 0; offset < manifest.assets.length; offset += PRECACHE_BATCH_SIZE) {
+    const batch = manifest.assets.slice(offset, offset + PRECACHE_BATCH_SIZE);
+    await Promise.all(batch.map(asset => fetchPrecacheAsset(cache, asset)));
+  }
 }
 
 self.addEventListener("install", event => {

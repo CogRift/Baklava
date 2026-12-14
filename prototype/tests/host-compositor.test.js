@@ -4,7 +4,7 @@ import {
   createHostCompositor,
   validateHostVdomTree,
   HOST_COMPOSITOR_PROTOCOL
-} from "../modules/host-compositor.js";
+} from "../modules/dom/host-compositor.js";
 
 class FakeNode {
   constructor(nodeType, nodeName) {

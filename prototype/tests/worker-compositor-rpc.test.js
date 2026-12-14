@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   createWorkerCompositorRpc,
   WORKER_COMPOSITOR_PROTOCOL
-} from "../modules/worker-compositor-rpc.js";
+} from "../modules/dom/worker-compositor-rpc.js";
 
 function fixture(options = {}) {
   const sent = [];
