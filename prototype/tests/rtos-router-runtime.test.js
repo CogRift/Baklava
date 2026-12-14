@@ -494,13 +494,21 @@ test("stale multi-route generation commit is rejected before any route is partia
     workerFactory: () => {
       const worker = new EventEmitter();
       worker.postMessage = message => {
-        if (message?.type !== "BOOT") return;
-        queueMicrotask(() => worker.emit("message", {
-          type: "READY",
-          routePath: message.routePath,
-          generation: message.generation,
-          abi: 1
-        }));
+        if (message?.type === "BOOT") {
+          queueMicrotask(() => worker.emit("message", {
+            type: "READY",
+            routePath: message.routePath,
+            generation: message.generation,
+            abi: 1
+          }));
+        } else if (message?.type === "PREPARE_GENERATION") {
+          queueMicrotask(() => worker.emit("message", {
+            type: "GENERATION_READY",
+            routePath: message.routePath,
+            generation: message.generation,
+            abi: 1
+          }));
+        }
       };
       worker.terminate = () => {};
       return worker;
@@ -524,22 +532,33 @@ test("stale multi-route generation commit is rejected before any route is partia
   assert.equal(runtime.status(session).staged, 0);
 });
 
-test("Router generation staging bounds concurrent WASM Worker boots", async t => {
+test("Router generation publication reuses active route Workers and stages bounded WASM modules", async t => {
   const env = createPrototypeEnvironment({ documentRef: null });
-  let booting = 0;
-  let maxBooting = 0;
+  let created = 0;
+  let staging = 0;
+  let maxStaging = 0;
   class MockWorker extends EventEmitter {
+    constructor() {
+      super();
+      created += 1;
+    }
     postMessage(message) {
-      if (message.type !== "BOOT") return;
-      booting += 1;
-      maxBooting = Math.max(maxBooting, booting);
-      setTimeout(() => {
-        booting -= 1;
-        this.emit("message", {
+      if (message.type === "BOOT") {
+        queueMicrotask(() => this.emit("message", {
           type: "READY", routePath: message.routePath,
           generation: message.generation, abi: 1
-        });
-      }, 5);
+        }));
+      } else if (message.type === "PREPARE_GENERATION") {
+        staging += 1;
+        maxStaging = Math.max(maxStaging, staging);
+        setTimeout(() => {
+          staging -= 1;
+          this.emit("message", {
+            type: "GENERATION_READY", routePath: message.routePath,
+            generation: message.generation, abi: 1
+          });
+        }, 5);
+      }
     }
     terminate() {}
   }
@@ -551,19 +570,30 @@ test("Router generation staging bounds concurrent WASM Worker boots", async t =>
     maxConcurrentBoots: 2
   });
   t.after(() => runtime.dispose());
-  const session = env.kernel.createSession({ appId: "com.test.rtos-boot-pool", uid: "u1" });
+  const session = env.kernel.createSession({ appId: "com.test.rtos-worker-reuse", uid: "u1" });
   const paths = Array.from({ length: 10 }, (_, index) => ({
     routePath: "test.route" + index,
     capability: "test.route" + index,
     generation: 1
   }));
   await Promise.all(paths.map(options => runtime.startPath(session, options)));
-  maxBooting = 0;
-  const transaction = await runtime.prepareGeneration(2, { activePaths: paths.map(item => item.routePath) });
-  assert.equal(maxBooting <= 2, true, "generation preparation must not start every Worker at once");
+  const workerCountBefore = created;
+  const threadIdsBefore = runtime.status(session).threads.map(thread => thread.id);
+
+  const transaction = await runtime.prepareGeneration(2, {
+    activePaths: paths.map(item => item.routePath)
+  });
+  assert.equal(created, workerCountBefore,
+    "publishing a new graph generation must not create another Worker for an unchanged route");
+  assert.equal(maxStaging <= 2, true,
+    "WASM generation staging must respect the bounded staging window");
   transaction.commit();
-  assert.equal(runtime.status().threads.length, 10);
-  assert.equal(runtime.status().threads.every(thread => thread.generation === 2 && thread.state === "ready"), true);
+
+  const active = runtime.status(session).threads;
+  assert.equal(active.length, 10);
+  assert.equal(active.every(thread => thread.generation === 2 && thread.state === "ready"), true);
+  assert.deepEqual(active.map(thread => thread.id), threadIdsBefore,
+    "the same route Worker instances must survive graph publication");
 });
 
 test("RTOS generation cache is signed and a rebuilt artifact reports its cache state", async t => {
@@ -634,7 +664,7 @@ test("Kernel-owned Router refuses RTOS startup without system authority or a pat
   await assert.rejects(env.router.startRtosPath(system, "ui.design"), error => error.code === "EACCES");
 });
 
-test("Kernel Router generation replacement waits for the old RTOS Worker to drain", async t => {
+test("Kernel Router reuses the active Worker while the old graph generation drains", async t => {
   const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: Worker });
   t.after(() => env.rtosRuntime?.dispose());
   const session = env.kernel.createSession({ appId: "com.system.design", uid: "system" });
@@ -670,6 +700,8 @@ test("Kernel Router generation replacement waits for the old RTOS Worker to drai
     if (next?.generation > oldThread.generation) break;
   }
   assert.ok(next && next.generation > oldThread.generation);
+  assert.equal(next.id, oldThread.id,
+    "publishing a replacement handler while the route is busy must reuse its Worker rather than fetching its entrypoint again");
   assert.ok(env.router.status().retiredGraphs >= 1);
 
   const newResult = await env.router.dispatchRtosPath(session, "ui.design", { phase: "new" });
@@ -749,7 +781,25 @@ test("Router graph and Worker generation roll back together when a staged Worker
       this.terminated = false;
     }
     postMessage(message) {
-      if (message.type === "BOOT") {
+      if (message.type === "PREPARE_GENERATION") {
+        queueMicrotask(() => {
+          if (message.generation === failGeneration) {
+            this.emit("message", {
+              type: "GENERATION_FAILED",
+              routePath: message.routePath,
+              generation: message.generation,
+              error: { code: "E_COMPILE", message: "simulated WASM generation staging failure" }
+            });
+          } else {
+            this.emit("message", {
+              type: "GENERATION_READY",
+              routePath: message.routePath,
+              generation: message.generation,
+              abi: 1
+            });
+          }
+        });
+      } else if (message.type === "BOOT") {
         queueMicrotask(() => {
           if (this.descriptor.generation === failGeneration) {
             this.emit("message", {

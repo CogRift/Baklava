@@ -15,6 +15,9 @@ if (typeof self !== "undefined") {
 
 let moduleInstance = null;
 let routeMetadata = null;
+let stagedModuleInstance = null;
+let stagedRouteMetadata = null;
+let generationPreparationToken = 0;
 let closed = false;
 const pending = new Map();
 
@@ -30,52 +33,58 @@ function sendError(id, error) {
   });
 }
 
+async function createRouterModule(message) {
+  const bytes = message.wasm instanceof Uint8Array
+    ? message.wasm
+    : new Uint8Array(message.wasm);
+  const module = await WebAssembly.compile(bytes);
+  const imports = WebAssembly.Module.imports(module);
+  const custom = WebAssembly.Module.customSections(module, "baklava.route");
+  if (imports.length !== 1 || imports[0].module !== "kernel" ||
+      imports[0].name !== "ipc" || imports[0].kind !== "function" || custom.length !== 1) {
+    throw Object.assign(new Error("WASM RTOS ABI is not allowlisted"), { code: "EABI" });
+  }
+
+  const metadata = JSON.parse(decoder.decode(custom[0]));
+  if (metadata.routePath !== message.routePath ||
+      metadata.generation !== message.generation ||
+      metadata.capability !== message.capability) {
+    throw Object.assign(new Error("WASM route metadata does not match the boot envelope"), { code: "EINTEGRITY" });
+  }
+
+  let instance;
+  const importsObject = {
+    kernel: {
+      ipc(pointer, length) {
+        if (!instance) throw new Error("WASM instance is not initialized");
+        if (!Number.isInteger(pointer) || !Number.isInteger(length) ||
+            pointer < 0 || length < 1 || length > metadata.maxPayloadBytes ||
+            pointer + length > instance.exports.memory.buffer.byteLength) {
+          throw Object.assign(new Error("WASM IPC memory range is invalid"), { code: "EINVAL" });
+        }
+        const envelope = decodeRtosEnvelope(decoder.decode(
+          new Uint8Array(instance.exports.memory.buffer, pointer, length)
+        ));
+        if (envelope.routePath !== metadata.routePath ||
+            envelope.generation !== metadata.generation ||
+            envelope.capability !== metadata.capability ||
+            !Number.isSafeInteger(envelope.callId)) {
+          throw Object.assign(new Error("WASM IPC envelope does not match route metadata"), { code: "EACCES" });
+        }
+        post({ type: "KERNEL_IPC", ...envelope });
+        return 0;
+      }
+    }
+  };
+  instance = await WebAssembly.instantiate(module, importsObject);
+  return { instance, metadata };
+}
+
 async function boot(message) {
   try {
-    const bytes = message.wasm instanceof Uint8Array
-      ? message.wasm
-      : new Uint8Array(message.wasm);
-    const module = await WebAssembly.compile(bytes);
-    const imports = WebAssembly.Module.imports(module);
-    const custom = WebAssembly.Module.customSections(module, "baklava.route");
-    if (imports.length !== 1 || imports[0].module !== "kernel" ||
-        imports[0].name !== "ipc" || imports[0].kind !== "function" || custom.length !== 1) {
-      throw Object.assign(new Error("WASM RTOS ABI is not allowlisted"), { code: "EABI" });
-    }
-
-    routeMetadata = JSON.parse(decoder.decode(custom[0]));
-    if (routeMetadata.routePath !== message.routePath ||
-        routeMetadata.generation !== message.generation ||
-        routeMetadata.capability !== message.capability) {
-      throw Object.assign(new Error("WASM route metadata does not match the boot envelope"), { code: "EINTEGRITY" });
-    }
-
-    let instance;
-    const importsObject = {
-      kernel: {
-        ipc(pointer, length) {
-          if (!instance) throw new Error("WASM instance is not initialized");
-          if (!Number.isInteger(pointer) || !Number.isInteger(length) ||
-              pointer < 0 || length < 1 || length > routeMetadata.maxPayloadBytes ||
-              pointer + length > instance.exports.memory.buffer.byteLength) {
-            throw Object.assign(new Error("WASM IPC memory range is invalid"), { code: "EINVAL" });
-          }
-          const envelope = decodeRtosEnvelope(decoder.decode(
-            new Uint8Array(instance.exports.memory.buffer, pointer, length)
-          ));
-          if (envelope.routePath !== routeMetadata.routePath ||
-              envelope.generation !== routeMetadata.generation ||
-              envelope.capability !== routeMetadata.capability ||
-              !Number.isSafeInteger(envelope.callId)) {
-            throw Object.assign(new Error("WASM IPC envelope does not match route metadata"), { code: "EACCES" });
-          }
-          post({ type: "KERNEL_IPC", ...envelope });
-          return 0;
-        }
-      }
-    };
-    instance = await WebAssembly.instantiate(module, importsObject);
-    moduleInstance = instance;
+    const prepared = await createRouterModule(message);
+    moduleInstance = prepared.instance;
+    routeMetadata = prepared.metadata;
     post({
       type: "READY",
       routePath: routeMetadata.routePath,
@@ -85,6 +94,44 @@ async function boot(message) {
   } catch (error) {
     post({
       type: "BOOT_FAILED",
+      error: {
+        code: error?.code || "EWORKER",
+        message: String(error?.message || error).slice(0, 2000)
+      }
+    });
+  }
+}
+
+async function prepareGeneration(message) {
+  const token = ++generationPreparationToken;
+  try {
+    if (!moduleInstance || !routeMetadata || closed) {
+      throw Object.assign(new Error("Router thread is not ready for generation staging"), { code: "ESTALE" });
+    }
+    if (stagedModuleInstance || stagedRouteMetadata) {
+      throw Object.assign(new Error("A Router generation is already staged"), { code: "EBUSY" });
+    }
+    const prepared = await createRouterModule(message);
+    if (token !== generationPreparationToken || closed) return;
+    if (prepared.metadata.routePath !== routeMetadata.routePath ||
+        prepared.metadata.capability !== routeMetadata.capability ||
+        prepared.metadata.generation <= routeMetadata.generation) {
+      throw Object.assign(new Error("Staged Router generation does not match the active thread"), { code: "ESTALE" });
+    }
+    stagedModuleInstance = prepared.instance;
+    stagedRouteMetadata = prepared.metadata;
+    post({
+      type: "GENERATION_READY",
+      routePath: stagedRouteMetadata.routePath,
+      generation: stagedRouteMetadata.generation,
+      abi: 1
+    });
+  } catch (error) {
+    if (token !== generationPreparationToken || closed) return;
+    post({
+      type: "GENERATION_FAILED",
+      routePath: routeMetadata?.routePath || message.routePath,
+      generation: message.generation,
       error: {
         code: error?.code || "EWORKER",
         message: String(error?.message || error).slice(0, 2000)
@@ -146,6 +193,31 @@ function receive(message) {
       return;
     }
     void boot(message);
+  } else if (message.type === "PREPARE_GENERATION") {
+    void prepareGeneration(message);
+  } else if (message.type === "COMMIT_GENERATION") {
+    if (!stagedModuleInstance || !stagedRouteMetadata ||
+        stagedRouteMetadata.generation !== message.generation ||
+        stagedRouteMetadata.routePath !== routeMetadata?.routePath) {
+      post({
+        type: "GENERATION_COMMIT_FAILED",
+        generation: message.generation,
+        error: { code: "ESTALE", message: "No matching Router generation is staged" }
+      });
+      return;
+    }
+    generationPreparationToken += 1;
+    moduleInstance = stagedModuleInstance;
+    routeMetadata = stagedRouteMetadata;
+    stagedModuleInstance = null;
+    stagedRouteMetadata = null;
+    post({ type: "GENERATION_COMMITTED", routePath: routeMetadata.routePath, generation: routeMetadata.generation });
+  } else if (message.type === "ROLLBACK_GENERATION") {
+    generationPreparationToken += 1;
+    if (stagedRouteMetadata?.generation === message.generation) {
+      stagedModuleInstance = null;
+      stagedRouteMetadata = null;
+    }
   } else if (message.type === "DISPATCH") {
     void dispatch(message);
   } else if (message.type === "CANCEL") {
@@ -167,6 +239,9 @@ function receive(message) {
     }));
   } else if (message.type === "CLOSE") {
     closed = true;
+    generationPreparationToken += 1;
+    stagedModuleInstance = null;
+    stagedRouteMetadata = null;
     for (const call of pending.values()) {
       call.reject(Object.assign(new Error("Router thread stopped"), { code: "ESTALE" }));
     }
