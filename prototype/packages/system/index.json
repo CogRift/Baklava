@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-13T20:54:29.632Z",
+  "generatedAt": "2026-12-14T15:49:08.395Z",
   "packages": [
     {
       "id": "com.system.animation",
@@ -134,10 +134,10 @@
     },
     {
       "id": "com.system.root",
-      "name": "Root",
+      "name": "Reset",
       "description": "Подписанный системный компонент Baklava",
-      "category": "development",
-      "version": "0.1.0",
+      "category": "system",
+      "version": "0.1.1",
       "filename": "com.system.root.bap",
       "url": "./com.system.root.bap",
       "systemPackage": true

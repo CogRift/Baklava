@@ -150,6 +150,10 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(rootConsolePackage?.version, "0.2.6");
   assert.equal(rootConsolePackage?.system?.workerEntry, "code/worker.js",
     "Root Console command source must be shipped as a signed system Worker entry");
+  const resetPackage = packages.find(item => item.id === "com.system.root");
+  assert.equal(resetPackage?.name, "Reset");
+  assert.equal(resetPackage?.version, "0.1.1");
+  assert.equal(resetPackage?.desktop, true);
   const volumePackage = packages.find(item => item.id === "com.system.volume");
   assert.equal(volumePackage?.version, "0.1.8");
   assert.equal(volumePackage?.system?.uiExport, "mountVolumePanel");

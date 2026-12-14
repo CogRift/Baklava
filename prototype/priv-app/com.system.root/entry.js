@@ -1,31 +1,31 @@
 import { ensureSystemPermissions } from "../../modules/system-permissions.js";
 import { Button, Card, Column, Row, Text, TopAppBar } from "../../modules/semantic-components.js";
 
-/** Debug-only privileged system Activity for a confirmed factory reset. */
+/** Privileged system Activity for the destructive Reset operation. */
 export async function mountRootResetDialog(root, { core, session, finishActivity }) {
   if (!root || !core?.design || !core?.rootConsole ||
       typeof finishActivity !== "function" || !session) {
-    throw new TypeError("Root requires the trusted system Core, Design API, dialog lifecycle and session");
+    throw new TypeError("Reset requires the trusted system Core, Design API, dialog lifecycle and session");
   }
   await ensureSystemPermissions(core, session, ["ui.design"]);
 
   const state = { busy: false, error: "" };
   const buildTree = () => Column([
-    TopAppBar({ title: "Root" }),
+    TopAppBar({ title: "Reset" }),
     Card({
-      title: "Полный сброс системы",
-      subtitle: "Отладочное системное приложение",
-      body: "Будут удалены все пользовательские файлы и данные, установленные приложения, сохранённое состояние ядра, настройки и разрешения. После очистки Baklava перезапустится в чистом состоянии первого запуска."
+      title: "Reset",
+      subtitle: "Полная очистка Baklava",
+      body: "Будут удалены все пользовательские файлы и данные Baklava, приложения, состояние ядра, ключи, разрешения, настройки и локальные данные сайта в браузере: IndexedDB, Local/Session Storage, Cache Storage, Service Workers, OPFS и доступные сайту cookies. Серверные файлы сайта и подписанный базовый образ сохраняются, чтобы система могла загрузиться заново. После очистки произойдёт немедленный перезапуск в состояние первого запуска."
     }, [
       Text({
-        value: "Действие необратимо. Продолжить?",
+        value: "Все локальные данные будут удалены без возможности восстановления. Продолжить?",
         tone: "warning",
         size: "small"
       }),
       Row([
         Button({
-          label: state.busy ? "Выполняется…" : "Сбросить систему",
-          action: "factory-reset",
+          label: state.busy ? "Resetting…" : "Reset",
+          action: "reset",
           variant: "filled",
           colorToken: "md.sys.color.error",
           onColorToken: "md.sys.color.onError",
@@ -55,7 +55,7 @@ export async function mountRootResetDialog(root, { core, session, finishActivity
       await finishActivity(null);
       return;
     }
-    if (button.dataset.action !== "factory-reset") return;
+    if (button.dataset.action !== "reset") return;
     state.busy = true;
     state.error = "";
     await render();
@@ -63,7 +63,7 @@ export async function mountRootResetDialog(root, { core, session, finishActivity
       await core.rootConsole.reset(session, { confirmed: true });
     } catch (error) {
       state.busy = false;
-      state.error = "Сброс не выполнен: " + String(error?.message || error);
+      state.error = "Reset не выполнен: " + String(error?.message || error);
       await render();
     }
   };

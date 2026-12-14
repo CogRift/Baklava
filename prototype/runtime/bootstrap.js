@@ -24,6 +24,7 @@ import { UiDesignPipeline } from "../modules/ui-design.js?v=0.9.19";
 import { SystemInstaller } from "../modules/system-installer.js?v=0.1.2";
 import { WindowManager } from "../modules/window-manager.js?v=0.8.18";
 import { LocalizationClient } from "../modules/localization.js";
+import { clearBrowserOriginData, navigateToFreshBoot } from "../modules/origin-data-reset.js";
 
 export function createPrototypeEnvironment({
   platformAnchor = false, documentRef = globalThis.document,
@@ -300,17 +301,16 @@ export function createPrototypeEnvironment({
     },
     resetSystemState: async () => {
       const archiveCache = createSystemPackageArchiveCache();
-      if (archiveCache?.clear) await archiveCache.clear();
+      if (typeof archiveCache?.clear !== "function") {
+        throw Object.assign(new Error("System package archive cache cannot be cleared"), { code: "ENOSYS" });
+      }
+      await archiveCache.clear();
       if (typeof durableStore.clearAll !== "function") {
-        throw Object.assign(new Error("Durable store does not support a complete factory reset"), { code: "ENOSYS" });
+        throw Object.assign(new Error("Durable store does not support a complete reset"), { code: "ENOSYS" });
       }
       await durableStore.clearAll();
-      // Local and session storage currently hold only shell preferences, but a
-      // factory reset must not preserve even those user-owned values.
-      try { globalThis.localStorage?.clear?.(); } catch {}
-      try { globalThis.sessionStorage?.clear?.(); } catch {}
-      const location = globalThis.location;
-      if (typeof location?.reload === "function") location.reload();
+      await clearBrowserOriginData({ globalRef: globalThis });
+      navigateToFreshBoot(globalThis);
     }
   });
   return Object.freeze({

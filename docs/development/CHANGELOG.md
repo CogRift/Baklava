@@ -1,3 +1,16 @@
+## 2026-12-14 — complete site-origin Reset
+
+### Fixed
+- Renamed the signed `com.system.root` recovery application and destructive action to **Reset**; the action identifier is `reset`.
+- Expanded reset from Kernel durable-state and package-cache cleanup to all browser-managed site-origin stores: Local/Session Storage, every enumerable IndexedDB database, Cache Storage, Service Worker registrations, OPFS entries and accessible cookies. Cleanup is fail-closed; a blocked or failed store prevents the reboot.
+- After successful cleanup, immediately replace the current URL with a cache-busted site entry URL and start clean first-boot provisioning. Deployment-hosted files and signed base-image sources remain trusted bootstrap inputs and are fetched again.
+- Added targeted tests for origin cleanup, blocked IndexedDB and immediate cache-busted navigation; added a signed Reset package catalogue regression assertion.
+
+### Verification
+- Origin reset regression tests: **3/3 passed**, including blocked IndexedDB and immediate cache-busted navigation.
+- `npm run check` passed; System BAP bootstrap suite: **8/8 passed**; Root/System authorization suite: **4/4 passed**.
+- `npm run build:system` rebuilt and signed `com.system.root` **0.1.1**; `npm run verify:packages` verified **67/67 Ed25519-signed BAP archives**; `git diff --check` passed.
+
 ## 2026-12-13 — hierarchical CPU reservations and soft Worker scheduling
 
 ### Fixed
