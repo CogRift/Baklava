@@ -9,7 +9,7 @@ test("repository root entrypoint supports root and project-site deployment paths
   const bootstrap = await read("../runtime/host-entry-loader.js");
   assert.match(html, /<main id="baklava-root"/);
   assert.ok(html.includes('href="./prototype/web/favicon.svg"'));
-  assert.ok(html.includes('src="./prototype/runtime/host-entry-loader.js?v=0.2.1"'));
+  assert.ok(html.includes('src="./prototype/runtime/host-entry-loader.js?v=0.2.2"'));
   assert.doesNotMatch(html, /@include|\.build\/web/);
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i);
   assert.ok(bootstrap.includes('new URL("../../", scriptURL)'));

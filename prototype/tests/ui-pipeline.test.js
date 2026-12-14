@@ -1118,7 +1118,9 @@ test("System Design popup API forwards trusted actions to its owner and supports
   const { env, dispose } = await createDesignEnvironment();
   const documentRef = new FakeDocument();
   const owner = new FakeElement("main", documentRef);
+  const activityLayer = new FakeElement("section", documentRef);
   documentRef.body.appendChild(owner);
+  documentRef.body.appendChild(activityLayer);
   const design = new UiDesignPipeline({ router: env.modules.router, session: env.systemSession, documentRef });
   const actions = [];
   owner.addEventListener("baklava:design-action", event => actions.push(event.detail));
@@ -1130,8 +1132,17 @@ test("System Design popup API forwards trusted actions to its owner and supports
     }, [Row([
       Button({ label: "Cancel", action: "cancel-security-mode" }),
       Button({ label: "Confirm", action: "confirm-security-mode", appId: "security.demo" })
-    ])]), owner, env.systemSession, { dismissOnEscape: false });
+    ])]), owner, env.systemSession, {
+      dismissOnEscape: false,
+      portalTarget: activityLayer,
+      permissionPrompt: true
+    });
 
+    const popupHost = activityLayer.querySelector(".md3-popup-host");
+    assert.ok(popupHost, "Design mounts the prompt in the caller's visible Activity layer");
+    assert.equal(popupHost.dataset.popupWindow, "true");
+    assert.equal(popupHost.dataset.popupPermission, "true");
+    assert.equal(documentRef.body.querySelectorAll(".md3-popup-host").length, 1);
     const firstButton = documentRef.body.querySelector("button[data-component='Button'][data-action]");
     assert.ok(firstButton, "dialog buttons are rendered into the Design-owned popup portal");
     const trustedClick = { type: "click", target: firstButton, isTrusted: true };

@@ -54,7 +54,9 @@ export function permissionScopeDescription(capability, scope = {}, locale = "ru"
   return "";
 }
 
-export function mountPermissionPrompts(root, { core, session, pollInterval = 450 }) {
+export function mountPermissionPrompts(root, {
+  core, session, windowManager = null, pollInterval = 450
+}) {
   if (!root || !core?.kernel?.router || !core?.design || !session) {
     throw new TypeError("Permission prompt portal requires the system Router and Design APIs");
   }
@@ -68,6 +70,7 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
   let polling = false;
   let disposed = false;
   let popup = null;
+  let popupRequestId = null;
 
   function makeTree() {
     const descriptor = findAppPermission(current.capability);
@@ -160,11 +163,20 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     if (!current) {
       const previous = popup;
       popup = null;
+      popupRequestId = null;
       previous?.close?.();
       root.replaceChildren();
       return;
     }
     const tree = makeTree();
+    // A queued request may belong to another app window or request a different
+    // presentation. Never reuse a portal attached to the previous request's host.
+    if (popup && popupRequestId !== current.requestId) {
+      const previous = popup;
+      popup = null;
+      popupRequestId = null;
+      previous.close?.();
+    }
     if (popup) {
       try {
         await popup.update(tree);
@@ -173,13 +185,34 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
       } catch (error) {
         if (error?.code !== "ESTALE") throw error;
         popup = null;
+        popupRequestId = null;
       }
+    }
+    const fullscreen = current.presentation === "fullscreen";
+    const activityHost = fullscreen
+      ? null
+      : windowManager?.getActivityHost?.(current.processId);
+    const portalTarget = fullscreen
+      ? null
+      : (activityHost?.activityLayer || activityHost?.content || null);
+    if (!fullscreen && !portalTarget) {
+      throw Object.assign(new Error(
+        locale === "en"
+          ? "The requesting application window is no longer available"
+          : "Окно приложения, запросившего разрешение, больше недоступно"
+      ), { code: "ENOENT" });
     }
     popup = await core.design.openPopup(tree, root, session, {
       modal: true,
       dismissOnEscape: false,
-      dismissOnOutside: false
+      dismissOnOutside: false,
+      fullscreen,
+      ...(fullscreen
+        ? { systemPermissionPrompt: true }
+        : { portalTarget }),
+      permissionPrompt: true
     });
+    popupRequestId = current.requestId;
     root.dataset.permissionRequest = current.requestId;
   }
 
@@ -228,6 +261,7 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     root.hidden = true;
     const activePopup = popup;
     popup = null;
+    popupRequestId = null;
     activePopup?.close?.();
     root.replaceChildren();
 
@@ -334,6 +368,7 @@ export function mountPermissionPrompts(root, { core, session, pollInterval = 450
     root.removeEventListener("baklava:design-change", handleDesignChange);
     const activePopup = popup;
     popup = null;
+    popupRequestId = null;
     activePopup?.close?.();
     root.hidden = true;
     root.replaceChildren();

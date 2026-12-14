@@ -3799,33 +3799,34 @@ svg {
   opacity: .58;
 }
 
-/* System permission prompt · rendered through ui.design → com.system.md3 */
-#system-permission-overlay {
-  position: fixed;
-  z-index: 10000;
+/* Permission prompt portal: inline in the caller's Activity or fullscreen on the desktop. */
+.md3-popup-host[data-popup-window="true"] {
+  position: absolute;
+  z-index: 10050;
   inset: 0;
-  pointer-events: none;
-  isolation: isolate;
 }
-#system-permission-overlay:not([hidden]) {
-  display: block;
-  pointer-events: auto;
-}
-#system-permission-overlay .md3-dialog-backdrop {
-  position: fixed;
-  z-index: 10000;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+.md3-popup-host[data-popup-permission="true"] {
   background: rgb(0 0 0 / 48%);
   pointer-events: auto;
   animation: permission-backdrop-in 140ms ease-out both;
 }
-#system-permission-overlay .md3-dialog-surface {
+.md3-popup-host[data-popup-permission="true"] .md3-dialog-backdrop {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
   display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+  background: transparent;
+  pointer-events: auto;
+}
+.md3-popup-host[data-popup-permission="true"] .md3-dialog-surface {
+  display: grid;
+  box-sizing: border-box;
   width: min(420px, 100%);
   max-height: min(88dvh, 620px);
+  min-width: 0;
   gap: 18px;
   overflow: auto;
   padding: 24px;
@@ -3835,8 +3836,9 @@ svg {
   color: var(--md-sys-color-on-surface);
   box-shadow: 0 24px 64px rgb(0 0 0 / 36%);
   animation: permission-dialog-in 180ms cubic-bezier(.2,.8,.2,1) both;
+  pointer-events: auto;
 }
-#system-permission-overlay .md3-dialog-title {
+.md3-popup-host[data-popup-permission="true"] .md3-dialog-title {
   margin: 0;
   color: var(--md-sys-color-on-surface);
   font-size: 21px;
@@ -3844,13 +3846,13 @@ svg {
   letter-spacing: -.025em;
   line-height: 1.25;
 }
-#system-permission-overlay .md3-dialog-body {
+.md3-popup-host[data-popup-permission="true"] .md3-dialog-body {
   margin: -8px 0 0;
   color: var(--md-sys-color-on-surface-variant);
   font-size: 14px;
   line-height: 1.45;
 }
-#system-permission-overlay .md3-dialog-surface .md3-text--primary.md3-text--large {
+.md3-popup-host[data-popup-permission="true"] .md3-dialog-surface .md3-text--primary.md3-text--large {
   display: block;
   width: fit-content;
   max-width: 100%;
@@ -3866,26 +3868,26 @@ svg {
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
-#system-permission-overlay .design-column {
+.md3-popup-host[data-popup-permission="true"] .design-column {
   display: grid;
   gap: 16px;
   min-width: 0;
 }
-#system-permission-overlay .design-row {
+.md3-popup-host[data-popup-permission="true"] .design-row {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
 }
-#system-permission-overlay .md3-select-field {
+.md3-popup-host[data-popup-permission="true"] .md3-select-field {
   display: grid;
   min-width: 0;
   gap: 8px;
   color: var(--md-sys-color-on-surface-variant);
   font-size: 12px;
 }
-#system-permission-overlay .md3-select {
+.md3-popup-host[data-popup-permission="true"] .md3-select {
   width: 100%;
   min-height: 48px;
   padding: 0 40px 0 14px;
@@ -3895,11 +3897,11 @@ svg {
   color: var(--md-sys-color-on-surface);
   font: inherit;
 }
-#system-permission-overlay .md3-select:focus-visible {
+.md3-popup-host[data-popup-permission="true"] .md3-select:focus-visible {
   outline: 2px solid var(--md-sys-color-primary);
   outline-offset: 2px;
 }
-#system-permission-overlay .md3-divider {
+.md3-popup-host[data-popup-permission="true"] .md3-divider {
   width: 100%;
   height: 1px;
   margin: 0;
@@ -3915,19 +3917,17 @@ svg {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @media (max-width: 480px) {
-  #system-permission-overlay .md3-dialog-surface {
+  .md3-popup-host[data-popup-permission="true"] .md3-dialog-surface {
     padding: 22px 18px;
     border-radius: 24px;
   }
-  #system-permission-overlay .design-row {
+  .md3-popup-host[data-popup-permission="true"] .design-row {
     justify-content: stretch;
   }
-  #system-permission-overlay .design-row .md3-button {
+  .md3-popup-host[data-popup-permission="true"] .design-row .md3-button {
     flex: 1 1 auto;
   }
 }
-
-
 /* §40 volatile state warning for insecure HTTP origins */
 .storage-mode-notice {
   display: flex;

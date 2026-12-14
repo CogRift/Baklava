@@ -4939,8 +4939,16 @@ export class MockKernel {
     return now;
   }
 
-  requestGrant(session, capability, scope = {}) {
+  requestGrant(session, capability, scope = {}, requestOptions = {}) {
     this.#assertSession(session);
+    if (!requestOptions || typeof requestOptions !== "object" || Array.isArray(requestOptions) ||
+        Object.keys(requestOptions).some(key => key !== "presentation")) {
+      throw new KernelError("EINVAL", "Permission request options are malformed");
+    }
+    const presentation = requestOptions.presentation ?? "window";
+    if (presentation !== "window" && presentation !== "fullscreen") {
+      throw new KernelError("EINVAL", "Permission request presentation must be window or fullscreen");
+    }
     if (this.#hasRootFsAccess(session)) {
       this.#recordAuditEvent("permission.root_implicit", session, { capability });
       return { status: "granted", capability, implicit: true };
@@ -4959,6 +4967,15 @@ export class MockKernel {
       throw new KernelError("EACCES", permission?.systemOnly === true
         ? "Capability " + String(capability) + " is system-only and unavailable to User or Privileged apps"
         : "Unknown or unsupported capability: " + String(capability));
+    }
+    if (presentation === "fullscreen" && !this.hasGrant(session, "ui.dialog.fullscreen")) {
+      this.#recordAuditEvent("permission.reject", session, {
+        capability,
+        reason: "fullscreen_dialog_permission_missing",
+        requiredCapability: "ui.dialog.fullscreen"
+      });
+      throw new KernelError("EACCES",
+        "Fullscreen permission prompts require the ui.dialog.fullscreen permission");
     }
     if (PRIVILEGED_PERMISSION_IDS.includes(capability) &&
         !permissionAllowedForSession(session, app, capability)) {
@@ -4992,7 +5009,10 @@ export class MockKernel {
     const key = principal + ":" + scopeKey;
     if (this.#grants.has(key)) return { status: "granted", capability };
     const pending = [...this.#pending.values()].find(item => item.key === key && item.status === "pending");
-    if (pending) return { status: "pending", requestId: pending.id, capability };
+    if (pending) return {
+      status: "pending", requestId: pending.id, capability,
+      presentation: pending.presentation || "window"
+    };
     const openRequests = [...this.#pending.values()].filter(item => item.status === "pending");
     const principalRequests = openRequests.filter(item =>
       item.session?.appId === session.appId && item.session?.uid === session.uid
@@ -5008,11 +5028,13 @@ export class MockKernel {
     }
     const id = "perm-" + this.#randomId();
     this.#pending.set(id, {
-      id, key, principal, session, capability, scope: normalizedScope,
+      id, key, principal, session, capability, scope: normalizedScope, presentation,
       status: "pending", requestedAt: now, expiresAt: now + PERMISSION_REQUEST_TTL_MS
     });
-    this.#recordAuditEvent("permission.request", session, { capability, scope: normalizedScope });
-    return { status: "pending", requestId: id, capability };
+    this.#recordAuditEvent("permission.request", session, {
+      capability, scope: normalizedScope, presentation
+    });
+    return { status: "pending", requestId: id, capability, presentation };
   }
 
   permissionRequestStatus(session, requestId) {
@@ -6845,8 +6867,10 @@ export class MockKernel {
         appId: item.session.appId,
         appName: this.#packageRecord(item.session.appId, item.session.uid)?.name || item.session.appId,
         uid: item.session.uid,
+        processId: item.session.processId || null,
         capability: item.capability,
         scope: structuredClone(item.scope),
+        presentation: item.presentation || "window",
         requestedAt: item.requestedAt
       }));
   }
