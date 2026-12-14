@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { applyAnimationValues } from "../modules/ui-design.js";
 import { applyAnimationFrame } from "../priv-app/com.system.design/service.js";
 import { Worker } from "node:worker_threads";
@@ -1191,6 +1192,19 @@ test("system Design Back closes only the newest popup owned by the exact process
     design.dispose();
     dispose?.();
   }
+});
+
+test("system Design semantic Row separates adjacent actions and wraps on narrow surfaces", async () => {
+  const css = await readFile(new URL("../priv-app/com.system.design/design.css", import.meta.url), "utf8");
+  const rowStart = css.indexOf(".design-row {");
+  assert.notEqual(rowStart, -1, "System Design must define the shared semantic Row layout");
+  const rowEnd = css.indexOf("}", rowStart);
+  assert.notEqual(rowEnd, -1, "System Design Row rule must be closed");
+  const rowRule = css.slice(rowStart, rowEnd);
+  assert.match(rowRule, /display: flex;/);
+  assert.match(rowRule, /align-items: center;/);
+  assert.match(rowRule, /flex-wrap: wrap;/);
+  assert.match(rowRule, /gap: 8px;/);
 });
 
 test("system transitions honor prefers-reduced-motion without starting Web Animations", async () => {

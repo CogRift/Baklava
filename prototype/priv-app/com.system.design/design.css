@@ -3255,6 +3255,15 @@ svg {
   scrollbar-gutter: stable;
 }
 
+/* Semantic Row is the shared horizontal action/content layout. */
+.design-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .md3-top-app-bar {
   position: sticky;
   z-index: 3;
