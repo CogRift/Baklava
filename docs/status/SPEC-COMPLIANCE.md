@@ -4,11 +4,18 @@
 - This grant is strictly window-local: it does not permit global input capture, cross-window control, input injection or control of another app. Those capabilities remain separate dangerous permissions requiring explicit user consent.
 - The explicit-consent-only behavior recorded in the historical 2026-12-06 entry was later superseded and reverted. Do not use that historical entry as the current implementation/specification status.
 
-# SPEC Compliance Audit — current snapshot 2026-12-12
+# SPEC Compliance Audit — current snapshot 2026-12-14
+
+## Reset — complete site-origin cleanup and immediate first boot (2026-12-14)
+
+- The signed `com.system.root` desktop package is presented as **Reset** (`0.1.1`); the destructive action ID is `reset` and remains restricted to the exact signed System Root-privilege UI session with Kernel Root authority and explicit confirmation.
+- Reset clears Kernel durable state, signed system package archive cache, Local Storage, Session Storage, every enumerated IndexedDB database, all Cache Storage entries, all Service Worker registrations, Origin Private File System entries, and cookies accessible to the current origin. Any supported-store failure prevents success/navigation; blocked IndexedDB deletion reports `EBUSY` for other open site tabs.
+- After successful cleanup, the page immediately replaces its URL with a cache-busted site entry URL to trigger clean first-boot provisioning. Server-hosted application assets and signed base-image inputs remain deployment sources and are fetched again; page JavaScript cannot erase browser-managed HTTP cache or HttpOnly cookies.
+- Regression coverage is in `prototype/tests/origin-data-reset.test.js` and the signed package catalogue assertion in `prototype/tests/system-bap-bootstrap.test.js`. Origin reset tests passed **3/3**; system package bootstrap passed **8/8**; Root/System authorization passed **4/4**; `npm run check` passed; system package build completed; **67/67** signed BAP archives verified.
 
 > This document records implementation status and verification evidence. Dated historical snapshots are retained as history and must not override the single normative `docs/architecture/spec.md`.
 
-Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–73 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
+Scope: executable prototype against the single canonical `docs/architecture/spec.md` (sections 1–74 and integrated Phase 6 refinements). This file records implementation status and verification evidence; it does not define a second architecture contract.
 
 ## UX Activity screens and standalone Animation Service — current implementation (2026-12-12)
 

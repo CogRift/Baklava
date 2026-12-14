@@ -417,7 +417,7 @@ export function createCore({
         error.code = "ENOSYS";
         throw error;
       }
-      await auditRootConsole(session, "root.system.factory-reset", { scope: "full-system" });
+      await auditRootConsole(session, "root.system.reset", { scope: "complete-site-origin-and-kernel" });
       await resetSystemState(session);
       return Object.freeze({ reset: true, restarting: true });
     }
