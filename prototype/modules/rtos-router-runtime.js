@@ -257,6 +257,7 @@ export class RtosRouterRuntime {
       ipc: new Map(),
       retired: false,
       bootTimer: null,
+      generationTransition: null,
       lastError: null,
       startNotified: false,
       stopNotified: false
@@ -320,6 +321,7 @@ export class RtosRouterRuntime {
     this.#staged.delete(thread);
     this.#threads.set(thread.routePath, thread);
     if (previous && previous !== thread) {
+      this.#releaseGenerationTransition(previous, previous.generationTransition, false);
       previous.retired = true;
       this.#retired.add(previous);
       this.#drainRetired(previous);
@@ -328,11 +330,124 @@ export class RtosRouterRuntime {
 
   #retireActiveThread(thread) {
     if (this.#threads.get(thread.routePath) !== thread) return false;
+    this.#releaseGenerationTransition(thread, thread.generationTransition, false);
     this.#threads.delete(thread.routePath);
     thread.retired = true;
     thread.state = "draining";
     this.#retired.add(thread);
     this.#drainRetired(thread);
+    return true;
+  }
+
+  async #prepareThreadGeneration(thread, generation) {
+    const descriptor = Object.freeze({ ...thread.descriptor, generation });
+    let resolveGate;
+    const transition = {
+      generation, descriptor, cache: null, timer: null,
+      resolveStage: null, rejectStage: null,
+      promise: new Promise(resolve => { resolveGate = resolve; }),
+      resolveGate
+    };
+    thread.generationTransition = transition;
+    try {
+      const cached = await this.#threadgen.loadOrRebuild({
+        appId: thread.session.appId,
+        slot: "router-" + thread.routePath,
+        manifest: descriptor,
+        sources: { abi: 1, route: descriptor },
+        compile: async () => ({ wasm: [...compileRouterThread(descriptor)], descriptor })
+      });
+      if (!cached.artifact?.wasm || !Array.isArray(cached.artifact.wasm)) {
+        throw new KernelError("E_INTEGRITY", "Threadgen returned an invalid staged WASM artifact");
+      }
+      transition.cache = cached.cache;
+      const wasm = Uint8Array.from(cached.artifact.wasm);
+      await new Promise((resolve, reject) => {
+        transition.resolveStage = resolve;
+        transition.rejectStage = reject;
+        transition.timer = this.#setTimeout(() => {
+          reject(new KernelError("ETIMEDOUT", "Router Worker generation staging watchdog expired"));
+        }, this.#watchdogMs);
+        try {
+          thread.worker.postMessage({
+            type: "PREPARE_GENERATION", wasm,
+            routePath: descriptor.routePath,
+            capability: descriptor.capability,
+            generation: descriptor.generation
+          }, [wasm.buffer]);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      return { kind: "reuse", thread, descriptor, cache: cached.cache, transition };
+    } catch (error) {
+      this.#releaseGenerationTransition(thread, transition, false);
+      throw error;
+    } finally {
+      if (transition.timer) this.#clearTimeout(transition.timer);
+      transition.timer = null;
+    }
+  }
+
+  #releaseGenerationTransition(thread, transition, commit, error = null) {
+    if (!transition || thread.generationTransition !== transition) return false;
+    if (transition.timer) this.#clearTimeout(transition.timer);
+    transition.timer = null;
+    transition.resolveStage = null;
+    const rejectStage = transition.rejectStage;
+    transition.rejectStage = null;
+    if (!commit && rejectStage) {
+      rejectStage(error || new KernelError("ECANCELED", "Router generation staging was cancelled"));
+    }
+    if (commit && thread.state === "ready") {
+      const previousSnapshot = this.#snapshot(thread);
+      const nextSnapshot = this.#snapshot({
+        ...thread,
+        generation: transition.generation,
+        descriptor: transition.descriptor,
+        cache: transition.cache
+      });
+      let nextGenerationPinned = false;
+      try {
+        // Transfer the route's graph-retention lease without a gap: pin the
+        // new graph first, then release the old graph after the Worker has
+        // accepted the ordered COMMIT message. In-flight calls keep their own
+        // captured generation and release their graph pins independently.
+        this.#onThreadStart(nextSnapshot, thread.session);
+        nextGenerationPinned = true;
+        thread.worker.postMessage({
+          type: "COMMIT_GENERATION",
+          generation: transition.generation
+        });
+        thread.generation = transition.generation;
+        thread.descriptor = transition.descriptor;
+        thread.cache = transition.cache;
+        try {
+          this.#onThreadStop(previousSnapshot, thread.session);
+        } catch (error) {
+          try { this.#onFailure(toError(error), previousSnapshot); } catch {}
+        }
+      } catch (error) {
+        if (nextGenerationPinned) {
+          try { this.#onThreadStop(nextSnapshot, thread.session); } catch {}
+        }
+        thread.generationTransition = null;
+        transition.resolveGate?.(false);
+        this.#failThread(thread, error);
+        return false;
+      }
+    } else if (!commit && thread.state === "ready") {
+      try {
+        thread.worker.postMessage({
+          type: "ROLLBACK_GENERATION",
+          generation: transition.generation
+        });
+      } catch (error) {
+        this.#failThread(thread, error);
+      }
+    }
+    thread.generationTransition = null;
+    transition.resolveGate?.(true);
     return true;
   }
 
@@ -344,21 +459,35 @@ export class RtosRouterRuntime {
     const allowedPaths = activePaths === null ? null : new Set(activePaths);
     const retained = allowedPaths === null ? active : active.filter(thread => allowedPaths.has(thread.routePath));
     const removed = allowedPaths === null ? [] : active.filter(thread => !allowedPaths.has(thread.routePath));
-    // A generation briefly overlaps the old Workers with its staged replacements.
-    // Starting every replacement at once doubles the active Worker count and can
-    // starve module loading/WASM compilation on mobile browsers. Keep a small,
-    // bounded boot window; each route still gets an independent Worker and the
-    // generation remains invisible until the complete staging transaction commits.
-    const stagedResults = await settleMapWithLimit(retained, this.#maxConcurrentBoots, thread =>
-      this.#scheduleStart(thread.session, { ...thread.descriptor, generation }, false)
-    );
-    const staged = stagedResults.filter(result => result.status === "fulfilled").map(result => result.value);
+
+    // Reuse active route Workers across graph publications by staging only
+    // the generation-bound WASM module. Existing in-flight IPC stays pinned
+    // to its captured generation; new dispatches wait behind the stage gate.
+    // Replace a Worker only when it is not ready or already has a transition.
+    const stagedResults = await settleMapWithLimit(retained, this.#maxConcurrentBoots, async previous => {
+      if (previous.state === "ready" && !previous.generationTransition) {
+        return this.#prepareThreadGeneration(previous, generation);
+      }
+      const replacement = await this.#scheduleStart(previous.session, {
+        ...previous.descriptor,
+        generation
+      }, false);
+      return { kind: "replacement", previous, thread: replacement };
+    });
+    const prepared = stagedResults
+      .filter(result => result.status === "fulfilled")
+      .map(result => result.value);
+    const staged = prepared.filter(item => item.kind === "replacement").map(item => item.thread);
+    const reused = prepared.filter(item => item.kind === "reuse");
     const failed = stagedResults.flatMap((result, index) => result.status === "rejected"
       ? [{ routePath: retained[index].routePath, error: toError(result.reason) }]
       : []);
     if (failed.length && !isolateFailures) {
       for (const thread of staged) {
         this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
+      }
+      for (const item of reused) {
+        this.#releaseGenerationTransition(item.thread, item.transition, false);
       }
       throw stagedResults.find(result => result.status === "rejected").reason;
     }
@@ -370,44 +499,68 @@ export class RtosRouterRuntime {
     let settled = false;
     return Object.freeze({
       generation,
-      count: staged.length,
+      count: prepared.length,
       removed: removedAtCommit.length,
       failed: Object.freeze(failed),
       commit: () => {
         if (settled) throw new KernelError("EALREADY", "Router generation transaction is already settled");
-        const lateFailures = staged.filter(thread => thread.state !== "ready");
+        const changedReuse = reused.find(item =>
+          this.#threads.get(item.thread.routePath) !== item.thread ||
+          item.thread.generationTransition !== item.transition
+        );
+        if (changedReuse) {
+          throw new KernelError("ESTALE", "A reused Router Worker changed during generation staging");
+        }
+        const lateFailures = prepared.flatMap(item => {
+          const thread = item.thread;
+          const ready = thread.state === "ready" &&
+            (item.kind !== "reuse" || thread.generationTransition === item.transition);
+          return ready ? [] : [{
+            routePath: thread.routePath,
+            error: thread.lastError || {
+              code: "EWORKER",
+              message: "Router Worker stopped before generation commit"
+            }
+          }];
+        });
         if (lateFailures.length && !isolateFailures) {
           throw new KernelError("EWORKER", "A staged Router Worker stopped before generation commit");
         }
-        const activeStaged = staged.filter(thread => thread.state === "ready");
-        // Validate every route before mutating the active map. A newer direct
-        // startPath may have won while this generation was staging; discovering
-        // that conflict halfway through the loop would otherwise leave a
-        // partially activated generation when the transaction rolls back.
+        const activePrepared = prepared.filter(item => !lateFailures.some(failure =>
+          failure.routePath === item.thread.routePath
+        ));
+        const activeStaged = activePrepared
+          .filter(item => item.kind === "replacement")
+          .map(item => item.thread);
+        const activeReused = activePrepared.filter(item => item.kind === "reuse");
+
+        // Validate every route before mutating any active mapping or generation.
         const staleConflict = activeStaged.find(thread => {
-          const active = this.#threads.get(thread.routePath);
-          return active && active.generation > thread.generation;
+          const activeThread = this.#threads.get(thread.routePath);
+          return activeThread && activeThread.generation > thread.generation;
         });
         if (staleConflict) {
           throw new KernelError("ESTALE", "A newer Router generation is already active for " + staleConflict.routePath);
         }
-        const lateFailedPaths = new Set(lateFailures.map(thread => thread.routePath));
+        const lateFailedPaths = new Set(lateFailures.map(item => item.routePath));
         const routesToRetire = [
           ...removedAtCommit,
           ...retained.filter(thread => lateFailedPaths.has(thread.routePath))
         ];
+        for (const item of activeReused) {
+          this.#releaseGenerationTransition(item.thread, item.transition, true);
+        }
         for (const thread of activeStaged) this.#activateThread(thread);
         for (const thread of routesToRetire) this.#retireActiveThread(thread);
         settled = true;
         const commitFailures = [
           ...failed,
-          ...lateFailures.map(thread => ({
-            routePath: thread.routePath,
-            error: thread.lastError || { code: "EWORKER", message: "Worker stopped before generation commit" }
-          }))
+          ...lateFailures.map(item => ({ routePath: item.routePath, error: item.error }))
         ];
         return Object.freeze({
-          generation, active: activeStaged.length, removed: routesToRetire.length,
+          generation,
+          active: activePrepared.length,
+          removed: routesToRetire.length,
           failed: Object.freeze(commitFailures)
         });
       },
@@ -416,6 +569,9 @@ export class RtosRouterRuntime {
         settled = true;
         for (const thread of staged) {
           this.#terminateThread(thread, new KernelError("ECANCELED", "Router generation staging rolled back"));
+        }
+        for (const item of reused) {
+          this.#releaseGenerationTransition(item.thread, item.transition, false);
         }
         return true;
       }
@@ -426,6 +582,13 @@ export class RtosRouterRuntime {
     const thread = this.#threads.get(routePath);
     if (!thread || thread.state !== "ready") {
       throw new KernelError("ENOTCONN", "Router path has no active WASM RTOS thread");
+    }
+    const transition = thread.generationTransition;
+    if (transition) {
+      await transition.promise;
+      if (this.#threads.get(routePath) !== thread || thread.state !== "ready") {
+        throw new KernelError("ESTALE", "Router route changed while its generation was being published");
+      }
     }
     if (!session || typeof session.appId !== "string" || typeof session.uid !== "string") {
       throw new KernelError("EINVAL", "Router call requires a bound Kernel session");
@@ -491,6 +654,7 @@ export class RtosRouterRuntime {
     return await new Promise((resolve, reject) => {
       const pending = {
         resolve, reject, timer: null, session, signal, onAbort: null,
+        generation: requestEnvelope.generation,
         hasDeferredRequest: Boolean(deferredRequest),
         deferredRequestPayload: deferredRequest?.payload || null,
         deferredRequestBytes: deferredRequest?.bytes || 0,
@@ -621,6 +785,7 @@ export class RtosRouterRuntime {
       state: thread.state,
       inFlight: thread.inFlight,
       retired: thread.retired,
+      transitioning: Boolean(thread.generationTransition),
       cache: thread.cache,
       lastError: thread.lastError
     });
@@ -690,6 +855,42 @@ export class RtosRouterRuntime {
       ));
       return;
     }
+    if (message.type === "GENERATION_READY") {
+      const transition = thread.generationTransition;
+      if (!transition) return;
+      if (message.routePath !== thread.routePath ||
+          message.generation !== transition.generation || message.abi !== 1) {
+        transition.rejectStage?.(new KernelError("EABI", "Staged Router Worker metadata mismatch"));
+        return;
+      }
+      if (transition.timer) this.#clearTimeout(transition.timer);
+      transition.timer = null;
+      const resolve = transition.resolveStage;
+      transition.resolveStage = null;
+      transition.rejectStage = null;
+      resolve?.(true);
+      return;
+    }
+    if (message.type === "GENERATION_FAILED") {
+      const transition = thread.generationTransition;
+      if (!transition || message.generation !== transition.generation) return;
+      const error = new KernelError(
+        message.error?.code || "EWORKER",
+        message.error?.message || "Router Worker failed to stage its next generation"
+      );
+      const reject = transition.rejectStage;
+      transition.resolveStage = null;
+      transition.rejectStage = null;
+      reject?.(error);
+      return;
+    }
+    if (message.type === "GENERATION_COMMIT_FAILED") {
+      this.#failThread(thread, new KernelError(
+        message.error?.code || "EWORKER",
+        message.error?.message || "Router Worker failed to commit its staged generation"
+      ));
+      return;
+    }
     if (message.type === "KERNEL_IPC") {
       void this.#dispatchKernelIpc(thread, message);
       return;
@@ -732,7 +933,7 @@ export class RtosRouterRuntime {
     const pending = thread.pending.get(callId);
     if (!pending || thread.state !== "ready" ||
         message.routePath !== thread.routePath ||
-        message.generation !== thread.generation ||
+        message.generation !== pending.generation ||
         message.capability !== thread.capability) {
       this.#replyKernelIpc(thread, callId, false, undefined,
         new KernelError("EACCES", "Router IPC envelope does not match the active thread"));
@@ -764,7 +965,7 @@ export class RtosRouterRuntime {
       }
       const result = await this.#dispatcher(pending.session, thread.routePath,
         useDeferredRequest ? dispatchPayload : clone(dispatchPayload), {
-        generation: thread.generation,
+        generation: pending.generation,
         capability: thread.capability,
         signal: controller.signal,
         threadId: thread.id
@@ -794,7 +995,7 @@ export class RtosRouterRuntime {
           if (this.#deferredResponseBytes + encodedBytes > this.#maxDeferredResponseBytes) {
             throw new KernelError("ENOBUFS", "Kernel deferred Router response memory budget is exhausted");
           }
-          const reference = thread.id + ":" + thread.generation + ":" + callId;
+          const reference = thread.id + ":" + pending.generation + ":" + callId;
           activeCall.hasDeferredResponse = true;
           activeCall.deferredResponseValue = result;
           activeCall.deferredResponseBytes = encodedBytes;
@@ -844,6 +1045,7 @@ export class RtosRouterRuntime {
   #failThread(thread, error) {
     if (thread.state === "failed" || thread.state === "stopped") return;
     thread.state = "failed";
+    this.#releaseGenerationTransition(thread, thread.generationTransition, false);
     thread.lastError = toError(error);
     thread.rejectBoot?.(error);
     thread.resolveBoot = null;
@@ -872,6 +1074,7 @@ export class RtosRouterRuntime {
   #terminateThread(thread, error) {
     if (thread.state === "stopped") return;
     thread.state = "stopped";
+    this.#releaseGenerationTransition(thread, thread.generationTransition, false, error);
     thread.rejectBoot?.(error);
     if (thread.bootTimer) this.#clearTimeout(thread.bootTimer);
     for (const controller of thread.ipc.values()) controller.abort(error);
