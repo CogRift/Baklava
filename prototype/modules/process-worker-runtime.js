@@ -12,6 +12,11 @@ let rpcSequence = 0;
 let executionSequence = 0;
 let executionDepth = 0;
 let activeExecutionId = 0;
+let executionSliceInFlight = false;
+let executionQueueClosed = false;
+const executionQueue = [];
+const pendingExecutionSlices = new Map();
+const internalEventTargets = new WeakSet();
 const rpcPending = new Map();
 const listeners = new Map();
 
@@ -26,28 +31,81 @@ function send(message) {
   }
 }
 
-function measureSync(callback, thisArg, values) {
-  const outermost = executionDepth === 0;
-  const executionId = outermost ? ++executionSequence : activeExecutionId;
-  const started = outermost ? performance.now() : 0;
-  if (outermost) {
-    activeExecutionId = executionId;
-    send({ type: "EXECUTION_START", executionId });
+function finishExecutionQueue(reason) {
+  executionQueueClosed = true;
+  for (const slice of executionQueue.splice(0)) slice.reject(reason);
+  for (const slice of pendingExecutionSlices.values()) slice.reject(reason);
+  pendingExecutionSlices.clear();
+  executionSliceInFlight = false;
+}
+
+function startNextExecutionSlice() {
+  if (!active || executionQueueClosed || executionSliceInFlight) return;
+  const slice = executionQueue.shift();
+  if (!slice) return;
+  executionSliceInFlight = true;
+  pendingExecutionSlices.set(slice.executionId, slice);
+  if (!send({ type: "EXECUTION_START", executionId: slice.executionId })) {
+    pendingExecutionSlices.delete(slice.executionId);
+    executionSliceInFlight = false;
+    slice.reject(Object.assign(new Error("Kernel CPU scheduler channel is closed"), { code: "EPIPE" }));
+    startNextExecutionSlice();
   }
-  executionDepth += 1;
+}
+
+function runGrantedExecutionSlice(executionId) {
+  const slice = pendingExecutionSlices.get(executionId);
+  if (!slice || !executionSliceInFlight || slice.executionId !== executionId) return;
+  pendingExecutionSlices.delete(executionId);
+  const started = performance.now();
+  executionDepth = 1;
+  activeExecutionId = executionId;
+  let result;
+  let failure = null;
   try {
-    return callback.apply(thisArg, values);
+    result = slice.callback.apply(slice.thisArg, slice.values);
+  } catch (error) {
+    failure = error;
   } finally {
-    executionDepth = Math.max(0, executionDepth - 1);
-    if (outermost) {
-      send({
-        type: "EXECUTION_END",
-        executionId,
-        durationMs: Math.max(0, performance.now() - started)
-      });
-      activeExecutionId = 0;
-    }
+    executionDepth = 0;
+    activeExecutionId = 0;
+    send({
+      type: "EXECUTION_END",
+      executionId,
+      durationMs: Math.max(0, performance.now() - started)
+    });
   }
+  if (failure) slice.reject(failure);
+  else slice.resolve(result);
+  executionSliceInFlight = false;
+  startNextExecutionSlice();
+}
+
+function measureSync(callback, thisArg, values) {
+  if (executionDepth > 0) return callback.apply(thisArg, values);
+  if (typeof callback !== "function") return Promise.reject(new TypeError("Measured callback must be a function"));
+  if (!active || executionQueueClosed) {
+    return Promise.reject(Object.assign(new Error("Process is exiting"), { code: "ESTALE" }));
+  }
+  return new Promise((resolve, reject) => {
+    executionQueue.push({
+      executionId: ++executionSequence,
+      callback,
+      thisArg,
+      values,
+      resolve,
+      reject
+    });
+    startNextExecutionSlice();
+  });
+}
+
+function reportMeasuredCallbackFault(error) {
+  send({ type: "FAULT", processId, error: {
+    code: String(error?.code || "EWORKER").slice(0, 64),
+    message: String(error?.message || error).slice(0, 500)
+  }});
+  process.exit(1);
 }
 
 function rpc(operation, values = []) {
@@ -146,6 +204,7 @@ const process = Object.freeze({
     if (!active) return;
     exitCode = Number.isInteger(code) ? code : 1;
     active = false;
+    finishExecutionQueue(Object.assign(new Error("Process exited"), { code: "ESTALE" }));
     for (const pending of rpcPending.values()) {
       pending.reject(Object.assign(new Error("Process exited"), { code: "ESTALE" }));
     }
@@ -189,6 +248,7 @@ function installWorkerCloseLifecycle() {
       active = false;
       exitCode = 0;
       const reason = Object.assign(new Error("Worker closed itself"), { code: "ESTALE" });
+      finishExecutionQueue(reason);
       for (const pending of rpcPending.values()) pending.reject(reason);
       rpcPending.clear();
       compositorRpc.close(reason);
@@ -214,6 +274,10 @@ function installWorkerCloseLifecycle() {
 function handleControlMessage(event) {
   const message = event.data;
   if (!message || typeof message !== "object") return;
+  if (message.type === "EXECUTION_GRANT") {
+    runGrantedExecutionSlice(message.executionId);
+    return;
+  }
   if (message.type === "SIGNAL") void deliverSignal(message.signal, message.detail);
   if (message.type === "STOP") process.exit(message.code ?? 0);
   if (message.type === "RPC_RESULT") {
@@ -246,6 +310,9 @@ self.addEventListener("message", async function boot(event) {
       throw Object.assign(new Error("Kernel private process channel is required"), { code: "ENOTCONN" });
     }
     controlPostMessage = controlPort.postMessage.bind(controlPort);
+    // The private Kernel scheduler channel must remain outside app callback
+    // accounting, otherwise EXECUTION_GRANT would queue behind itself.
+    internalEventTargets.add(controlPort);
     const addControlListener = controlPort.addEventListener.bind(controlPort);
     addControlListener("message", handleControlMessage);
     controlPort.start?.();
@@ -277,7 +344,8 @@ function installExecutionAccounting() {
     const registrations = new WeakMap();
     Object.defineProperty(prototype, "__baklavaProcessAccounting", { value: true });
     prototype.addEventListener = function(type, listener, options) {
-      if (!listener || (typeof listener !== "function" && typeof listener.handleEvent !== "function")) {
+      if (internalEventTargets.has(this) || !listener ||
+          (typeof listener !== "function" && typeof listener.handleEvent !== "function")) {
         return nativeAdd.call(this, type, listener, options);
       }
       let targetListeners = registrations.get(this);
@@ -288,8 +356,11 @@ function installExecutionAccounting() {
       let wrapped = targetListeners.get(listener);
       if (!wrapped) {
         wrapped = function(...values) {
-          if (typeof listener === "function") return measureSync(listener, this, values);
-          return measureSync(listener.handleEvent, listener, values);
+          const result = typeof listener === "function"
+            ? measureSync(listener, this, values)
+            : measureSync(listener.handleEvent, listener, values);
+          if (result && typeof result.then === "function") result.catch(reportMeasuredCallbackFault);
+          return result;
         };
         targetListeners.set(listener, wrapped);
       }
@@ -306,7 +377,9 @@ function installExecutionAccounting() {
     const wrappedTimer = function(callback, ...values) {
       if (typeof callback !== "function") return nativeTimer.call(this, callback, ...values);
       return nativeTimer.call(this, function(...callbackArgs) {
-        return measureSync(callback, this, callbackArgs);
+        const result = measureSync(callback, this, callbackArgs);
+        if (result && typeof result.then === "function") result.catch(reportMeasuredCallbackFault);
+        return result;
       }, ...values);
     };
     Object.defineProperty(wrappedTimer, "__baklavaProcessAccounting", { value: true });

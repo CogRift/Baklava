@@ -35,7 +35,7 @@ export function computeWindowGeometry({
 }
 
 export class WindowManager {
-  #root; #taskbar; #template; #apps = new Map(); #windows = new Map();
+  #root; #taskbar; #template; #apps = new Map(); #windows = new Map(); #dialogs = new Map();
   #z = 20; #active = null; #counter = 0; #windowRef; #onError; #onRejection; #onResize;
   #backButton; #onBackKeyDown; #onPopState; #historyBackToken = "baklava-system-back";
   #ignoreNextPop = false; #systemBackHandler = null;
@@ -279,6 +279,8 @@ export class WindowManager {
 
   #findWindowRecord(target) {
     const node = target?.nodeType ? target : target?.currentTarget;
+    const dialog = node?.closest?.("[data-baklava-dialog-id]");
+    if (dialog) return this.#dialogs.get(dialog.dataset.baklavaDialogId) || this.#accountingActive;
     const element = node?.closest?.("[data-window-id]");
     if (!element) return this.#accountingActive;
     const record = this.#windows.get(element.dataset.windowId);
@@ -445,7 +447,207 @@ export class WindowManager {
     return id;
   }
 
+  launchDialog(appId, container, options = {}) {
+    const app = this.#apps.get(appId);
+    if (!app) throw new Error("Application is not registered: " + appId);
+    const fullscreen = options.fullscreen === true;
+    if (fullscreen) container = this.document.body;
+    if (!container || container.ownerDocument !== this.document || !container.isConnected) {
+      throw new TypeError("Dialog Activity requires a connected parent Activity surface");
+    }
+    if (options.singleton === true) {
+      const existing = [...this.#dialogs.values()].find(item => item.appId === appId && !item.closing);
+      if (existing) { existing.surface.focus?.(); return existing.id; }
+    }
+    const id = "dialog-activity-" + (++this.#counter);
+    const overlay = this.document.createElement("div");
+    overlay.className = "baklava-dialog-activity-backdrop";
+    overlay.dataset.baklavaDialogId = id;
+    if (fullscreen) overlay.dataset.dialogFullscreen = "true";
+    overlay.setAttribute("role", "presentation");
+    const surface = this.document.createElement("section");
+    surface.className = "baklava-dialog-activity-surface";
+    surface.setAttribute("role", "dialog");
+    surface.setAttribute("aria-modal", "true");
+    surface.setAttribute("aria-label", app.manifest.name || appId);
+    surface.tabIndex = -1;
+    const root = this.document.createElement("div");
+    root.className = "baklava-dialog-activity-root window-activity-surface";
+    root.dataset.activityAppId = appId;
+    root.style.cssText = "position:absolute;inset:0;overflow:auto";
+    surface.append(root);
+    overlay.append(surface);
+
+    let processSession = options.session || null;
+    if (typeof options.createProcess === "function" && options.session) {
+      processSession = options.createProcess(options.session, {
+        appId, windowId: id, name: (app.manifest.name || appId) + " · dialog",
+        args: options.args ?? null
+      });
+    }
+    const record = {
+      id, appId, activityId: options.args?.activityId || "main",
+      element: overlay, surface, content: surface, processSession,
+      terminateProcess: options.terminateProcess, dispose: null,
+      options: { ...options }, closing: false, terminatingFromKernel: false,
+      terminationStarted: false, childCleanups: new Set(),
+      accountExecution: typeof options.accountExecution === "function"
+        ? duration => options.accountExecution(processSession, duration) : null,
+      activityStack: [{ appId, activityId: options.args?.activityId || "main",
+        root, processSession, options: { ...options }, dispose: null }]
+    };
+    const dismiss = event => {
+      if (event.type === "click" && event.target !== overlay) return;
+      if (event.type === "keydown" &&
+          (event.key !== "Escape" || event.defaultPrevented || event.isComposing)) return;
+      if (event.type === "keydown") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
+      void this.closeDialog(id, null);
+    };
+    overlay.addEventListener("click", dismiss);
+    overlay.addEventListener("keydown", dismiss);
+    record.removeDialogListeners = () => {
+      overlay.removeEventListener("click", dismiss);
+      overlay.removeEventListener("keydown", dismiss);
+    };
+    container.append(overlay);
+    this.#dialogs.set(id, record);
+
+    const attachRuntime = executor => {
+      if (!processSession || typeof options.registerProcessRuntime !== "function") return false;
+      return options.registerProcessRuntime(processSession, {
+        signal: executor?.signal || ((signal, detail) => {
+          if (signal === "SIGCHLD") return;
+          const EventCtor = this.#windowRef?.CustomEvent || globalThis.CustomEvent;
+          if (typeof EventCtor === "function") {
+            const event = new EventCtor("baklava-process-signal", {
+              detail: { signal, ...detail }, cancelable: true, bubbles: true
+            });
+            if (surface.dispatchEvent(event)) void this.closeDialog(id, null);
+          } else void this.closeDialog(id, null);
+        }),
+        terminate: async reason => {
+          record.terminatingFromKernel = true;
+          try { await executor?.terminate?.(reason); }
+          finally { if (reason !== "dialog_crashed") await this.closeDialog(id, null, true); }
+        }
+      });
+    };
+    try {
+      const previous = this.#accountingActive;
+      const startedAt = this.#windowRef?.performance?.now?.() ?? Date.now();
+      this.#accountingActive = record.accountExecution ? record : previous;
+      let mounted;
+      try {
+        mounted = app.mount(root, {
+          core: options.core, session: processSession, windowId: id,
+          windowManager: this, args: options.args ?? null,
+          finishActivity: result => this.closeDialog(id, result === undefined ? null : result),
+          registerProcessRuntime: executor => attachRuntime(executor),
+          accountExecution: record.accountExecution,
+          onError: error => this.#failDialog(id, error)
+        });
+      } finally {
+        const duration = Math.max(0,
+          (this.#windowRef?.performance?.now?.() ?? Date.now()) - startedAt);
+        this.#accountingActive = previous;
+        if (record.accountExecution && duration > 0) {
+          Promise.resolve(record.accountExecution(duration)).catch(() => {});
+        }
+      }
+      if (mounted && typeof mounted.then === "function") {
+        mounted.then(dispose => {
+          if (typeof dispose !== "function") return;
+          if (this.#dialogs.get(id) === record && !record.closing) {
+            record.dispose = dispose;
+            record.activityStack[0].dispose = dispose;
+          } else {
+            Promise.resolve().then(() => dispose()).catch(error =>
+              console.error("Late Dialog Activity mount cleanup failed", appId, error)
+            );
+          }
+        }).catch(error => this.#failDialog(id, error));
+      } else if (typeof mounted === "function") {
+        record.dispose = mounted;
+        record.activityStack[0].dispose = mounted;
+      }
+      surface.focus?.();
+    } catch (error) {
+      void this.closeDialog(id, null);
+      throw error;
+    }
+    return id;
+  }
+
+  async closeDialog(id, result = null, fromKernel = false) {
+    const record = this.#dialogs.get(id);
+    if (!record || record.closing) return false;
+    record.closing = true;
+    for (const cleanup of [...record.childCleanups]) {
+      try { await cleanup(); }
+      catch (error) { console.error("Dialog Activity child cleanup failed", record.appId, error); }
+    }
+    record.childCleanups.clear();
+    try { await record.dispose?.(); }
+    catch (error) { console.error("Dialog Activity dispose failed", record.appId, error); }
+    record.dispose = null;
+    try { record.options?.core?.design?.releaseSession?.(record.processSession); }
+    catch (error) { console.error("Dialog Activity UI cleanup failed", record.appId, error); }
+    if (!fromKernel && !record.terminatingFromKernel && !record.terminationStarted &&
+        record.processSession && typeof record.terminateProcess === "function") {
+      record.terminationStarted = true;
+      try { await record.terminateProcess(record.processSession, "activity_finished"); }
+      catch (error) {
+        if (error?.code !== "ESTALE" && error?.code !== "ESRCH") {
+          console.error("Dialog Activity process termination failed", record.appId, error);
+        }
+      }
+    }
+    record.removeDialogListeners?.();
+    record.element.remove();
+    this.#dialogs.delete(id);
+    const normalized = result === undefined ? null : result;
+    try {
+      await record.options?.onActivityClosed?.({
+        dialogId: id, appId: record.appId, activityId: record.activityId, result: normalized
+      });
+    } catch (error) { console.error("Dialog Activity close callback failed", record.appId, error); }
+    return normalized;
+  }
+
+  #failDialog(id, error) {
+    const record = this.#dialogs.get(id);
+    if (!record || record.closing) return;
+    console.error("Application crashed inside dialog Activity:", record.appId, error);
+    void this.closeDialog(id, null);
+  }
+
+  hasActivityInstances(appId) {
+    if (typeof appId !== "string" || !appId) return false;
+    for (const dialog of this.#dialogs.values()) {
+      if (!dialog.closing && dialog.processSession?.appId === appId) return true;
+    }
+    for (const window of this.#windows.values()) {
+      if (window.closing || window.failed) continue;
+      if (window.activityStack?.some(entry =>
+        !entry.closing && entry.processSession?.appId === appId
+      )) return true;
+    }
+    return false;
+  }
+
   getActivityHost(processId) {
+    const dialog = [...this.#dialogs.values()].find(item =>
+      item.processSession?.processId === processId && !item.closing
+    );
+    if (dialog) return Object.freeze({
+      windowId: dialog.options?.parentWindowId || null, dialogId: dialog.id, appId: dialog.appId,
+      content: dialog.surface, root: dialog.activityStack[0]?.root || null,
+      dialogLayer: dialog.activityStack[0]?.root || null,
+      activityLayer: dialog.activityStack[0]?.root || null, activityId: dialog.activityId
+    });
     const record = [...this.#windows.values()].find(item =>
       item.activityStack?.some(entry => entry.processSession?.processId === processId) &&
       !item.closing && !item.failed
@@ -454,11 +656,14 @@ export class WindowManager {
     const entry = [...record.activityStack].reverse().find(item => item.processSession?.processId === processId);
     const activityLayer = entry?.root?.querySelector?.("[data-baklava-activity-layer]") || null;
     return Object.freeze({ windowId: record.id, appId: entry?.appId || record.appId,
-      content: record.content, activityLayer, activityId: entry?.activityId || null });
+      content: record.content, root: entry?.root || null,
+      dialogLayer: entry?.root || null, activityLayer, activityId: entry?.activityId || null });
   }
 
   async backProcess(processId) {
     if (typeof processId !== "string" || !processId) return false;
+    const dialog = [...this.#dialogs.values()].find(item => item.processSession?.processId === processId);
+    if (dialog) return this.closeDialog(dialog.id, null);
     const record = [...this.#windows.values()].find(item =>
       !item.closing && !item.failed &&
       item.activityStack?.at(-1)?.processSession?.processId === processId
@@ -577,6 +782,14 @@ export class WindowManager {
 
   registerChildCleanup(processId, cleanup) {
     if (typeof cleanup !== "function") throw new TypeError("Child cleanup must be a function");
+    const dialog = [...this.#dialogs.values()].find(item =>
+      item.processSession?.processId === processId && !item.closing
+    );
+    if (dialog) {
+      dialog.childCleanups.add(cleanup);
+      let active = true;
+      return () => { if (!active) return; active = false; dialog.childCleanups.delete(cleanup); };
+    }
     const record = [...this.#windows.values()].find(item =>
       item.activityStack?.some(entry => entry.processSession?.processId === processId) && !item.closing
     );
@@ -593,7 +806,11 @@ export class WindowManager {
     };
   }
 
-  async closeProcess(processId) {
+  async closeProcess(processId, result = null) {
+    const dialog = [...this.#dialogs.values()].find(item =>
+      item.processSession?.processId === processId
+    );
+    if (dialog) return this.closeDialog(dialog.id, result);
     const record = [...this.#windows.values()].find(item =>
       item.activityStack?.some(entry => entry.processSession?.processId === processId)
     );
@@ -694,6 +911,7 @@ export class WindowManager {
   }
 
   async dispose() {
+    await Promise.all([...this.#dialogs.keys()].map(id => this.closeDialog(id, null)));
     this.document.removeEventListener?.("keydown", this.#onBackKeyDown, true);
     this.#windowRef?.removeEventListener("popstate", this.#onPopState);
     this.#windowRef?.removeEventListener("error", this.#onError, true);

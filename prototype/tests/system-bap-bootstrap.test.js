@@ -75,11 +75,11 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.ok(progressEvents.some(event => event.percent >= 84));
   assert.ok(progressEvents.every((event, index) => index === 0 || event.percent >= progressEvents[index - 1].percent),
     "boot progress is monotonic across package install stages");
-  assert.equal(firstFetch.calls, 20,
-    "one repository request plus one download for each of the 19 system packages");
+  assert.equal(firstFetch.calls, 21,
+    "one repository request plus one download for each of the 20 system packages");
 
   const packages = env.core.installer.listPackages().filter(item => item.systemPackage === true);
-  assert.equal(packages.length, 19);
+  assert.equal(packages.length, 20);
   assert.ok(packages.every(item => item.baseImage === true && item.distribution === "system" &&
     item.ownerUid === "system" && item.distribution === "system"));
   for (const item of packages) {
@@ -99,6 +99,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "com.system.installer",
     "com.system.permissions",
     "com.system.process-monitor",
+    "com.system.root",
     "com.system.root-console",
     "com.system.settings",
     "com.system.volume",
@@ -146,7 +147,13 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   const processMonitorPackage = packages.find(item => item.id === "com.system.process-monitor");
   assert.equal(processMonitorPackage?.version, "0.2.5");
   const rootConsolePackage = packages.find(item => item.id === "com.system.root-console");
-  assert.equal(rootConsolePackage?.version, "0.2.5");
+  assert.equal(rootConsolePackage?.version, "0.2.6");
+  assert.equal(rootConsolePackage?.system?.workerEntry, "code/worker.js",
+    "Root Console command source must be shipped as a signed system Worker entry");
+  const resetPackage = packages.find(item => item.id === "com.system.root");
+  assert.equal(resetPackage?.name, "Reset");
+  assert.equal(resetPackage?.version, "0.1.1");
+  assert.equal(resetPackage?.desktop, true);
   const volumePackage = packages.find(item => item.id === "com.system.volume");
   assert.equal(volumePackage?.version, "0.1.8");
   assert.equal(volumePackage?.system?.uiExport, "mountVolumePanel");
@@ -206,7 +213,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
     "the app-local baseline exists independently of bootstrap authority");
 
   const permissionPackage = packages.find(item => item.id === "com.system.permissions");
-  assert.equal(permissionPackage?.version, "0.2.10",
+  assert.equal(permissionPackage?.version, "0.2.11",
     "the permissions BAP revision must advance when its packaged source or locale inventory changes");
   assert.equal(permissionPackage?.activities?.find(activity => activity.id === "main")?.screen, true,
     "Permissions UI must expose its main screen independently from its background service");
@@ -229,7 +236,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
 
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 19);
+  assert.equal(marker.packages.length, 20);
 
   const restored = createPrototypeEnvironment({
     documentRef: null,
@@ -301,7 +308,7 @@ test("first boot downloads signed system BAPs, installs them into the shared sys
   assert.equal(volatileBoot.cachedArchives, true);
   assert.equal(volatileFetch.calls, 1,
     "a volatile store has no committed bootstrap marker and therefore performs initial provisioning");
-  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 19);
+  assert.equal(volatileEnv.core.installer.listPackages().filter(item => item.systemPackage).length, 20);
 
   const restoredManager = restored.core.installer.listPackages()
     .find(item => item.id === "com.system.app-manager");
@@ -409,7 +416,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
     fetcher,
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.length, 19);
+  assert.equal(result.packages.length, 20);
   assert.ok(result.packages.some(item => item.id === "com.system.volume" && item.version === "0.1.8"));
   assert.deepEqual(requests, [
     "/prototype/packages/repository/index.json",
@@ -417,7 +424,7 @@ test("base-image revision migrates an existing v3 install by fetching only the n
   ], "existing signed packages are reused; only the new system package is downloaded");
   const marker = await durableStore.get("system/packages/bootstrap-v9");
   assert.equal(marker.schema, "baklava-system-package-bootstrap-v9");
-  assert.equal(marker.packages.length, 19);
+  assert.equal(marker.packages.length, 20);
 });
 
 test("an existing signed system image is incrementally migrated when a new UX service is added", async () => {
@@ -454,7 +461,7 @@ test("an existing signed system image is incrementally migrated when a new UX se
     systemServices: env.systemServices, archiveCache: memoryArchiveCache(), fetcher,
     baseUrl: "http://localhost/"
   });
-  assert.equal(result.packages.length, 19);
+  assert.equal(result.packages.length, 20);
   assert.ok(result.packages.some(item => item.id === "com.system.ux" && item.version === "0.1.8"));
   assert.deepEqual(requests, ["/prototype/packages/repository/index.json", "/prototype/packages/system/com.system.ux.bap"],
     "an old image downloads only the missing UX service and reuses every existing signed package");
@@ -598,8 +605,8 @@ test("signed system package bootstrap resolves every BAP below a GitHub Pages pr
     baseUrl: "https://pages.example/Baklava/"
   });
 
-  assert.equal(result.packages.length, 19);
-  assert.equal(requests.length, 20);
+  assert.equal(result.packages.length, 20);
+  assert.equal(requests.length, 21);
   assert.equal(requests[0], "/Baklava/prototype/packages/repository/index.json");
   assert.ok(requests.slice(1).every(path => path.startsWith("/Baklava/prototype/packages/system/")));
   assert.ok(result.packages.every(record => record.systemPackage === true && record.baseImage === true));

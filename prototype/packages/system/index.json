@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-12T21:37:17.551Z",
+  "generatedAt": "2026-12-14T15:49:08.395Z",
   "packages": [
     {
       "id": "com.system.animation",
@@ -47,7 +47,7 @@
       "name": "Design Service",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "filename": "com.system.design.bap",
       "url": "./com.system.design.bap",
       "systemPackage": true
@@ -117,7 +117,7 @@
       "name": "Permissions",
       "description": "Подписанный системный компонент Baklava",
       "category": "security",
-      "version": "0.2.10",
+      "version": "0.2.11",
       "filename": "com.system.permissions.bap",
       "url": "./com.system.permissions.bap",
       "systemPackage": true
@@ -133,11 +133,21 @@
       "systemPackage": true
     },
     {
+      "id": "com.system.root",
+      "name": "Reset",
+      "description": "Подписанный системный компонент Baklava",
+      "category": "system",
+      "version": "0.1.1",
+      "filename": "com.system.root.bap",
+      "url": "./com.system.root.bap",
+      "systemPackage": true
+    },
+    {
       "id": "com.system.root-console",
       "name": "Root JavaScript Console",
       "description": "Подписанный системный компонент Baklava",
       "category": "development",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "filename": "com.system.root-console.bap",
       "url": "./com.system.root-console.bap",
       "systemPackage": true

@@ -239,6 +239,21 @@ export class MemoryDurableStateStore {
     if (!keys.length) return Object.freeze({ committed: true, generation: this.#generation, operations: 0 });
     return this.commit(keys.map(key => ({ type: "delete", key })));
   }
+
+  async clearAll() {
+    const records = this.#records.size;
+    const cryptoKeys = this.#cryptoKeys.size;
+    const leases = this.#leases.size;
+    this.#records.clear();
+    this.#cryptoKeys.clear();
+    this.#cryptoKeyPromises.clear();
+    this.#leases.clear();
+    this.#generation++;
+    return Object.freeze({
+      committed: true, generation: this.#generation,
+      records, cryptoKeys, leases, durability: "memory"
+    });
+  }
 }
 
 export class IndexedDbDurableStateStore {
@@ -536,6 +551,34 @@ export class IndexedDbDurableStateStore {
     const rows = await this.list(prefix);
     if (!rows.length) return Object.freeze({ committed: true, operations: 0, durability: "strict" });
     return this.commit(rows.map(row => ({ type: "delete", key: row.key })));
+  }
+
+  async clearAll() {
+    const db = await this.#open();
+    const names = [this.#storeName, this.#keyStoreName, this.#leaseStoreName]
+      .filter(name => db.objectStoreNames.contains(name));
+    if (!names.length) {
+      db.close();
+      this.#dbPromise = null;
+      return Object.freeze({ committed: true, stores: 0, durability: "strict" });
+    }
+    return await new Promise((resolve, reject) => {
+      let transaction;
+      try {
+        transaction = db.transaction(names, "readwrite");
+        for (const name of names) transaction.objectStore(name).clear();
+      } catch (error) {
+        reject(new KernelError("EIO", "Durable full reset could not clear every store: " + error?.message));
+        return;
+      }
+      transaction.oncomplete = () => {
+        db.close();
+        this.#dbPromise = null;
+        resolve(Object.freeze({ committed: true, stores: names.length, durability: "strict" }));
+      };
+      transaction.onerror = () => reject(new KernelError("EIO", "Durable full reset transaction failed"));
+      transaction.onabort = () => reject(new KernelError("EIO", "Durable full reset transaction aborted"));
+    });
   }
 
   async close() {

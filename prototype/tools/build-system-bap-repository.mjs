@@ -42,7 +42,11 @@ const roles = {
     ui: "entry.js", uiExport: "mountResourceMonitor",
     worker: "worker.js", workerExport: "runResourceMonitorWorker", uiMode: "worker-vdom", bootOrder: 100
   },
-  "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", bootOrder: 500 },
+  "com.system.root-console": { role: "ui", ui: "entry.js", uiExport: "mountRootConsole", worker: "worker.js", workerExport: "runRootConsoleWorker", bootOrder: 500 },
+  "com.system.root": {
+    role: "ui", ui: "entry.js", uiExport: "mountRootResetDialog",
+    bootOrder: 500, presentation: "dialog"
+  },
   "com.system.settings": { role: "ui", ui: "entry.js", uiExport: "mountSettings", bootOrder: 500 },
   "com.system.ux": { role: "service", service: "service.js", serviceExport: "startUxService", bootOrder: 25 },
   "com.system.window-manager": { role: "service", service: "service.js", serviceExport: "startWindowManagerService", bootOrder: 30 },
@@ -197,6 +201,7 @@ for (const manifest of SYSTEM_PACKAGE_MANIFESTS) {
           id: "main", entry: "code/main.js", exported: true,
           screen: spec.screen !== false,
           ...(spec.desktopProvider ? { defaultRoles: ["desktop"] } : {}),
+          ...(spec.presentation ? { presentation: spec.presentation } : {}),
           launchMode: "singleTask"
         },
         ...(spec.activities || []).map(activity => ({

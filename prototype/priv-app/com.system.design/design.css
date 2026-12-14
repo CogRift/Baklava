@@ -3464,8 +3464,59 @@ svg {
 }
 
 /* System Design popup API. A modal portal is created by ui.design, never by app DOM. */
-.md3-popup-host {
+
+/* Activity-scoped dialogs stay inside the active window/Activity surface. */
+.baklava-dialog-activity-backdrop {
+  position: absolute;
+  z-index: 10080;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+  overflow: auto;
+  isolation: isolate;
+  background: rgb(0 0 0 / 48%);
+  color: var(--md-sys-color-on-surface);
+}
+.baklava-dialog-activity-surface {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: min(560px, 100%);
+  max-height: min(90%, 760px);
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 26px;
+  background: var(--md-sys-color-surface-container-high, var(--md-sys-color-surface));
+  color: var(--md-sys-color-on-surface);
+  box-shadow: 0 18px 56px rgb(0 0 0 / 34%);
+}
+.baklava-dialog-activity-root {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+.baklava-dialog-activity-backdrop[data-dialog-fullscreen="true"] {
   position: fixed;
+  z-index: 20000;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+}
+.baklava-dialog-activity-backdrop[data-dialog-fullscreen="true"] .baklava-dialog-activity-surface {
+  width: 100%;
+  max-width: none;
+  max-height: 100%;
+  height: 100%;
+}
+
+
+.md3-popup-host {
+  position: absolute;
   z-index: 10050;
   inset: 0;
   display: grid;
@@ -3480,6 +3531,7 @@ svg {
   animation: md3-popup-backdrop-in 140ms ease-out both;
 }
 .md3-popup-host[data-popup-modal="false"] { background: transparent; pointer-events: none; }
+.md3-popup-host[data-popup-fullscreen="true"] { position: fixed; }
 .md3-popup-host[data-popup-modal="false"] .md3-popup-root { pointer-events: auto; }
 .md3-popup-host[data-parent-popup-id]:not([data-parent-popup-id=""]) {
   position: absolute;

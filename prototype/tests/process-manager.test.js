@@ -18,12 +18,12 @@ test("process manager enforces inherited memory limits across a parent container
   const manager = new KernelProcessManager({ cryptoProvider: webcrypto });
   const parent = manager.create({
     appId: "test.parent", uid: "alice", sessionId: "parent-session-0001",
-    limits: limits({ memoryBytes: 1024 * 1024 })
+    limits: limits({ memoryBytes: 1024 * 1024, cpuBudgetMsPerSecond: 100 })
   });
   const child = manager.create({
     appId: "test.child", uid: "alice", sessionId: "child-session-0001",
     parentProcessId: parent,
-    limits: limits({ memoryBytes: 8 * 1024 * 1024 })
+    limits: limits({ memoryBytes: 8 * 1024 * 1024, cpuBudgetMsPerSecond: 25 })
   });
 
   assert.equal(manager.status(child).resources.memoryBytes, 1024 * 1024);
@@ -71,36 +71,45 @@ test("render memory is isolated from ordinary memory and objects cannot cross pr
   assert.equal(manager.status(first).renderMemory.usedBytes, 0);
 });
 
-test("CPU accounting charges a child's work to its parent container", () => {
+test("CPU allocations are carved from parent containers and usage stays process-local", () => {
   let now = 1000;
-  const manager = new KernelProcessManager({
-    cryptoProvider: webcrypto,
-    clock: () => now
-  });
+  const manager = new KernelProcessManager({ cryptoProvider: webcrypto, clock: () => now });
   const parent = manager.create({
     appId: "test.cpu", uid: "alice", sessionId: "cpu-parent-000001",
-    limits: limits({ cpuBudgetMsPerSecond: 10 })
+    role: "root", limits: limits({ cpuBudgetMsPerSecond: 100 })
   });
   const child = manager.create({
     appId: "test.cpu", uid: "alice", sessionId: "cpu-child-000001",
-    parentProcessId: parent,
-    limits: limits({ cpuBudgetMsPerSecond: 5 })
+    parentProcessId: parent, role: "root",
+    limits: limits({ cpuBudgetMsPerSecond: 30 })
+  });
+  const grandchild = manager.create({
+    appId: "test.cpu", uid: "alice", sessionId: "cpu-grandchild-0001",
+    parentProcessId: child, role: "root",
+    limits: limits({ cpuBudgetMsPerSecond: 10 })
   });
 
-  const parentTicket = manager.beginCpu(parent);
-  now += 6;
-  manager.finishCpu(parentTicket);
-  const childTicket = manager.beginCpu(child);
-  now += 5;
-  assert.throws(
-    () => manager.finishCpu(childTicket),
-    error => error.code === "ECPU"
-  );
-  assert.equal(manager.status(parent).cpu.treeWindowUsedMs, 0,
-    "elapsed task time must not be reported as measured JavaScript CPU");
-  assert.equal(manager.status(parent).cpu.treeBudgetUsedMs, 11);
-  assert.equal(manager.status(parent).cpu.workElapsedMs, 11);
-  assert.throws(() => manager.beginCpu(parent), error => error.code === "ECPU");
+  assert.equal(manager.status(parent).cpu.allocatedBudgetMs, 100);
+  assert.equal(manager.status(parent).cpu.reservedForChildrenMs, 30);
+  assert.equal(manager.availableCpuBudget(parent), 70);
+  assert.equal(manager.availableCpuBudget(child), 20);
+  assert.equal(manager.availableCpuBudget(grandchild), 10);
+
+  now += 12;
+  manager.accountExecution(grandchild, 12);
+  assert.equal(manager.isRunning(grandchild), true, "CPU overrun must not terminate the child PID");
+  assert.equal(manager.availableCpuBudget(grandchild), 0);
+  assert.equal(manager.cpuThrottleDelayMs(grandchild), 988);
+  assert.equal(manager.availableCpuBudget(child), 20, "grandchild usage is not charged to its parent");
+  assert.equal(manager.availableCpuBudget(parent), 70, "descendant usage is not charged twice to the root container");
+  assert.equal(manager.status(parent).cpu.windowUsedMs, 0);
+
+  now += 1000;
+  assert.equal(manager.availableCpuBudget(grandchild), 10);
+  manager.terminate(grandchild, "test_complete");
+  assert.equal(manager.status(child).cpu.reservedForChildrenMs, 0,
+    "exiting a child returns its reserved budget to its parent");
+  assert.equal(manager.availableCpuBudget(child), 30);
 });
 
 test("process termination recursively releases child process allocations", () => {
@@ -187,7 +196,8 @@ test("process inventory reports active Worker work, limits, and isolated process
   assert.equal(snapshot.cpu.usagePercent, 0,
     "an in-flight asynchronous task must not be shown as CPU usage");
   assert.equal(snapshot.cpu.inFlightMs, 40);
-  assert.equal(snapshot.cpu.budgetPercent, 40);
+  assert.equal(snapshot.cpu.budgetPercent, 0,
+    "asynchronous work tickets must not consume CPU budget");
   assert.equal(snapshot.failureCount, 1);
   assert.equal(snapshot.lastError.code, "ETIMEDOUT");
   assert.equal(snapshot.lastError.message, "worker was terminated");
@@ -205,12 +215,12 @@ test("managed JavaScript heap owns real ArrayBuffer arenas and enforces process-
   const manager = new KernelProcessManager({ cryptoProvider: webcrypto });
   const parent = manager.create({
     appId: "test.heap", uid: "alice", sessionId: "heap-parent-000001",
-    limits: limits({ memoryBytes: 1024 * 1024 })
+    limits: limits({ memoryBytes: 1024 * 1024, cpuBudgetMsPerSecond: 100 })
   });
   const child = manager.create({
     appId: "test.heap", uid: "alice", sessionId: "heap-child-000001",
     parentProcessId: parent,
-    limits: limits({ memoryBytes: 1024 * 1024 })
+    limits: limits({ memoryBytes: 1024 * 1024, cpuBudgetMsPerSecond: 25 })
   });
   const second = manager.create({
     appId: "test.heap", uid: "alice", sessionId: "heap-other-000001"
@@ -256,34 +266,45 @@ test("process inventory distinguishes preemptible Workers from shared-renderer w
     kind: "application-window"
   });
   assert.deepEqual(manager.status(worker).execution, {
-    context: "dedicated-worker", preemptible: true, enforcement: "supervisor-watchdog"
+    context: "dedicated-worker", preemptible: true, enforcement: "kernel-scheduled-slices"
   });
   assert.deepEqual(manager.status(window).execution, {
     context: "sandboxed-iframe", preemptible: false, enforcement: "post-callback-only"
   });
 });
 
-test("available CPU budget is clamped by every ancestor process window", () => {
+test("CPU budget is reserved per child and independent of parent/sibling consumption", () => {
   let now = 1000;
   const manager = new KernelProcessManager({ cryptoProvider: webcrypto, clock: () => now });
   const parent = manager.create({
     appId: "test.cpu-tree", uid: "alice", sessionId: "cpu-tree-parent-0001",
-    limits: limits({ cpuBudgetMsPerSecond: 8 })
+    limits: limits({ cpuBudgetMsPerSecond: 100 })
   });
-  const child = manager.create({
+  const first = manager.create({
     appId: "test.cpu-tree", uid: "alice", sessionId: "cpu-tree-child-0001",
-    parentProcessId: parent,
-    limits: limits({ cpuBudgetMsPerSecond: 5 })
+    parentProcessId: parent, limits: limits({ cpuBudgetMsPerSecond: 25 })
   });
-  assert.equal(manager.availableCpuBudget(child), 5);
-  now += 4;
-  manager.accountExecution(parent, 4);
-  assert.equal(manager.availableCpuBudget(child), 4);
-  now += 3;
-  manager.accountExecution(child, 3);
-  assert.equal(manager.availableCpuBudget(child), 1);
-  now += 1000;
-  assert.equal(manager.availableCpuBudget(child), 5);
+  const second = manager.create({
+    appId: "test.cpu-tree", uid: "alice", sessionId: "cpu-tree-child-0002",
+    parentProcessId: parent, limits: limits({ cpuBudgetMsPerSecond: 20 })
+  });
+
+  assert.equal(manager.availableCpuBudget(parent), 55);
+  assert.equal(manager.availableCpuBudget(first), 25);
+  assert.equal(manager.availableCpuBudget(second), 20);
+  now += 50;
+  manager.accountExecution(parent, 50);
+  assert.equal(manager.availableCpuBudget(parent), 5);
+  assert.equal(manager.availableCpuBudget(first), 25);
+  now += 30;
+  manager.accountExecution(first, 30);
+  assert.equal(manager.isRunning(first), true);
+  assert.equal(manager.availableCpuBudget(first), 0);
+  assert.equal(manager.availableCpuBudget(second), 20,
+    "one child's overrun must not consume its sibling's reservation");
+  now += 920;
+  assert.equal(manager.availableCpuBudget(parent), 55);
+  assert.equal(manager.availableCpuBudget(first), 25);
 });
 
 test("measured JavaScript execution is charged to its real process window", () => {
@@ -479,14 +500,23 @@ test("Kernel process API creates isolated child Workers, delivers signals and en
     resourceLimits: { maxDepth: 3 }
   });
   const manyChildren = [];
-  for (let index = 0; index < 96; index += 1) {
+  for (let index = 0; index < 30; index += 1) {
     manyChildren.push(await env.core.process.spawn(manyChildrenParent, {
       name: "worker-" + index,
-      entryUrl: "https://example.test/worker-" + index + ".js"
+      entryUrl: "https://example.test/worker-" + index + ".js",
+      resourceLimits: { cpuBudgetMsPerSecond: 5 }
     }));
   }
-  assert.equal((await env.core.process.status(manyChildrenParent)).childProcessCount, 96,
-    "ordinary child processes have no per-parent count quota");
+  assert.equal((await env.core.process.status(manyChildrenParent)).childProcessCount, 30,
+    "the parent can reserve its entire 150 ms/s allocation in 30 child slices without an arbitrary child-count cap");
+  await assert.rejects(
+    env.core.process.spawn(manyChildrenParent, {
+      name: "worker-over-budget",
+      entryUrl: "https://example.test/worker-over-budget.js",
+      resourceLimits: { cpuBudgetMsPerSecond: 5 }
+    }),
+    error => error.code === "EDQUOT"
+  );
   await env.systemServices.processTerminate(manyChildrenParent, "test_complete");
 
   const directChild = env.kernel.createSession({
@@ -512,34 +542,50 @@ test("Kernel process API creates isolated child Workers, delivers signals and en
 });
 
 
-test("Kernel watchdog terminates a Worker that never yields within its CPU budget", async () => {
+test("Kernel throttles a Worker after its reserved CPU slice without terminating the PID", async () => {
   FakeProcessWorker.instances = [];
+  let now = 1000;
   const env = createPrototypeEnvironment({
     documentRef: null,
     rtosWorkerCtor: null,
-    processWorkerCtor: FakeProcessWorker
+    processWorkerCtor: FakeProcessWorker,
+    permissionClock: () => now
   });
   await env.ready;
   const parent = env.kernel.createSession({
-    appId: "test.cpu-watchdog", uid: "alice", sandboxMode: "strict"
+    appId: "test.cpu-scheduler", uid: "alice", sandboxMode: "strict"
   });
   const child = await env.core.process.spawn(parent, {
-    name: "non-yielding-worker",
-    entryUrl: "https://example.test/non-yielding.js",
+    name: "scheduled-worker",
+    entryUrl: "https://example.test/scheduled.js",
     resourceLimits: { cpuBudgetMsPerSecond: 5 }
   });
   const worker = FakeProcessWorker.instances.at(-1);
   assert.ok(worker);
+
   worker.emitControl({ type: "EXECUTION_START", executionId: 1 });
-  await new Promise(resolve => setTimeout(resolve, 35));
-  assert.equal(worker.terminated, true,
-    "the supervisor must terminate the Worker even when it never sends EXECUTION_END");
-  assert.equal((await env.core.process.status(parent)).childProcessCount, 0,
-    "the hung child must be removed from its process tree");
-  await assert.rejects(
-    env.core.process.status({ ...parent, processId: child.processId }),
-    error => ["EACCES", "ESTALE", "ESRCH"].includes(error.code)
-  );
+  assert.equal(await waitForProcessTest(() => worker.receivedControl.some(message =>
+    message.type === "EXECUTION_GRANT" && message.executionId === 1
+  )), true, "Kernel grants the first callback from the child's reserved slice");
+  now += 6;
+  worker.emitControl({ type: "EXECUTION_END", executionId: 1, durationMs: 6 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  worker.emitControl({ type: "EXECUTION_START", executionId: 2 });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(worker.terminated, false, "CPU pressure must not terminate the Worker");
+  assert.equal((await env.core.process.status(parent)).childProcessCount, 1,
+    "the throttled PID remains in its parent container");
+  assert.equal(worker.receivedControl.some(message =>
+    message.type === "EXECUTION_GRANT" && message.executionId === 2
+  ), false, "the next callback waits for the child's CPU window");
+  now += 1000;
+
+  assert.equal(await waitForProcessTest(() => worker.receivedControl.some(message =>
+    message.type === "EXECUTION_GRANT" && message.executionId === 2
+  ), 1200), true, "the same Worker resumes when its reserved window renews");
+  assert.equal(worker.terminated, false);
+  worker.emitControl({ type: "EXECUTION_END", executionId: 2, durationMs: 1 });
   await env.systemServices.processTerminate(parent, "test_complete");
 });
 
@@ -683,32 +729,30 @@ test("system process inventory is restricted to the built-in Resource Monitor ca
 });
 
 
-test("measured JavaScript CPU samples enforce process and ancestor budgets", () => {
+test("measured JavaScript CPU overrun is accounted without failing the process", () => {
   let now = 1000;
   const manager = new KernelProcessManager({ cryptoProvider: webcrypto, clock: () => now });
   const parent = manager.create({
     appId: "test.cpu.parent", uid: "alice", sessionId: "cpu-parent-budget-01",
-    limits: limits({ cpuBudgetMsPerSecond: 5 })
+    limits: limits({ cpuBudgetMsPerSecond: 100 })
   });
   const child = manager.create({
     appId: "test.cpu.child", uid: "alice", sessionId: "cpu-child-budget-01",
-    parentProcessId: parent,
-    limits: limits({ cpuBudgetMsPerSecond: 20 })
+    parentProcessId: parent, limits: limits({ cpuBudgetMsPerSecond: 20 })
   });
 
   now += 6;
-  assert.throws(() => manager.accountExecution(child, 6),
-    error => error.code === "ECPU");
-  assert.equal(manager.status(child).cpu.windowUsedMs, 6);
-  now += 1;
-  assert.throws(() => manager.accountExecution(child, 1),
-    error => error.code === "ECPU");
-  now += 999;
+  assert.equal(manager.accountExecution(child, 25).cpu.windowUsedMs, 6,
+    "only the portion inside the current one-second window is charged");
+  assert.equal(manager.isRunning(child), true);
+  assert.equal(manager.availableCpuBudget(child), 14);
+  assert.equal(manager.availableCpuBudget(parent), 80);
+  now += 1002;
   assert.equal(manager.accountExecution(child, 2).cpu.windowUsedMs, 2);
 });
 
 
-test("Kernel terminates an app-window PID after measured JavaScript CPU budget exhaustion", async () => {
+test("Kernel keeps an app-window PID alive after a measured CPU overrun", async () => {
   const env = createPrototypeEnvironment({ documentRef: null, rtosWorkerCtor: null });
   await env.ready;
   const session = env.systemServices.processStart({
@@ -718,12 +762,8 @@ test("Kernel terminates an app-window PID after measured JavaScript CPU budget e
     resourceLimits: { cpuBudgetMsPerSecond: 5 }
   });
   await new Promise(resolve => setTimeout(resolve, 10));
-  await assert.rejects(
-    env.systemServices.processAccountExecution(session, 6),
-    error => error.code === "ECPU"
-  );
-  await assert.rejects(
-    env.core.process.status(session),
-    error => ["ESTALE", "ESRCH"].includes(error.code)
-  );
+  const result = await env.systemServices.processAccountExecution(session, 6);
+  assert.equal(result.cpu.windowUsedMs, 6);
+  assert.equal((await env.core.process.status(session)).state, "running");
+  await env.systemServices.processTerminate(session, "test_complete");
 });

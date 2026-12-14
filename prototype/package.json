@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "python3 ./serve.py",
-    "test": "node --test --test-concurrency=1 ./tests/*.test.js",
+    "test": "for file in ./tests/*.test.js; do node --import ./tests/register-css-module-loader.mjs --test --test-concurrency=1 \"$file\" || exit 1; done",
     "check": "node --check ../service-worker.js && for f in $(find . -name '*.js' -not -path './node_modules/*'); do node --check \"$f\" || exit 1; done",
     "verify": "npm run check && npm test && npm run verify:packages",
     "verify:browser": "npm run verify && node tools/browser-migration-smoke.mjs && node tools/render-rasterization-browser-smoke.mjs && node tools/activity-browser-smoke.mjs && node tools/file-manager-browser-smoke.mjs",

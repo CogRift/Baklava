@@ -1,4 +1,4 @@
-import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.5";
+import { compareBapVersions, validateBapManifest } from "./bap-manifest-validator.js?v=0.1.6";
 import { SYSTEM_PACKAGE_MANIFESTS } from "./system-package-manifests.js?v=0.1.1";
 import { readBapArchive } from "./bap-archive.js";
 
@@ -154,6 +154,16 @@ export function createSystemPackageArchiveCache({
         transaction.oncomplete = () => resolve(true);
         transaction.onerror = () => reject(transaction.error || new Error("System package cache write failed"));
         transaction.onabort = () => reject(transaction.error || new Error("System package cache write aborted"));
+      });
+    },
+    async clear() {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(ARCHIVE_CACHE_STORE, "readwrite");
+        transaction.objectStore(ARCHIVE_CACHE_STORE).clear();
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => reject(transaction.error || new Error("System package cache reset failed"));
+        transaction.onabort = () => reject(transaction.error || new Error("System package cache reset aborted"));
       });
     }
   });

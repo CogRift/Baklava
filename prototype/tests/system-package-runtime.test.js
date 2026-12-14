@@ -150,7 +150,7 @@ test("signed Design Service BAP contains the post-compositor Display Effects imp
   const runtime = new TextDecoder().decode(archive.entries.get(runtimePath) || new Uint8Array());
 
   assert.equal(manifest.id, "com.system.design");
-  assert.equal(manifest.version, "0.2.9");
+  assert.equal(manifest.version, "0.2.10");
   assert.ok(service.includes('import "./design.css";'));
   assert.ok(service.includes('import "./editor-field.css";'));
   assert.ok(archive.entries.has("code/priv-app/com.system.design/design.css"));

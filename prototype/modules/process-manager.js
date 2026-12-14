@@ -22,6 +22,7 @@ const MAX_LIMITS = Object.freeze({
 });
 
 const SAFE_LABEL = /^[a-z0-9._ -]{1,64}$/i;
+const DEFAULT_CHILD_CPU_ALLOCATION_RATIO = 0.25;
 
 function fail(code, message) {
   throw new KernelError(code, message);
@@ -170,24 +171,22 @@ export class KernelProcessManager {
     return total;
   }
 
-  #subtreeCpuWindowUsage(record, now, visited = new Set()) {
-    if (visited.has(record.id)) fail("ELOOP", "Process hierarchy contains a cycle");
-    visited.add(record.id);
-    let total = record.cpuBudgetWindowUsedMs + this.#activeCpuMs(record, now);
-    for (const child of this.#children(record.id)) {
-      total += this.#subtreeCpuWindowUsage(child, now, visited);
-    }
-    return total;
+  #cpuBudgetChildren(parentProcessId) {
+    return [...this.#records.values()].filter(record =>
+      record.state === "running" && record.cpuBudgetParentProcessId === parentProcessId
+    );
   }
 
-  #subtreeMeasuredCpuWindowUsage(record, visited = new Set()) {
-    if (visited.has(record.id)) fail("ELOOP", "Process hierarchy contains a cycle");
-    visited.add(record.id);
-    let total = record.cpuWindowUsedMs;
-    for (const child of this.#children(record.id)) {
-      total += this.#subtreeMeasuredCpuWindowUsage(child, visited);
-    }
-    return total;
+  #cpuReservedForChildren(record) {
+    return this.#cpuBudgetChildren(record.id).reduce(
+      (total, child) => total + child.limits.cpuBudgetMsPerSecond, 0
+    );
+  }
+
+  #ownCpuBudgetLimit(record) {
+    // Child allocations are carved out at process creation, not charged as
+    // runtime usage against the parent or other sibling processes.
+    return Math.max(0, record.limits.cpuBudgetMsPerSecond - this.#cpuReservedForChildren(record));
   }
 
   #subtreeActiveCpuCalls(record, visited = new Set()) {
@@ -200,19 +199,39 @@ export class KernelProcessManager {
     return total;
   }
 
-  #effectiveLimits(requested, parent, allowPolicyExpansion = false) {
+  #effectiveLimits(requested, parent, allowPolicyExpansion = false, cpuBudgetParent = parent) {
     const limits = {};
     for (const key of Object.keys(DEFAULT_LIMITS)) {
-      const requestedValue = boundedLimit(requested?.[key], key, DEFAULT_LIMITS[key]);
+      const explicitValue = requested?.[key];
+      const requestedValue = boundedLimit(explicitValue, key, DEFAULT_LIMITS[key]);
       const policyCap = allowPolicyExpansion && key === "memoryBytes"
         ? MAX_LIMITS[key] : DEFAULT_LIMITS[key];
+      if (key === "cpuBudgetMsPerSecond" && cpuBudgetParent) {
+        const unallocated = this.#ownCpuBudgetLimit(cpuBudgetParent);
+        // The parent may delegate its entire remaining allocation. A container
+        // with zero own slice stays alive but its future callbacks are throttled.
+        const childCapacity = Math.max(0, unallocated);
+        const defaultAllocation = childCapacity < MIN_LIMITS.cpuBudgetMsPerSecond
+          ? 0
+          : Math.max(MIN_LIMITS.cpuBudgetMsPerSecond,
+            Math.floor(childCapacity * DEFAULT_CHILD_CPU_ALLOCATION_RATIO));
+        const allocation = explicitValue === undefined
+          ? Math.min(DEFAULT_LIMITS.cpuBudgetMsPerSecond, defaultAllocation)
+          : Math.min(requestedValue, policyCap);
+        if (allocation < MIN_LIMITS.cpuBudgetMsPerSecond || allocation > childCapacity) {
+          fail("EDQUOT", "Child CPU allocation exceeds the unallocated budget of its parent container");
+        }
+        limits[key] = allocation;
+        continue;
+      }
       limits[key] = Math.min(requestedValue, policyCap, parent ? parent.limits[key] : policyCap);
     }
     return limits;
   }
 
   create({
-    appId, uid, sessionId, parentProcessId = null, limits = null,
+    appId, uid, sessionId, parentProcessId = null,
+    cpuBudgetParentProcessId = parentProcessId, limits = null,
     allowPolicyExpansion = false, role = "application",
     name = appId, kind = "application"
   }) {
@@ -222,9 +241,14 @@ export class KernelProcessManager {
       fail("EINVAL", "Invalid process identity");
     }
     const parent = parentProcessId ? this.#record(parentProcessId) : null;
+    const cpuBudgetParent = cpuBudgetParentProcessId
+      ? this.#record(cpuBudgetParentProcessId) : parent;
     if (parent) {
       if (parent.uid !== uid) fail("EACCES", "Child process must remain in its parent's user identity");
       if (parent.depth + 1 > parent.limits.maxDepth) fail("ELOOP", "Process nesting depth exceeded");
+    }
+    if (cpuBudgetParent && cpuBudgetParent.uid !== uid) {
+      fail("EACCES", "Child CPU allocation must remain inside its owner's container identity");
     }
     this.#pruneExitedRecords();
     if (this.#records.size >= 4096) {
@@ -237,6 +261,7 @@ export class KernelProcessManager {
       uid,
       sessionId,
       parentProcessId,
+      cpuBudgetParentProcessId: cpuBudgetParent?.id || null,
       depth: parent ? parent.depth + 1 : 0,
       role: String(role).slice(0, 32),
       name: String(name || appId).slice(0, 96),
@@ -245,7 +270,7 @@ export class KernelProcessManager {
       createdAt: this.#clock(),
       terminatedAt: null,
       exitReason: null,
-      limits: this.#effectiveLimits(limits, parent, allowPolicyExpansion),
+      limits: this.#effectiveLimits(limits, parent, allowPolicyExpansion, cpuBudgetParent),
       memoryUsedBytes: 0,
       temporaryMemoryBonusBytes: 0,
       renderMemoryUsedBytes: 0,
@@ -270,13 +295,8 @@ export class KernelProcessManager {
 
   assertRunnable(processId) {
     const record = this.#record(processId);
-    const now = this.#clock();
-    for (const owner of [record, ...this.#ancestors(record)]) {
-      this.#resetCpuWindows(owner, now);
-      if (this.#subtreeCpuWindowUsage(owner, now) >= owner.limits.cpuBudgetMsPerSecond) {
-        fail("ECPU", "Process or parent container exhausted its cooperative CPU budget");
-      }
-    }
+    // CPU pressure is a scheduling pause, never a process lifecycle failure.
+    this.#resetCpuWindows(record, this.#clock());
     return true;
   }
 
@@ -306,36 +326,27 @@ export class KernelProcessManager {
     const now = this.#clock();
     this.#resetCpuWindows(record, now);
     record.activeCpuTickets.delete(ticket.ticketId);
-    const elapsed = Math.max(0, now - ticket.startedAt);
-    const windowElapsed = Math.max(0, now - Math.max(ticket.startedAt, record.cpuWindowStartedAt));
-    record.cpuBudgetWindowUsedMs += windowElapsed;
-    record.workElapsedMs += elapsed;
+    // Work tickets cover async Router/IPC/I/O waits. Record their wall lifetime,
+    // but do not count it as CPU usage or charge it to any ancestor container.
+    record.workElapsedMs += Math.max(0, now - ticket.startedAt);
     record.lastActivityAt = now;
-    for (const parent of this.#ancestors(record)) {
-      this.#resetCpuWindows(parent, now);
-      parent.workElapsedMs += elapsed;
-      if (this.#subtreeCpuWindowUsage(parent, now) > parent.limits.cpuBudgetMsPerSecond) {
-        fail("ECPU", "Process exceeded its parent container CPU budget");
-      }
-    }
-    if (this.#subtreeCpuWindowUsage(record, now) > record.limits.cpuBudgetMsPerSecond) {
-      fail("ECPU", "Process exceeded its cooperative CPU budget");
-    }
     return this.status(ticket.processId);
   }
 
   availableCpuBudget(processId) {
     const record = this.#record(processId);
+    this.#resetCpuWindows(record, this.#clock());
+    return Math.max(0, this.#ownCpuBudgetLimit(record) - record.cpuBudgetWindowUsedMs);
+  }
+
+  cpuThrottleDelayMs(processId) {
+    const record = this.#record(processId);
     const now = this.#clock();
-    let remainingMs = Number.POSITIVE_INFINITY;
-    for (const owner of [record, ...this.#ancestors(record)]) {
-      this.#resetCpuWindows(owner, now);
-      remainingMs = Math.min(
-        remainingMs,
-        owner.limits.cpuBudgetMsPerSecond - this.#subtreeCpuWindowUsage(owner, now)
-      );
-    }
-    return Math.max(0, Number.isFinite(remainingMs) ? remainingMs : 0);
+    this.#resetCpuWindows(record, now);
+    const ownBudget = this.#ownCpuBudgetLimit(record);
+    if (ownBudget <= 0) return 1000;
+    if (record.cpuBudgetWindowUsedMs < ownBudget) return 0;
+    return Math.max(1, record.cpuWindowStartedAt + 1000 - now);
   }
 
   accountExecution(processId, durationMs) {
@@ -352,14 +363,8 @@ export class KernelProcessManager {
     record.cpuBudgetWindowUsedMs += measuredInWindow;
     record.cpuTotalMs += durationMs;
     record.lastActivityAt = now;
-    for (const owner of [record, ...this.#ancestors(record)]) {
-      this.#resetCpuWindows(owner, now);
-      if (this.#subtreeCpuWindowUsage(owner, now) > owner.limits.cpuBudgetMsPerSecond) {
-        fail("ECPU", owner.id === record.id
-          ? "Process exceeded its measured JavaScript CPU budget"
-          : "Process tree exceeded its parent container CPU budget");
-      }
-    }
+    // Overshooting a slice is still valid measured work. The next callback is
+    // scheduled after this PID's window renews; neither it nor its parent exits.
     return this.status(processId);
   }
 
@@ -611,8 +616,9 @@ export class KernelProcessManager {
     const descendants = this.#subtreeUsage(record, "memoryUsedBytes");
     const renderDescendants = this.#subtreeUsage(record, "renderMemoryUsedBytes");
     const ownActiveMs = this.#activeCpuMs(record, now);
-    const treeBudgetMs = this.#subtreeCpuWindowUsage(record, now);
-    const treeMeasuredCpuMs = this.#subtreeMeasuredCpuWindowUsage(record);
+    const ownCpuBudgetMs = this.#ownCpuBudgetLimit(record);
+    const reservedForChildrenMs = this.#cpuReservedForChildren(record);
+    const availableBudgetMs = Math.max(0, ownCpuBudgetMs - record.cpuBudgetWindowUsedMs);
     const treeActiveCalls = this.#subtreeActiveCpuCalls(record);
     const error = record.lastError ? Object.freeze({ ...record.lastError }) : null;
     return Object.freeze({
@@ -620,6 +626,7 @@ export class KernelProcessManager {
       appId: record.appId,
       uid: record.uid,
       parentProcessId: record.parentProcessId,
+      cpuBudgetParentProcessId: record.cpuBudgetParentProcessId,
       childProcessCount: this.#children(record.id).length,
       depth: record.depth,
       role: record.role,
@@ -630,7 +637,7 @@ export class KernelProcessManager {
           : record.kind === "application-window" ? "sandboxed-iframe"
           : record.kind === "kernel" ? "kernel-host" : "shared-renderer",
         preemptible: record.kind === "worker",
-        enforcement: record.kind === "worker" ? "supervisor-watchdog"
+        enforcement: record.kind === "worker" ? "kernel-scheduled-slices"
           : record.kind === "application-window" ? "post-callback-only"
           : "runtime-dependent"
       }),
@@ -668,16 +675,23 @@ export class KernelProcessManager {
         inFlightMs: ownActiveMs,
         activeCalls: record.activeCpuTickets.size,
         workElapsedMs: record.workElapsedMs,
-        budgetUsedMs: record.cpuBudgetWindowUsedMs + ownActiveMs,
-        budgetPercent: record.limits.cpuBudgetMsPerSecond
-          ? (record.cpuBudgetWindowUsedMs + ownActiveMs) / record.limits.cpuBudgetMsPerSecond * 100 : 0,
-        treeWindowUsedMs: treeMeasuredCpuMs,
-        treeUsagePercent: treeMeasuredCpuMs / 10,
-        treeBudgetUsedMs: treeBudgetMs,
-        treeBudgetPercent: record.limits.cpuBudgetMsPerSecond
-          ? treeBudgetMs / record.limits.cpuBudgetMsPerSecond * 100 : 0,
+        budgetUsedMs: record.cpuBudgetWindowUsedMs,
+        budgetPercent: ownCpuBudgetMs
+          ? record.cpuBudgetWindowUsedMs / ownCpuBudgetMs * 100 : 0,
+        allocatedBudgetMs: record.limits.cpuBudgetMsPerSecond,
+        reservedForChildrenMs,
+        ownBudgetMs: ownCpuBudgetMs,
+        availableBudgetMs,
+        throttled: availableBudgetMs <= 0,
+        throttleDelayMs: this.cpuThrottleDelayMs(record.id),
+        // Compatibility fields describe this PID only, never aggregate its tree.
+        treeWindowUsedMs: record.cpuWindowUsedMs,
+        treeUsagePercent: record.cpuWindowUsedMs / 10,
+        treeBudgetUsedMs: record.cpuBudgetWindowUsedMs,
+        treeBudgetPercent: ownCpuBudgetMs
+          ? record.cpuBudgetWindowUsedMs / ownCpuBudgetMs * 100 : 0,
         treeActiveCalls,
-        windowLimitMs: record.limits.cpuBudgetMsPerSecond
+        windowLimitMs: ownCpuBudgetMs
       })
     });
   }
