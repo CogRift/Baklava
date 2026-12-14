@@ -1,6 +1,6 @@
 {
   "schema": "baklava-bap-repository-v1",
-  "generatedAt": "2026-12-14T15:49:08.398Z",
+  "generatedAt": "2026-12-14T16:01:54.415Z",
   "packages": [
     {
       "id": "com.baklava.audio-nodes",
@@ -25,11 +25,11 @@
     {
       "id": "com.baklava.kernel-stress-lab",
       "name": "Kernel Stress Lab",
-      "description": "Bounded stability and backpressure tests for the Baklava Kernel.",
+      "description": "CPU, GPU, render and Kernel API stress tests for Baklava.",
       "category": "development",
-      "version": "1.0.2",
-      "filename": "com.baklava.kernel-stress-lab-1.0.2.bap",
-      "url": "../releases/com.baklava.kernel-stress-lab-1.0.2.bap",
+      "version": "1.0.6",
+      "filename": "com.baklava.kernel-stress-lab-1.0.6.bap",
+      "url": "../releases/com.baklava.kernel-stress-lab-1.0.6.bap",
       "systemPackage": false
     },
     {

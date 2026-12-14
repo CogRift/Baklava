@@ -4,9 +4,9 @@ import {
 } from "./performance-monitor.js";
 
 const PERMISSION_CAPABILITY = "audio.out.speaker";
-const MAX_DURATION_SECONDS = 30;
-const MAX_CALLS_PER_SECOND = 40;
-const MAX_PENDING_SCOPES = 4;
+const MAX_DURATION_SECONDS = 120;
+const MAX_CALLS_PER_SECOND = 256;
+const MAX_PENDING_SCOPES = 64;
 const SAMPLE_INTERVAL_MS = 250;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const formatBytes = value => {
@@ -17,7 +17,12 @@ const formatBytes = value => {
   return (bytes / 1024 / 1024).toFixed(2) + " MiB";
 };
 
-export async function mount(root, { core }) {
+export async function mount(root, { core, session }) {
+  let uxLayout = null;
+  if (typeof core.ux?.createLayout === "function") {
+    uxLayout = await core.ux.createLayout({ template: "single", slots: { content: null } });
+    root = uxLayout.slot("content");
+  }
   let disposed = false;
   let running = false;
   let stopRequested = false;
@@ -49,9 +54,7 @@ export async function mount(root, { core }) {
       <header class="ksl-header">
         <div class="ksl-mark">K</div>
         <div class="ksl-heading">
-          <div class="ksl-eyebrow">BAKLAVA / KERNEL DIAGNOSTICS</div>
           <h1 data-i18n="app.title"></h1>
-          <p data-i18n="app.subtitle"></p>
         </div>
         <span class="ksl-status" id="status"></span>
       </header>
@@ -62,21 +65,20 @@ export async function mount(root, { core }) {
           <button class="ksl-target is-active" type="button" data-target="loop" aria-pressed="true">
             <span class="ksl-target-icon">∞</span>
             <strong>While True</strong>
-            <small data-i18n="scenario.loopDesc"></small>
             <span class="ksl-target-state" data-target-state></span>
           </button>
           <button class="ksl-target" type="button" data-target="api" aria-pressed="false">
             <span class="ksl-target-icon">↗</span>
             <strong>API Flood</strong>
-            <small data-i18n="scenario.apiDesc"></small>
             <span class="ksl-target-state" data-target-state></span>
           </button>
           <button class="ksl-target" type="button" data-target="permission" aria-pressed="false">
             <span class="ksl-target-icon">◇</span>
             <strong>Permission Flood</strong>
-            <small data-i18n="scenario.permissionDesc"></small>
             <span class="ksl-target-state" data-target-state></span>
           </button>
+          <button class="ksl-target" type="button" data-target="gpu" aria-pressed="false"><span class="ksl-target-icon">▦</span><strong>GPU Buffers</strong><small>RGBA8 framebuffers</small></button>
+          <button class="ksl-target" type="button" data-target="render" aria-pressed="false"><span class="ksl-target-icon">▤</span><strong>Render Tree</strong><small>10,000 live DOM nodes</small></button>
         </div>
       </section>
 
@@ -89,15 +91,15 @@ export async function mount(root, { core }) {
           <label class="ksl-field">
             <span data-i18n="settings.duration"></span>
             <select id="duration">
-              <option value="5">5 s</option>
-              <option value="10" selected>10 s</option>
-              <option value="20">20 s</option>
-              <option value="30">30 s</option>
+              <option value="15">15 s</option>
+              <option value="30" selected>30 s</option>
+              <option value="60">60 s</option>
+              <option value="120">120 s</option>
             </select>
           </label>
           <label class="ksl-field ksl-rate">
             <span><span data-i18n="settings.rate"></span><b id="rateValue">24</b></span>
-            <input id="rate" type="range" min="8" max="40" step="4" value="24">
+            <input id="rate" type="range" min="8" max="256" step="8" value="128">
             <small data-i18n="settings.rateHelp"></small>
           </label>
         </div>
@@ -105,7 +107,6 @@ export async function mount(root, { core }) {
           <button class="ksl-button ksl-button-primary" id="start" type="button" data-i18n="controls.start"></button>
           <button class="ksl-button ksl-button-stop" id="stop" type="button" disabled data-i18n="controls.stop"></button>
         </div>
-        <p class="ksl-warning" data-i18n="app.warning"></p>
       </section>
 
       <section class="ksl-section">
@@ -140,7 +141,6 @@ export async function mount(root, { core }) {
       <section class="ksl-panel ksl-report">
         <h2 data-i18n="report.title"></h2>
         <pre id="report" data-i18n="report.none"></pre>
-        <p class="ksl-note" data-i18n="report.note"></p>
         <div class="ksl-export">
           <button class="ksl-button ksl-button-secondary" id="export-csv" type="button" disabled data-i18n="controls.exportCsv"></button>
           <button class="ksl-button ksl-button-secondary" id="export-json" type="button" disabled data-i18n="controls.exportJson"></button>
@@ -338,24 +338,45 @@ export async function mount(root, { core }) {
 
   async function runWhileTrue(deadline) {
     const intensity = Number(rateEl.value);
-    const sliceMs = 1 + (intensity / MAX_CALLS_PER_SECOND) * 5;
+    const sliceMs = 20 + (intensity / MAX_CALLS_PER_SECOND) * 4;
+    const logicalCores = Math.max(1, Number(navigator.hardwareConcurrency) || 2);
+    const workerCount = Math.min(8, Math.max(0, logicalCores - 1), Math.max(0, Math.ceil(intensity / 32) - 1));
+    const workers = [];
     let checksum = 0x12345678;
-    while (!stopRequested && !disposed && performance.now() < deadline) {
-      const sliceStarted = performance.now();
-      let inSlice = 0;
-      while (!stopRequested && performance.now() - sliceStarted < sliceMs) {
-        checksum = (Math.imul(checksum, 1664525) + 1013904223) >>> 0;
-        inSlice++;
+    try {
+      for (let index = 0; index < workerCount && !stopRequested && performance.now() < deadline; index += 1) {
+        try {
+          const child = await core.process.spawn(session, {
+            name: "ksl-cpu-" + index,
+            entryPath: "code/cpu-stress-worker.js",
+            args: { durationMs: Math.max(1, Math.ceil(deadline - performance.now())) }
+          });
+          if (child?.processId) workers.push(child.processId);
+          appendLog("CPU worker " + (index + 1) + "/" + workerCount + " pid=" + (child?.processId || "n/a"));
+        } catch (error) {
+          errorCount++;
+          appendLog("CPU worker spawn failed: " + (error?.code || error?.message || String(error)));
+          break;
+        }
       }
-      const elapsed = performance.now() - sliceStarted;
-      cpuSliceWindow.push(elapsed);
-      if (cpuSliceWindow.length > 100) cpuSliceWindow.shift();
-      workCount += inSlice;
-      successCount++;
-      await sleep(0);
+      while (!stopRequested && !disposed && performance.now() < deadline) {
+        const sliceStarted = performance.now();
+        let inSlice = 0;
+        while (!stopRequested && performance.now() - sliceStarted < sliceMs) {
+          checksum = (Math.imul(checksum, 1664525) + 1013904223) >>> 0;
+          inSlice++;
+        }
+        const elapsed = performance.now() - sliceStarted;
+        cpuSliceWindow.push(elapsed);
+        if (cpuSliceWindow.length > 100) cpuSliceWindow.shift();
+        workCount += inSlice;
+        successCount++;
+        await sleep(0);
+      }
+    } finally {
+      await Promise.allSettled(workers.map(pid => core.process.signal(session, pid, "SIGTERM")));
     }
-    appendLog("cooperative loop checksum=0x" + checksum.toString(16) +
-      "; slices=" + successCount + "; sliceTarget=" + sliceMs.toFixed(2) + "ms");
+    appendLog("CPU workers stopped=" + workers.length + "; checksum=0x" + checksum.toString(16));
   }
 
   async function runApiFlood(deadline) {
@@ -363,7 +384,10 @@ export async function mount(root, { core }) {
       ["router.list", () => core.kernel.router.list()],
       ["router.status", () => core.kernel.router.status()],
       ["process.status", () => core.process.status()],
-      ["cache.status", () => core.cache.status()]
+      ["cache.status", () => core.cache.status()],
+      ["ux.templates", () => core.ux?.getTemplates?.()],
+      ["ux.layout", async () => { const layout = await core.ux.createLayout({ template: "single", slots: { content: null } }); await layout.dispose(); return true; }],
+      ["animation.track", async () => { const id = "ksl-api-" + crypto.randomUUID(); const track = await core.animation.create(session, { id, values: { opacity: 1 } }); await core.animation.remove(session, id); return track; }]
     ];
     const requestedRate = Math.min(MAX_CALLS_PER_SECOND, Number(rateEl.value));
     const waveDelay = (calls.length * 1000) / requestedRate;
@@ -461,6 +485,75 @@ export async function mount(root, { core }) {
     appendLog(t("log.pending") + " pending scopes=" + requestIds.size);
   }
 
+  async function runGpuBuffers(deadline) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024; canvas.height = 1024;
+    canvas.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none";
+    root.append(canvas);
+    const gl = canvas.getContext("webgl2", { antialias: false, depth: false, stencil: false });
+    if (!gl) throw Object.assign(new Error("WebGL2 unavailable"), { code: "ENOTSUP" });
+    const buffers = [];
+    try {
+      for (let index = 0; index < 32 && !stopRequested && performance.now() < deadline; index++) {
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("Framebuffer incomplete");
+        buffers.push({ texture, framebuffer });
+        completedWork();
+      }
+      while (!stopRequested && !disposed && performance.now() < deadline) {
+        for (const item of buffers) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, item.framebuffer);
+          gl.clearColor(Math.random(), Math.random(), Math.random(), 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.finish();
+          completedWork();
+          const error = gl.getError();
+          if (error !== gl.NO_ERROR) { errorCount++; appendLog("WebGL error " + error); }
+        }
+        successCount += buffers.length;
+        await sleep(0);
+      }
+    } finally {
+      for (const item of buffers) { gl.deleteFramebuffer(item.framebuffer); gl.deleteTexture(item.texture); }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      canvas.remove();
+    }
+  }
+
+  async function runRenderTree(deadline) {
+    const stage = document.createElement("div");
+    stage.className = "ksl-render-stage";
+    stage.setAttribute("aria-hidden", "true");
+    root.append(stage);
+    const fragment = document.createDocumentFragment();
+    const nodes = [];
+    for (let index = 0; index < 10000; index++) {
+      const node = document.createElement("div");
+      node.className = "ksl-render-node";
+      node.style.transform = "translate3d(" + (index % 100) + "px," + (index / 100 | 0) + "px,0)";
+      fragment.append(node); nodes.push(node);
+    }
+    stage.append(fragment);
+    try {
+      while (!stopRequested && !disposed && performance.now() < deadline) {
+        const offset = workCount % nodes.length;
+        for (let index = 0; index < nodes.length; index += 1) {
+          nodes[index].style.transform = "translate3d(" + ((index + offset) % 100) + "px," + ((index / 100 | 0) + (offset % 7)) + "px,0)";
+        }
+        workCount += nodes.length; successCount += nodes.length;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+    } finally { stage.remove(); }
+  }
+
   function makeReport(startedTarget, durationMs) {
     const p95 = apiP95();
     return {
@@ -514,6 +607,8 @@ export async function mount(root, { core }) {
       if (startedTarget === "loop") await runWhileTrue(deadline);
       else if (startedTarget === "api") await runApiFlood(deadline);
       else if (startedTarget === "permission") await runPermissionFlood(deadline);
+      else if (startedTarget === "gpu") await runGpuBuffers(deadline);
+      else if (startedTarget === "render") await runRenderTree(deadline);
     } catch (error) {
       errorCount++;
       appendLog("FATAL " + (error?.code || "ERROR") + ": " +
@@ -619,6 +714,11 @@ export async function mount(root, { core }) {
     drawCharts();
   }
 
+  let stopFab = null;
+  if (typeof core.ux?.createFab === "function") {
+    try { stopFab = await core.ux.createFab({ label: t("controls.stop"), icon: "■", ariaLabel: t("controls.stop"), onClick: stopTest }); }
+    catch (error) { appendLog("UX FAB unavailable: " + (error?.code || error?.message || String(error))); }
+  }
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
   globalThis.addEventListener?.("resize", onResize);
@@ -627,11 +727,13 @@ export async function mount(root, { core }) {
   renderMetrics();
   drawCharts();
 
-  return () => {
+  return async () => {
     disposed = true;
     stopRequested = true;
     stopSampler();
     unsubscribe();
+    await stopFab?.dispose?.();
+    await uxLayout?.dispose?.();
     root.removeEventListener("click", onClick);
     root.removeEventListener("input", onInput);
     globalThis.removeEventListener?.("resize", onResize);
