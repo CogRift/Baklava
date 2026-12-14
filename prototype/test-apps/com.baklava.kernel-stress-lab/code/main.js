@@ -339,23 +339,44 @@ export async function mount(root, { core, session }) {
   async function runWhileTrue(deadline) {
     const intensity = Number(rateEl.value);
     const sliceMs = 20 + (intensity / MAX_CALLS_PER_SECOND) * 4;
+    const logicalCores = Math.max(1, Number(navigator.hardwareConcurrency) || 2);
+    const workerCount = Math.min(8, Math.max(0, logicalCores - 1), Math.max(0, Math.ceil(intensity / 32) - 1));
+    const workers = [];
     let checksum = 0x12345678;
-    while (!stopRequested && !disposed && performance.now() < deadline) {
-      const sliceStarted = performance.now();
-      let inSlice = 0;
-      while (!stopRequested && performance.now() - sliceStarted < sliceMs) {
-        checksum = (Math.imul(checksum, 1664525) + 1013904223) >>> 0;
-        inSlice++;
+    try {
+      for (let index = 0; index < workerCount && !stopRequested && performance.now() < deadline; index += 1) {
+        try {
+          const child = await core.process.spawn(session, {
+            name: "ksl-cpu-" + index,
+            entryPath: "code/cpu-stress-worker.js",
+            args: { durationMs: Math.max(1, Math.ceil(deadline - performance.now())) }
+          });
+          if (child?.processId) workers.push(child.processId);
+          appendLog("CPU worker " + (index + 1) + "/" + workerCount + " pid=" + (child?.processId || "n/a"));
+        } catch (error) {
+          errorCount++;
+          appendLog("CPU worker spawn failed: " + (error?.code || error?.message || String(error)));
+          break;
+        }
       }
-      const elapsed = performance.now() - sliceStarted;
-      cpuSliceWindow.push(elapsed);
-      if (cpuSliceWindow.length > 100) cpuSliceWindow.shift();
-      workCount += inSlice;
-      successCount++;
-      await sleep(0);
+      while (!stopRequested && !disposed && performance.now() < deadline) {
+        const sliceStarted = performance.now();
+        let inSlice = 0;
+        while (!stopRequested && performance.now() - sliceStarted < sliceMs) {
+          checksum = (Math.imul(checksum, 1664525) + 1013904223) >>> 0;
+          inSlice++;
+        }
+        const elapsed = performance.now() - sliceStarted;
+        cpuSliceWindow.push(elapsed);
+        if (cpuSliceWindow.length > 100) cpuSliceWindow.shift();
+        workCount += inSlice;
+        successCount++;
+        await sleep(0);
+      }
+    } finally {
+      await Promise.allSettled(workers.map(pid => core.process.signal(session, pid, "SIGTERM")));
     }
-    appendLog("cooperative loop checksum=0x" + checksum.toString(16) +
-      "; slices=" + successCount + "; sliceTarget=" + sliceMs.toFixed(2) + "ms");
+    appendLog("CPU workers stopped=" + workers.length + "; checksum=0x" + checksum.toString(16));
   }
 
   async function runApiFlood(deadline) {

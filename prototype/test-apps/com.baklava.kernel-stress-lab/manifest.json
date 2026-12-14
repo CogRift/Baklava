@@ -1,7 +1,7 @@
 {
   "id": "com.baklava.kernel-stress-lab",
   "name": "Kernel Stress Lab",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "execution_model": "main",
   "description": "CPU, GPU, render and Kernel API stress tests for Baklava.",
   "requested": [

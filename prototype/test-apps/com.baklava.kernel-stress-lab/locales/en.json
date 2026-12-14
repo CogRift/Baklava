@@ -21,7 +21,7 @@
     "title": "Load parameters",
     "duration": "Duration",
     "rate": "Intensity",
-    "rateHelp": "operations/s"
+    "rateHelp": "CPU: 1–8 worker processes · API: operations/s"
   },
   "controls": {
     "start": "Start test",

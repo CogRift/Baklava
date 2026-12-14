@@ -18,6 +18,10 @@ test("KSL composes its surface through the system UX and Animation services", as
 test("KSL includes real CPU, GPU framebuffer and render-tree workloads", async () => {
   const source = await readFile(resolve(app, "code/main.js"), "utf8");
   assert.match(source, /sliceMs = 20 \+/);
+  assert.match(source, /core\.process\.spawn/);
+  const worker = await readFile(resolve(app, "code/cpu-stress-worker.js"), "utf8");
+  assert.match(worker, /process\.on\("SIGTERM"/);
+  assert.match(worker, /performance\.now\(\) \+ 24/);
   assert.match(source, /getContext\("webgl2"/);
   assert.match(source, /texImage2D/);
   assert.match(source, /createFramebuffer/);

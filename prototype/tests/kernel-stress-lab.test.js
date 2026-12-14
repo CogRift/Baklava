@@ -13,6 +13,7 @@ async function packageEntries() {
   const paths = [
     "manifest.json",
     "code/main.js",
+    "code/cpu-stress-worker.js",
     "code/performance-monitor.js",
     "assets/style.css",
     "assets/icon.svg",
