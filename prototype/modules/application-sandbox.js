@@ -223,10 +223,10 @@ ${cspMeta}
 <style>:root{${safeTheme}}</style>
 <style>${safeStyles}</style>
 <style>
-html,body{width:100%;height:100%;margin:0;overflow:auto;background:var(--md-sys-color-surface,#121318);color:var(--md-sys-color-on-surface,#e8eaf0);color-scheme:dark}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:var(--md-sys-color-surface,#121318);color:var(--md-sys-color-on-surface,#e8eaf0);color-scheme:dark}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0ms!important}}
 body{box-sizing:border-box}
-#baklava-app-root{height:100%;min-height:100%;width:100%;box-sizing:border-box}
+#baklava-app-root{height:100%;min-height:0;width:100%;box-sizing:border-box;overflow:auto;overscroll-behavior:contain}
 </style>
 </head>
 <body>
