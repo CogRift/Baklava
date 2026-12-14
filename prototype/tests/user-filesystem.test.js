@@ -406,6 +406,43 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   assert.equal(env.kernel.hasGrant(root, "files.system.read"), true);
   assert.equal(env.kernel.hasGrant(root, "files.system.write"), true);
 
+  const systemPackage = await env.core.installer.install(
+    await createDemoBap(env.systemServices, {
+      id: "filesystem.root-system-package", name: "Root System Package"
+    }),
+    true,
+    { mode: "isolation", distribution: "system" }
+  );
+
+  // Root sees the package registry as a read-only VFS tree without loading
+  // package blobs until a specific file is read.
+  const systemApps = await env.core.fs.list(root, "/system/apps");
+  assert.ok(systemApps.some(item => item.name === systemPackage.id && item.type === "directory"));
+  const systemPackageRoot = "/system/apps/" + systemPackage.id;
+  const systemPackageEntries = await env.core.fs.list(root, systemPackageRoot);
+  for (const name of ["manifest.json", "code", "assets", "locales"]) {
+    assert.ok(systemPackageEntries.some(item => item.name === name),
+      "Root must enumerate signed package entry " + name);
+  }
+  assert.ok((await env.core.fs.list(root, systemPackageRoot + "/code"))
+    .some(item => item.name === "main.js" && item.type === "file"));
+  const systemManifest = JSON.parse(new TextDecoder().decode(
+    await env.core.fs.readFile(root, systemPackageRoot + "/manifest.json")
+  ));
+  assert.equal(systemManifest.id, systemPackage.id);
+  assert.match(new TextDecoder().decode(
+    await env.core.fs.readFile(root, systemPackageRoot + "/code/main.js")
+  ), /Hello from a \.bap application/);
+  assert.equal((await env.core.fs.stat(root, systemPackageRoot + "/manifest.json")).type, "file");
+  assert.equal((await env.core.fs.lstat(root, systemPackageRoot + "/code")).type, "directory");
+  assert.equal((await env.kernel.resolve(root, systemPackageRoot + "/assets/icon.svg")).type, "file");
+  await assert.rejects(env.core.fs.writeFile(root, systemPackageRoot + "/manifest.json", "{}"),
+    error => error.code === "EROFS");
+  await assert.rejects(env.core.fs.unlink(root, systemPackageRoot + "/manifest.json"),
+    error => error.code === "EROFS");
+  await assert.rejects(env.core.fs.rename(root, systemPackageRoot + "/manifest.json",
+    systemPackageRoot + "/manifest-copy.json"), error => error.code === "EROFS");
+
   // Empty, declared VFS mounts remain browsable before any file is stored.
   const rootMounts = await env.core.fs.list(root, "/");
   for (const name of ["apps", "boot", "cache", "state", "sys", "system", "tmp", "users", "vdom"]) {
@@ -456,6 +493,14 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   assert.ok(rootEntries.some(item => item.name === "users"));
   const userEntries = await env.core.fs.list(root, "/users");
   assert.ok(userEntries.some(item => item.name === "alice"));
+  const userApps = await env.core.fs.list(root, "/users/alice/apps");
+  assert.ok(userApps.some(item => item.name === targetInstalled.id && item.type === "directory"));
+  const userPackageRoot = "/users/alice/apps/" + targetInstalled.id;
+  assert.ok((await env.core.fs.list(root, userPackageRoot + "/code"))
+    .some(item => item.name === "main.js" && item.type === "file"));
+  assert.match(new TextDecoder().decode(
+    await env.core.fs.readFile(root, userPackageRoot + "/code/main.js")
+  ), /Hello from a \.bap application/);
   const homeEntries = await env.core.fs.list(root, "/users/alice/home");
   assert.ok(homeEntries.some(item => item.name === "root-home.txt"));
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, "/users/alice/home/root-home.txt")),
@@ -467,6 +512,10 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   // The exact package-data identity is resolved by Kernel, but Root bypasses
   // the app's per-target consent prompt and can update another app's data.
   const otherAppPath = "app/user/alice/filesystem.root-target/private.txt";
+  const otherAppDataPath = "/users/alice/scoped/user/alice/filesystem.root-target/data";
+  assert.ok((await env.core.fs.list(root, otherAppDataPath))
+    .some(item => item.name === "private.txt" && item.type === "file"),
+  "Root directory enumeration must include sealed per-app data files");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, otherAppPath)), "app-before-root");
   await env.core.fs.writeFile(root, otherAppPath, "app-after-root");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(target, "private.txt")), "app-after-root");
@@ -501,8 +550,18 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   const recoveredRoot = recovered.kernel.createSession({ appId:installed.id, uid:"local" });
   const recoveredUsers = await recovered.core.fs.list(recoveredRoot, "/");
   assert.ok(recoveredUsers.some(item => item.name === "users" && item.type === "directory"));
+  const recoveredSystemApps = await recovered.core.fs.list(recoveredRoot, "/system/apps");
+  assert.ok(recoveredSystemApps.some(item => item.name === systemPackage.id && item.type === "directory"));
+  assert.equal(JSON.parse(new TextDecoder().decode(await recovered.core.fs.readFile(
+    recoveredRoot, systemPackageRoot + "/manifest.json"
+  ))).id, systemPackage.id, "Root can read a signed system package after cold recovery");
   const recoveredUserIds = await recovered.core.fs.list(recoveredRoot, "/users");
   assert.ok(recoveredUserIds.some(item => item.name === "alice" && item.type === "directory"));
+  const recoveredUserApps = await recovered.core.fs.list(recoveredRoot, "/users/alice/apps");
+  assert.ok(recoveredUserApps.some(item => item.name === targetInstalled.id && item.type === "directory"));
+  assert.match(new TextDecoder().decode(await recovered.core.fs.readFile(
+    recoveredRoot, userPackageRoot + "/code/main.js"
+  )), /Hello from a \.bap application/);
   const recoveredUserMounts = await recovered.core.fs.list(recoveredRoot, "/users/alice");
   assert.ok(recoveredUserMounts.some(item => item.name === "home"));
   assert.ok(recoveredUserMounts.some(item => item.name === "scoped"));

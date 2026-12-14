@@ -3730,6 +3730,14 @@ export class MockKernel {
     const normalized = normalizeFsPath(path);
     const first = normalized.split("/")[1];
 
+    // Installed package payloads are exposed as a verified read-only Root
+    // projection. Writes must go through the signed package installer.
+    if (operation === "write" &&
+        (/^\/system\/apps(?:\/|$)/.test(normalized) ||
+         /^\/users\/[^/]+\/apps(?:\/|$)/.test(normalized))) {
+      throw new KernelError("EROFS", "Installed package payloads are publisher-signed and read-only");
+    }
+
     // A confirmed Root session owns the complete VFS namespace. The check is
     // bound to the exact installed package profile and its Kernel grants; it is
     // not inferred from a client-supplied path or privilege-level field.
@@ -3841,9 +3849,65 @@ export class MockKernel {
     return this.#hasRootFsAccess(session);
   }
 
+  #rootPackageNode(path) {
+    if (typeof path !== "string") return null;
+    for (const record of this.#installedApps.values()) {
+      const root = packageFileRoot(record).replace(/\/$/, "");
+      const userRoot = record.distribution === "user" ? "/users/" + record.ownerUid : null;
+      const appParent = root.slice(0, root.lastIndexOf("/")) || "/";
+      if (path === root || path === appParent || (userRoot && path === userRoot)) {
+        return { record, relative: "", type: "directory", size: 0 };
+      }
+      if (!path.startsWith(root + "/")) continue;
+      const relative = path.slice(root.length + 1);
+      if (record.entryPaths?.includes(relative)) {
+        const index = this.#packageFileIndexes.get(packageRegistryKey(record));
+        return { record, relative, type: "file", size: index?.sizes?.get(relative) ?? 0 };
+      }
+      if (record.entryPaths?.some(entry => entry.startsWith(relative + "/"))) {
+        return { record, relative, type: "directory", size: 0 };
+      }
+    }
+    return null;
+  }
+
+  #rootPackageDirectoryEntries(session, directory) {
+    if (!this.#hasRootFsAccess(session)) return [];
+    const children = new Map();
+    const add = (name, type) => {
+      if (!name) return;
+      const previous = children.get(name);
+      children.set(name, { name, type: previous?.type === "directory" || type === "directory" ? "directory" : type });
+    };
+    for (const record of this.#installedApps.values()) {
+      const root = packageFileRoot(record).replace(/\/$/, "");
+      const appParent = root.slice(0, root.lastIndexOf("/")) || "/";
+      if (record.distribution === "user") {
+        const userRoot = "/users/" + record.ownerUid;
+        if (directory === "/users") add(record.ownerUid, "directory");
+        if (directory === userRoot) add("apps", "directory");
+      }
+      if (directory === appParent) add(record.id, "directory");
+      let relative = null;
+      if (directory === root) relative = "";
+      else if (directory.startsWith(root + "/")) relative = directory.slice(root.length + 1);
+      if (relative === null) continue;
+      for (const entry of record.entryPaths || []) {
+        if (relative && !entry.startsWith(relative + "/")) continue;
+        const remainder = relative ? entry.slice(relative.length + 1) : entry;
+        if (!remainder) continue;
+        const separator = remainder.indexOf("/");
+        add(separator < 0 ? remainder : remainder.slice(0, separator), separator < 0 ? "file" : "directory");
+      }
+    }
+    return [...children.values()].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+  }
+
   #systemPathHasChildren(path) {
     const prefix = path === "/" ? "/" : path + "/";
     return ROOT_VFS_MOUNT_PATHS.some(mount => mount !== path && mount.startsWith(prefix)) ||
+      this.#rootPackageNode(path)?.type === "directory" ||
       [...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item =>
         item !== path && item.startsWith(prefix)
       );
@@ -3852,6 +3916,7 @@ export class MockKernel {
   #systemPathIsDirectory(path) {
     return path === "/" || ROOT_VFS_MOUNT_PATHS.includes(path) ||
       this.#userFsMeta.get(path)?.kind === "directory" ||
+      this.#rootPackageNode(path)?.type === "directory" ||
       (!this.#files.has(path) && !this.#userFsFiles.has(path) && this.#systemPathHasChildren(path));
   }
 
@@ -4031,6 +4096,15 @@ export class MockKernel {
     const read = async (fsOwner, activeLease = null) => {
       const resolved = userDataPath
         ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
+      const packageNode = this.#hasRootFsAccess(session) ? this.#rootPackageNode(resolved) : null;
+      if (packageNode?.type === "directory") throw new KernelError("EISDIR");
+      if (packageNode?.type === "file") {
+        this.#recordAuditEvent("fs.root.package.read", session, {
+          path: resolved, appId: packageNode.record.id,
+          distribution: packageNode.record.distribution, ownerUid: packageNode.record.ownerUid
+        });
+        return this.#readInstalledBapPackageFile(packageNode.record, packageNode.relative);
+      }
       const special = this.#userFsMeta.get(resolved);
       if (special?.kind === "directory") throw new KernelError("EISDIR");
       if (special?.kind === "fifo") return this.readFifoInternal(session, resolved);
@@ -4194,8 +4268,9 @@ export class MockKernel {
     const userDataPath = this.#isUserDataPath(session, normalized);
     const inspect = async fsOwner => {
       const resolved = userDataPath ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
-      const type = this.#files.has(resolved) || this.#userFsFiles.has(resolved)
-        ? "file" : this.#userFsMeta.get(resolved)?.kind;
+      const packageNode = this.#hasRootFsAccess(session) ? this.#rootPackageNode(resolved) : null;
+      const type = packageNode?.type || (this.#files.has(resolved) || this.#userFsFiles.has(resolved)
+        ? "file" : this.#userFsMeta.get(resolved)?.kind);
       if (!type && resolved !== this.#userDataRoot(fsOwner) && !this.#systemPathIsDirectory(resolved) &&
           ![...this.#files.keys(), ...this.#userFsFiles.keys(), ...this.#userFsMeta.keys()].some(item => item.startsWith(resolved + "/"))) {
         throw new KernelError("ENOENT");
@@ -4326,6 +4401,10 @@ export class MockKernel {
       }
       if (rootAccess) {
         if (directory === "/") children.set("users", { name: "users", type: "directory" });
+        for (const item of this.#rootPackageDirectoryEntries(session, directory)) {
+          const existing = children.get(item.name);
+          children.set(item.name, existing?.type === "directory" ? existing : item);
+        }
         for (const item of await this.#rootUserDirectoryEntries(session, directory)) {
           const existing = children.get(item.name);
           children.set(item.name, existing?.type === "directory" ? existing : item);
@@ -4344,6 +4423,10 @@ export class MockKernel {
     const userDataPath = this.#isUserDataPath(session, normalized);
     const inspect = async fsOwner => {
       const resolved = userDataPath ? await this.#resolveUserPath(fsOwner, normalized) : normalized;
+      const packageNode = this.#hasRootFsAccess(session) ? this.#rootPackageNode(resolved) : null;
+      if (packageNode?.type === "file") {
+        return Object.freeze({ path: resolved, type: "file", size: packageNode.size });
+      }
       const special = this.#userFsMeta.get(resolved);
       if (this.#userFsFiles.has(resolved)) {
         return Object.freeze({ path: resolved, type: "file", size: this.#userFsFiles.get(resolved).byteLength,
@@ -4380,6 +4463,10 @@ export class MockKernel {
     await this.ready;
     const userDataPath = this.#isUserDataPath(session, normalized);
     const inspect = async fsOwner => {
+      const packageNode = this.#hasRootFsAccess(session) ? this.#rootPackageNode(normalized) : null;
+      if (packageNode) return Object.freeze({
+        path: normalized, type: packageNode.type, size: packageNode.size
+      });
       const special = this.#userFsMeta.get(normalized);
       if (special) return Object.freeze({
         path: normalized, type: special.kind,
