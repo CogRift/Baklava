@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 const prototypeRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputPath = resolve(prototypeRoot, "runtime", "offline-assets.json");
@@ -21,15 +22,39 @@ async function collect(directory, output = []) {
   return output;
 }
 
-const files = [];
-for (const root of roots) await collect(resolve(prototypeRoot, root), files);
-const assets = [...new Set(files)]
+const collected = [];
+for (const root of roots) await collect(resolve(prototypeRoot, root), collected);
+const files = [...new Set(collected)].sort();
+const assets = files
   .map(file => "./prototype/" + relative(prototypeRoot, file).split(sep).join("/"))
   .sort();
+
+const buildHash = createHash("sha256");
+for (const file of files) {
+  buildHash.update(relative(prototypeRoot, file).split(sep).join("/"));
+  buildHash.update(await readFile(file));
+}
+const buildId = buildHash.digest("hex").slice(0, 16);
 const manifest = {
   schema: "baklava-offline-assets-v1",
   version: 1,
+  buildId,
   assets
 };
 await writeFile(outputPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-console.log("Offline runtime manifest:", assets.length, "assets");
+
+// The Service Worker script changes whenever any precached runtime file changes.
+// A new cache generation is then installed atomically before the new worker claims
+// clients, so cache-first serving cannot pin stale code across deployments.
+const serviceWorkerPath = resolve(prototypeRoot, "..", "service-worker.js");
+const serviceWorkerSource = await readFile(serviceWorkerPath, "utf8");
+const nextCacheName = "baklava-static-" + buildId;
+const updatedServiceWorker = serviceWorkerSource.replace(
+  /const CACHE_NAME = "baklava-static-[a-z0-9-]+";/,
+  "const CACHE_NAME = \"" + nextCacheName + "\";"
+);
+if (!updatedServiceWorker.includes('const CACHE_NAME = "' + nextCacheName + '";')) {
+  throw new Error("Could not update the Service Worker cache generation");
+}
+await writeFile(serviceWorkerPath, updatedServiceWorker, "utf8");
+console.log("Offline runtime manifest:", assets.length, "assets · cache", nextCacheName);

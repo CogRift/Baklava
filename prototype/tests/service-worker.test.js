@@ -47,6 +47,7 @@ function createWorker(networkFetch, settings = {}) {
         return Promise.resolve(new Response(JSON.stringify({
           schema: "baklava-offline-assets-v1",
           version: 1,
+          buildId: "test-build",
           assets
         }), { status: 200, headers: { "Content-Type": "application/json" } }));
       }
@@ -72,7 +73,7 @@ function createWorker(networkFetch, settings = {}) {
   };
 }
 
-test("network-first loader stores successful custom module files and falls back offline", async () => {
+test("cache-first loader reuses the same runtime module across Worker contexts and version queries", async () => {
   let online = true;
   let requests = 0;
   const worker = createWorker(async () => {
@@ -90,10 +91,12 @@ test("network-first loader stores successful custom module files and falls back 
   assert.ok(worker.records.has("https://baklava.test/prototype/modules/custom/example.js"));
 
   online = false;
-  const offline = await worker.request("/prototype/modules/custom/example.js?v=2");
-  assert.equal(await offline.text(), "module-1");
-  assert.equal(offline.status, 200);
-  assert.equal(requests, 2);
+  for (let index = 2; index <= 14; index += 1) {
+    const cached = await worker.request("/prototype/modules/custom/example.js?v=" + index);
+    assert.equal(await cached.text(), "module-1");
+    assert.equal(cached.status, 200);
+  }
+  assert.equal(requests, 1, "Worker startup must not revalidate an already precached module");
 });
 
 test("a real 404 is not masked by a stale cached module", async () => {
@@ -106,7 +109,7 @@ test("a real 404 is not masked by a stale cached module", async () => {
   assert.equal(await cached.text(), "cached version");
 
   missing = true;
-  const notFound = await worker.request("/prototype/web/fragments/example.html");
+  const notFound = await worker.request("/prototype/web/fragments/example.html", { cache: "reload" });
   assert.equal(notFound.status, 404);
   assert.equal(await notFound.text(), "Not found");
 });
@@ -120,7 +123,7 @@ test("a cache write failure does not replace a fresh response with stale content
 
   version = "fresh";
   settings.failCachePut = true;
-  const freshResponse = await worker.request("/prototype/modules/cache-write.js");
+  const freshResponse = await worker.request("/prototype/modules/cache-write.js", { cache: "reload" });
   assert.equal(await freshResponse.text(), "fresh");
 });
 
@@ -136,6 +139,31 @@ test("non-static and non-GET requests bypass the static cache", async () => {
   assert.equal(requests, 0);
 });
 
+
+test("package catalogues remain network-first while runtime scripts stay cache-first", async () => {
+  let version = 0;
+  let requests = 0;
+  const worker = createWorker(async request => {
+    requests += 1;
+    version += 1;
+    return new Response(JSON.stringify({ version, url: request.url }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  });
+
+  for (const catalogue of ["repository", "system"]) {
+    const first = await worker.request("/prototype/packages/" + catalogue + "/index.json");
+    const firstVersion = JSON.parse(await first.text()).version;
+    const second = await worker.request("/prototype/packages/" + catalogue + "/index.json");
+    const secondVersion = JSON.parse(await second.text()).version;
+    assert.equal(secondVersion, firstVersion + 1,
+      catalogue + " catalogue must not be pinned to a stale Cache Storage response");
+  }
+  assert.equal(requests, 4, "both package catalogues must see the latest published version");
+  assert.equal(await worker.request("/prototype/packages/system/com.system.settings.bap"), null,
+    "signed BAP archives must remain outside Cache Storage");
+});
 test("only the version query is normalized; functional query parameters remain distinct", async () => {
   const worker = createWorker(async request => new Response(new URL(request.url).search, { status: 200 }));
 

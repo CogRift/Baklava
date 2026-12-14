@@ -1,4 +1,4 @@
-const CACHE_NAME = "baklava-static-v3";
+const CACHE_NAME = "baklava-static-3be2f311df0876b4";
 const APP_BASE_URL = new URL(self.registration.scope);
 const APP_BASE_PATH = APP_BASE_URL.pathname;
 const OFFLINE_MANIFEST = "./prototype/runtime/offline-assets.json?v=1";
@@ -53,7 +53,6 @@ function isCacheableRequest(request, url) {
   // Signed BAP archives are cached by the verified package store, not duplicated
   // in Cache Storage as unverified static responses.
   if (/\.(?:bap|zip)$/i.test(path)) return false;
-  if (/\/packages\/(?:releases|system)\//.test(path)) return false;
   return true;
 }
 
@@ -66,7 +65,7 @@ async function readCached(cache, key) {
   }
 }
 
-async function networkFirst(request) {
+async function cacheFirst(request) {
   const url = new URL(request.url);
   const key = cacheKeyFor(url);
   let cache = null;
@@ -77,9 +76,18 @@ async function networkFirst(request) {
     // must continue to work even when the offline layer is unavailable.
   }
 
+  // Runtime modules are immutable for one generated offline build. Every
+  // Worker context must receive the same already-verified static response;
+  // never revalidate the same JS/WASM file against GitHub on each Worker boot.
+  const explicitReload = request.cache === "reload" || request.cache === "no-store";
+  if (!explicitReload) {
+    const cached = await readCached(cache, key);
+    if (cached) return cached;
+  }
+
   let response;
   try {
-    response = await fetch(request, { cache: "no-cache" });
+    response = await fetch(request);
   } catch {
     const cached = await readCached(cache, key);
     if (cached) return cached;
@@ -89,16 +97,9 @@ async function networkFirst(request) {
     );
   }
 
-  if (response.status >= 500) {
-    const stale = await readCached(cache, key);
-    if (stale) return stale;
-  }
-
   if (response.ok && response.type !== "opaque" && response.status !== 206 && cache) {
     const length = Number(response.headers.get("content-length") || 0);
     if (!length || length <= MAX_CACHE_ENTRY_BYTES) {
-      // A cache write failure must never replace a fresh network response with
-      // an older cached version or turn a successful download into a failure.
       try {
         await cache.put(key, response.clone());
       } catch {
@@ -106,9 +107,33 @@ async function networkFirst(request) {
       }
     }
   }
-
-  // A real 4xx (especially 404) is never hidden by an older cached file.
   return response;
+}
+
+async function networkFirst(request) {
+  const url = new URL(request.url);
+  const key = cacheKeyFor(url);
+  let cache = null;
+  try { cache = await caches.open(CACHE_NAME); } catch {}
+  try {
+    const response = await fetch(request, { cache: "no-cache" });
+    if (response.status >= 500) {
+      const stale = await readCached(cache, key);
+      if (stale) return stale;
+    }
+    if (response.ok && response.type !== "opaque" && response.status !== 206 && cache) {
+      try { await cache.put(key, response.clone()); } catch {}
+    }
+    // Navigation 4xx is real and is not hidden by a stale shell.
+    return response;
+  } catch {
+    const cached = await readCached(cache, key);
+    if (cached) return cached;
+    return new Response(
+      "Baklava entry page is unavailable and has no cached copy.",
+      { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } }
+    );
+  }
 }
 
 async function fetchPrecacheAsset(cache, asset) {
@@ -181,5 +206,8 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (!isCacheableRequest(request, url)) return;
-  event.respondWith(networkFirst(request));
+  const relativePath = url.pathname.slice(APP_BASE_PATH.length);
+  const isEntryDocument = relativePath === "" || relativePath === "index.html" || relativePath === "web/index.html";
+  const isPackageCatalogue = /^prototype\/packages\/(?:repository|system)\/[^/]+\.json$/i.test(relativePath);
+  event.respondWith(isEntryDocument || isPackageCatalogue ? networkFirst(request) : cacheFirst(request));
 });

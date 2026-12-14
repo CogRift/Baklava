@@ -14,11 +14,15 @@ test("repository root entrypoint supports root and project-site deployment paths
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i);
   assert.ok(bootstrap.includes('new URL("../../", scriptURL)'));
   assert.ok(bootstrap.includes('new URL("service-worker.js", appBaseURL)'));
-  assert.ok(bootstrap.includes("{ scope: appBaseURL.pathname }"));
-  assert.ok(bootstrap.includes("void prepareOfflineCache"));
+  assert.ok(bootstrap.includes('{ scope: appBaseURL.pathname, updateViaCache: "none" }'));
+  assert.ok(bootstrap.includes("await registration.update()"));
+  assert.ok(bootstrap.includes("waitForWorkerActivation(pendingWorker)"));
+  assert.ok(bootstrap.includes("await navigator.serviceWorker.ready"));
+  assert.ok(bootstrap.includes("await waitForController()"));
+  assert.ok(bootstrap.includes("const offlineCacheReady = await prepareOfflineCache"));
+  assert.ok(!bootstrap.includes("void prepareOfflineCache"));
   assert.ok(!bootstrap.includes("setTimeout"));
   assert.ok(!bootstrap.includes("Promise.race"));
-  assert.ok(!bootstrap.includes("await prepareOfflineCache"));
 });
 
 test("runtime loader fetches HTML and local vendor modules while CSS stays package-owned", async () => {
