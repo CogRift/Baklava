@@ -201,10 +201,18 @@ desktop.js подписывается на события App Manager и доп�
 
 - **Статус:** DETERMINISTIC PRE-CACHE IMPLEMENTED IN WORKING BRANCH; browser airplane-mode boot smoke remains required.
 - **Root cause:** Service Worker registration ran in the background and network-first caching only retained modules that happened to be requested. The static shell's module-loader version also did not match the currently imported version.
-- **Implementation in branch:** `build-offline-assets.mjs` generates a deterministic manifest from runtime, modules, web and vendor; Service Worker v3 pre-caches the shell and manifest assets in bounded batches. Version query parameters share one cache key. Signed BAP archives remain in the separate verified Durable Package Cache and are not duplicated in Cache Storage. A completed signed system image must boot without repository/archive fetches (§62).
+- **Implementation in branch:** `build-offline-assets.mjs` generates a deterministic manifest from runtime, modules, web and vendor; Service Worker pre-caches the shell and manifest assets in bounded batches. A content-hash build ID selects a new cache generation whenever any precached byte changes. Runtime scripts use cache-first across Worker contexts; entry HTML and package repository/system catalogues remain network-first. The classic loader waits for the updated Worker to activate after the precache and for the page to become controlled before importing the runtime graph. Version query parameters share one cache key. Signed BAP archives remain in the separate verified Durable Package Cache and are not duplicated in Cache Storage. A completed signed system image must boot without repository/archive fetches (§62).
 - **Remaining boundary:** a fresh browser profile with no previously saved shell, scripts or signed package image cannot boot without network; the offline guarantee begins after one successful online install/provisioning and successful Service Worker activation. Real browser offline boot still needs an automated smoke proof.
 
-## P2.1 — Repository organization audit (2026-12-14)
+
+### 17. Runtime module requests repeated across isolated Worker contexts
+
+- Status: FIX IMPLEMENTED IN WORKING BRANCH; real-browser Network-panel confirmation remains required.
+- Observed trace: the supplied GitHub Pages trace contained 308 requests for 201 exact URLs (107 repeated requests). application-capability-lockdown.js appeared 14 times, worker-compositor-rpc.js 13 times, process-worker-runtime.js 12 times, rtos-wire-format.js 10 times and rtos-thread-worker.js 9 times.
+- Root cause: the Service Worker used unconditional network-first / fetch(..., { cache: "no-cache" }) before looking in Cache Storage. Each isolated Worker therefore caused a new HTTP revalidation of the same static module. The classic entry loader also registered the Service Worker in the background, allowing the main runtime imports to race the one-time precache.
+- Implementation in branch: runtime static assets are now served cache-first with a shared version-normalized key. Runtime build hash changes create a new precache generation; the loader waits for the updated Service Worker to activate and claim the page before loading the module graph. Entry documents and package catalogues stay network-first; .bap archives remain outside Cache Storage.
+- Verification: Service Worker regression test makes 14 requests to the same module URL with different v values and confirms only one network fetch; repository and system catalogue tests confirm each index request still reaches the network. All Service Worker/module-loader tests and full npm test pass. A fresh Chrome/DevTools capture and airplane-mode browser smoke are still required to confirm actual GitHub Pages traffic.
+\n## P2.1 — Repository organization audit (2026-12-14)
 
 - **Статус:** first domain reorganization implemented; import/build/test audit recorded in `docs/development/repository-map.md`.
 - DOM/VDOM bridge, Host Compositor and Worker Compositor RPC were moved under `prototype/modules/dom/`. `prototype/modules/priv-app-stubs.js` was removed after no active imports or references were found.

@@ -107,15 +107,60 @@
     if (root.getAttribute("aria-busy") !== null) root.setAttribute("aria-busy", "false");
   }
 
+  function waitForWorkerActivation(worker) {
+    if (!worker || worker.state === "activated") return Promise.resolve(true);
+    if (worker.state === "redundant") return Promise.resolve(false);
+    return new Promise(resolve => {
+      const finish = value => {
+        worker.removeEventListener("statechange", onStateChange);
+        resolve(value);
+      };
+      const onStateChange = () => {
+        if (worker.state === "activated") finish(true);
+        else if (worker.state === "redundant") finish(false);
+      };
+      worker.addEventListener("statechange", onStateChange);
+      onStateChange();
+    });
+  }
+
+  function waitForController() {
+    if (navigator.serviceWorker.controller) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const onChange = () => {
+        navigator.serviceWorker.removeEventListener("controllerchange", onChange);
+        resolve(Boolean(navigator.serviceWorker.controller));
+      };
+      navigator.serviceWorker.addEventListener("controllerchange", onChange);
+      if (navigator.serviceWorker.controller) onChange();
+    });
+  }
+
   async function prepareOfflineCache(appBaseURL) {
-    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return false;
     try {
-      await navigator.serviceWorker.register(
+      recordStatus("[BOOT] Preparing local runtime cache");
+      const registration = await navigator.serviceWorker.register(
         new URL("service-worker.js", appBaseURL),
-        { scope: appBaseURL.pathname }
+        { scope: appBaseURL.pathname, updateViaCache: "none" }
       );
+      // register() starts an update check but does not wait for install/precache.
+      // update() resolves the check; installing worker only reaches "activated"
+      // after its install handler has completed the whole offline manifest.
+      try {
+        await registration.update();
+      } catch (error) {
+        // An existing active controller/cache remains usable while offline.
+        if (!navigator.serviceWorker.controller && !registration.active) throw error;
+      }
+      const pendingWorker = registration.installing || registration.waiting;
+      if (pendingWorker) await waitForWorkerActivation(pendingWorker);
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await waitForController();
+      return Boolean(navigator.serviceWorker.controller);
     } catch (error) {
       console.warn("Baklava offline module cache is unavailable:", error);
+      return false;
     }
   }
 
@@ -130,8 +175,10 @@
       return;
     }
 
-    // Offline caching is opportunistic and must never gate the critical boot path.
-    void prepareOfflineCache(new URL("../../", scriptURL));
+    const offlineCacheReady = await prepareOfflineCache(new URL("../../", scriptURL));
+    recordStatus(offlineCacheReady
+      ? "[BOOT] Local runtime cache ready"
+      : "[BOOT] Offline cache unavailable; using network");
     const loaderURL = new URL("./module-loader.js?v=0.1.2", scriptURL);
     const { initializeRuntimeModules } = await import(loaderURL.href);
     await initializeRuntimeModules({ root, onStatus: recordStatus });
