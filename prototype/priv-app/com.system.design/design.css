@@ -2091,6 +2091,7 @@ svg {
 
 .taskbar-window-item {
   display: inline-flex;
+  flex: 0 0 auto;
   max-width: 190px;
   min-height: 38px;
   align-items: center;
