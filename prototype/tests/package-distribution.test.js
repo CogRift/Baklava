@@ -122,6 +122,65 @@ test("distribution moves preserve appId and privilege but never transfer grants 
 });
 
 
+test("Root package overlays survive User/System distribution moves", async () => {
+  const store = new MemoryDurableStateStore();
+  const env = createPrototypeEnvironment({ documentRef: null, durableStateStore: store });
+  await env.ready;
+
+  const packageBlob = await createDemoBap(env.systemServices, {
+    id: "identity.root-overlay-move",
+    name: "Root overlay move",
+    requested: ["files.system.read", "files.system.write"]
+  });
+  const app = await env.core.installer.install(packageBlob, true, {
+    mode: "root", distribution: "user", ownerUid: "alice",
+    privilegeLevel: "root", privilegeConfirmed: true
+  });
+  const rootSession = env.kernel.createSession({
+    appId: app.id, uid: "alice", packageDistribution: "user"
+  });
+  const userRoot = "/users/alice/apps/" + app.id;
+  const editedModule = "export const rootMovePreserved = true;";
+  const createdModule = "export const rootCreatedDuringMove = true;";
+  await env.core.fs.writeFile(rootSession, userRoot + "/code/main.js", editedModule);
+  await env.core.fs.writeFile(rootSession, userRoot + "/code/root-created.js", createdModule);
+  assert.equal(env.core.installer.listPackages("alice")
+    .find(item => item.id === app.id && item.distribution === "user")?.localOverrideCount, 2);
+
+  const moved = await env.core.installer.move(
+    app.id, "system", true, "alice", "system", "user"
+  );
+  assert.equal(moved.id, app.id);
+  assert.equal(moved.distribution, "system");
+  assert.equal(moved.installMode, "isolation",
+    "a distribution move still revokes the previous Root execution profile");
+  const inventory = env.core.installer.listPackages("alice")
+    .find(item => item.id === app.id && item.distribution === "system");
+  assert.equal(inventory?.locallyModified, true);
+  assert.equal(inventory?.localOverrideCount, 2);
+  assert.equal(await env.systemServices.readInstalledModule(app.id, "code/main.js"), editedModule);
+  const auditorBlob = await createDemoBap(env.systemServices, {
+    id: "identity.root-overlay-auditor", name: "Root overlay auditor",
+    requested: ["files.system.read", "files.system.write"]
+  });
+  const auditor = await env.core.installer.install(auditorBlob, true, {
+    mode: "root", distribution: "system", privilegeLevel: "root", privilegeConfirmed: true
+  });
+  const auditorSession = env.kernel.createSession({
+    appId: auditor.id, uid: "system", packageDistribution: "system"
+  });
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(
+    auditorSession, "/system/apps/" + app.id + "/code/root-created.js"
+  )), createdModule, "new Root-created files remain visible after the package changes distribution");
+
+  const sourceRows = await store.list("systemfs/overrides/");
+  assert.equal(sourceRows.some(row => row.value?.path?.startsWith(userRoot + "/")), false,
+    "distribution move removes old-path overlay records in the same transaction");
+  assert.equal(sourceRows.some(row =>
+    row.value?.path?.startsWith("/system/apps/" + app.id + "/")), true,
+  "distribution move rebases and re-seals overlay records under the target canonical path");
+});
+
 test("normal user-area installs suppress privileged filesystem requests but retain app inventory permission", async () => {
   const env = createPrototypeEnvironment({ documentRef: null });
   await env.ready;

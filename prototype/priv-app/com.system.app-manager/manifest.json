@@ -1,7 +1,7 @@
 {
   "id": "com.system.app-manager",
   "name": "Application Manager Service",
-  "version": "0.2.5",
+  "version": "0.2.10",
   "execution_model": "main",
   "trusted_role": "system-service",
   "requested": [

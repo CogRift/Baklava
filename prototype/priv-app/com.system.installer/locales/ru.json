@@ -20,6 +20,7 @@
   "signature": "Подпись",
   "signatureUnverified": "проверяется ядром при установке",
   "packageLocation": "расположение",
+  "locallyModifiedByRoot": "Локально изменён Root",
   "desktopShortcut": "есть ярлык рабочего стола",
   "noDesktopShortcut": "без ярлыка рабочего стола",
   "systemPackage": "системный пакет",

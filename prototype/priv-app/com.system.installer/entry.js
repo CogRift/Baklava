@@ -601,7 +601,10 @@ export async function mountInstaller(root, { core, session, activity = null, int
         icon.glyph + "  " + app.name,
         app.id + " · " + app.version,
         packageType + " · " + category + " · " + location + " · " + privilege + " · " + profile + fileSummary +
-          (app.protected === true ? " · " + t("protectedSystemComponent") : ""),
+          (app.protected === true ? " · " + t("protectedSystemComponent") : "") +
+          (app.locallyModified === true
+            ? " · " + t("locallyModifiedByRoot") + (app.localOverrideCount > 0 ? " (" + app.localOverrideCount + ")" : "")
+            : ""),
         [...profileControl, ...actions]
       );
     }) : [Card(t("installed"), "", t("noPackages"))];

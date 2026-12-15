@@ -1,7 +1,7 @@
 {
   "schema": "baklava-offline-assets-v1",
   "version": 1,
-  "buildId": "7f942029b02f7572",
+  "buildId": "913c25cf45b9235f",
   "assets": [
     "./prototype/modules/activity-eligibility.js",
     "./prototype/modules/activity-manager.js",

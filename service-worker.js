@@ -1,4 +1,4 @@
-const CACHE_NAME = "baklava-static-7f942029b02f7572";
+const CACHE_NAME = "baklava-static-913c25cf45b9235f";
 const APP_BASE_URL = new URL(self.registration.scope);
 const APP_BASE_PATH = APP_BASE_URL.pathname;
 const OFFLINE_MANIFEST = "./prototype/runtime/offline-assets.json?v=1";

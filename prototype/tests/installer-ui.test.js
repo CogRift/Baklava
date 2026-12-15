@@ -150,11 +150,24 @@ test("System Installer renders its package picker, security profile, destination
     const rootPackage = await createDemoBap(env.systemServices, {
       id: "ui.move.root",
       name: "Moveable root package",
-      requested: []
+      requested: ["files.system.read", "files.system.write"]
     });
-    await env.core.installer.install(rootPackage, true, {
+    const installedRootPackage = await env.core.installer.install(rootPackage, true, {
       mode: "root", target: "priv-app", privilegeConfirmed: true
     });
+    const rootRecord = env.core.installer.listPackages("local").find(item => item.id === installedRootPackage.id);
+    const rootSession = env.kernel.createSession({ appId: installedRootPackage.id, uid: "local" });
+    const rootPackagePath = rootRecord.distribution === "system"
+      ? "/system/apps/" + rootRecord.id
+      : "/users/" + rootRecord.ownerUid + "/apps/" + rootRecord.id;
+    await env.core.fs.writeFile(rootSession, rootPackagePath + "/code/main.js",
+      "export const appManagerInventoryRootOverride = true;");
+    const inventory = await env.core.kernel.router.process(installerSession, "system.app-manager", {
+      action: "list", offset: 0, limit: 48
+    });
+    const modifiedRootPackage = inventory.items.find(item => item.id === installedRootPackage.id);
+    assert.equal(modifiedRootPackage?.locallyModified, true);
+    assert.ok(modifiedRootPackage.localOverrideCount > 0);
 
     const root = new FakeElement("div", documentRef);
     const dispose = await mountInstaller(root, { core: env.core, session: installerSession });
@@ -168,6 +181,8 @@ test("System Installer renders its package picker, security profile, destination
         "live system providers are visibly marked as protected");
       assert.match(root.textContent, /Application Manager Service/,
         "built-in system packages are shown in the same inventory");
+      assert.match(root.textContent, /Локально изменён Root/,
+        "the installed package card must distinguish Root-modified content from its signed base image");
       const mutableBaseImageCount = SYSTEM_PACKAGE_MANIFESTS.filter(item =>
         item.role !== "service" && item.role !== "permissions-manager" &&
         item.id !== "com.system.installer").length;

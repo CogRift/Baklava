@@ -333,7 +333,7 @@ test("signed Installer BAP imports the system AnchoredDialog semantic API", asyn
     "code/modules/semantic-components.js"
   ) || new Uint8Array());
   assert.equal(manifest.id, "com.system.installer");
-  assert.equal(manifest.version, "0.2.16");
+  assert.equal(manifest.version, "0.2.17");
   assert.equal(manifest.desktop, true);
   assert.equal(manifest.category, "system");
   assert.deepEqual(manifest.activities.map(item => item.id), ["main", "store", "details"]);

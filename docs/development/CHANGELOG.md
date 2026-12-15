@@ -1,3 +1,22 @@
+## 2026-12-15 — Root-writable installed package projection
+
+### Fixed
+- Removed the unconditional read-only denial that ran before Root authorization for `/system/apps/<appId>/` and `/users/<ownerUid>/apps/<appId>/`.
+- Added a persistent, Kernel-authenticated copy-on-write overlay for installed package paths. Root file writes/creation, unlink and file rename are reflected by Root VFS projection and runtime package reads, while original publisher-signed content-addressed BAP blobs remain immutable.
+- Kept package trust and authority metadata sealed: local overrides do not alter package identity, signer, distribution, requested capabilities, grants or privilege level. Non-Root write boundaries remain unchanged.
+- App Manager inventory now exposes `locallyModified` and `localOverrideCount`; System Installer visibly marks Root-modified packages separately from their signed base image.
+- Root package overlay entries are removed atomically with package uninstall so a later reinstall of the same app ID cannot inherit stale Root modifications.
+- User/System distribution moves now rebase and HMAC-reseal Root overlay records under the target canonical path in the same fenced transaction; modified modules, Root-created files and tombstones remain part of the installed projection.
+- Bumped the signed System App Manager package to **0.2.10** and Installer to **0.2.17**, ensuring installations see code changes as new releases instead of same-version archive replacement.
+- Updated SPEC §65 and the first-party app filesystem contract to distinguish immutable signed base blobs from the Root-writable installed VFS projection and its inventory trust indicator.
+
+### Verification
+- Root filesystem regression suite: **17/17 passed**, including System and User package edits, new files, file rename/unlink, directory listing, runtime module reads, durable Kernel reconstruction and tombstone recovery.
+- Package distribution relocation suite: **7/7 passed**, including User/System overlay rebase and HMAC reseal.
+- Installer UI suite: **12/12 passed**, including App Manager inventory and the visible Root-modified marker. System BAP bootstrap suite: **8/8 passed**.
+- Final full repository `npm test`: **passed** (exit code 0). `npm run check`: **passed**. `git diff --check`: **passed**.
+- `npm run build` rebuilt App Manager **0.2.10** and Installer **0.2.17**, updated the signed package indexes and verified **70/70 Ed25519-signed BAP archives**.
+
 ## 2026-12-14 — complete site-origin Reset
 
 ### Fixed

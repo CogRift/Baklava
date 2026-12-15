@@ -49,6 +49,8 @@ function packageInventorySummary(record) {
     fileCount: Number.isSafeInteger(record.fileCount) ? record.fileCount : 0,
     totalUncompressedBytes: Number.isSafeInteger(record.totalUncompressedBytes)
       ? record.totalUncompressedBytes : 0,
+    locallyModified: record.locallyModified === true,
+    localOverrideCount: Number.isSafeInteger(record.localOverrideCount) ? record.localOverrideCount : 0,
     requested: Array.isArray(record.requested) ? [...record.requested] : [],
     protected: record.distribution === "system" && PROTECTED_SYSTEM_PACKAGE_IDS.has(record.id)
   };
@@ -69,6 +71,8 @@ function inventoryEntry(record) {
       ? `/system/apps/${record.id}`
       : `/users/${record.ownerUid}/apps/${record.id}`,
     systemPackage: record.systemPackage === true,
+    locallyModified: record.locallyModified === true,
+    localOverrideCount: Number.isSafeInteger(record.localOverrideCount) ? record.localOverrideCount : 0,
     protected: record.distribution === "system" && PROTECTED_SYSTEM_PACKAGE_IDS.has(record.id),
     synthetic: false
   };
