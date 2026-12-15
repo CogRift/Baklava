@@ -1,3 +1,16 @@
+## 2026-12-15 — Root VFS legacy data projection and mount cleanup
+
+### Fixed
+- Root directory projection now includes legacy `user-file-v1` records for home and package-data trees instead of showing the containing directories as empty until the owning app first opens them. Each record is checked for its full package identity, inline byte length, SHA-256, HMAC seal and canonical durable key before its path becomes visible; normal owner access still performs the fenced migration to blob-backed `user-file-v2`.
+- Removed the obsolete global `/apps` mount. Installed package trees remain at `/system/apps/<appId>/` and `/users/<uid>/apps/<appId>/`; the corrected scoped data path includes distribution and owner UID, and the legacy `/apps` and `/priv-app` package namespaces are documented as non-mounts.
+- Added Root filesystem regression coverage for legacy System-package data projection, visibility of the parent `data/` directory, file read and v1-to-v2 migration. Root mount tests now assert that `/apps` is absent.
+
+### Verification
+- Full repository `npm test`: **755/755 passed** across **95 test files**. Focused Root/user filesystem suite: **17/17 passed**.
+- `npm run check`: **passed**. `git diff --check`: **passed**.
+- The standard `npm run verify:packages` wrapper initially aborted with exit **134** under the host's default thread pressure. Re-running `node tools/verify-bap-packages.mjs` with single-CPU affinity and `UV_THREADPOOL_SIZE=1` verified **70/70 Ed25519-signed BAP archives**.
+- Browser smoke and page screenshots remain blocked on this host: Chromium cannot create a thread (`pthread_create EAGAIN`) and Firefox headless exits **11** before producing an image. No desktop screenshot was used.
+
 ## 2026-12-15 — Root-writable installed package projection
 
 ### Fixed

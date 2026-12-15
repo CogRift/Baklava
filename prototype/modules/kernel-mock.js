@@ -33,7 +33,7 @@ const INDEPENDENT_START_WINDOW_MS = 60 * 1000;
 // These are real Kernel VFS mount points, not directories inferred from the
 // presence of files. Empty mounts remain visible and navigable to Root.
 const ROOT_VFS_MOUNT_PATHS = Object.freeze([
-  "/boot", "/sys", "/state", "/dom", "/vdom", "/apps", "/users", "/tmp", "/cache",
+  "/boot", "/sys", "/state", "/dom", "/vdom", "/users", "/tmp", "/cache",
   "/system", "/system/apps", "/vdom/nodes", "/tmp/vdom",
   "/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"
 ]);
@@ -4405,7 +4405,22 @@ export class MockKernel {
           identity.appId, identity.ownerUid, identity.distribution
         ));
       if (!isHome && !isAppData) continue;
-      if (record.schema === "user-file-v2") {
+      if (record.schema === "user-file-v1") {
+        // Root may encounter a legacy inline-content descriptor before its owner
+        // opens that data root. Verify it here so the parent app/data directories
+        // stay visible; the normal owner refresh migrates it to blob-backed v2.
+        if (!(record.content instanceof Uint8Array) ||
+            !Number.isSafeInteger(record.byteLength) || record.byteLength < 0 ||
+            record.content.byteLength !== record.byteLength ||
+            record.byteLength > 16 * 1024 * 1024 ||
+            !/^[a-f0-9]{64}$/i.test(record.sha256) ||
+            await this.#verifyUserFileSeal(record) !== true ||
+            key !== await this.#userFileKey(record.uid, record.appId, record.path)) continue;
+        const digest = new Uint8Array(await this.#crypto.subtle.digest("SHA-256", record.content));
+        const actual = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+        if (actual !== record.sha256) continue;
+        addPath(record.path, "file");
+      } else if (record.schema === "user-file-v2") {
         const blobPrefix = isHome
           ? "fs/home/" + record.uid + "/blobs/"
           : "fs/users/" + record.uid + "/" + identity.distribution + "/" +

@@ -194,9 +194,11 @@
 - `/vdom/nodes/<userUid>/<distribution>/<ownerUid>/<appId>/<nodeId>.json`: PERSISTENT индекс активного VDOM с revision и canonical source/live paths.
 - `/vdom/`: LIVE (nodes, events, mounts); индексные записи принадлежат Kernel и не являются пользовательскими файлами.
 - `/tmp/vdom/<userUid>/<distribution>/<ownerUid>/<appId>/<nodeId>.json`: PERSISTENT VDOM checkpoint текущего дерева с monotonic revision. Это явное durable-исключение из общего правила `/tmp`: TTL/LRU не удаляет последний подтверждённый VDOM checkpoint.
-- `/apps/`: MUTABLE (code/ read-only, data/ read-only).
+- `/system/apps/<appId>/`: пакетное дерево общей System-distribution; подписанный BAP остаётся неизменяемой базой, а подтверждённый Root может записывать отдельные локальные COW-overrides.
+- `/users/<uid>/apps/<appId>/`: пакетное дерево User-distribution с тем же разделением подписанной базы и Root COW-overrides.
 - `/users/<uid>/home/`: пользовательские файлы, принадлежащие UID и не относящиеся к приватным данным приложений.
-- `/users/<uid>/scoped/<app-id>/data/`: изолированное приватное хранилище ровно одного приложения; приложение получает read/write только внутри собственного UID/app namespace без дополнительного пользовательского разрешения. Это не является доступом к домашней папке или другим приложениям.
+- `/users/<uid>/scoped/<distribution>/<ownerUid>/<appId>/data/`: изолированное приватное хранилище ровно одной полной identity приложения; приложение получает read/write только внутри собственного UID/app namespace без дополнительного пользовательского разрешения. Это не является доступом к домашней папке или другим приложениям.
+- Legacy global `/apps/` и `/priv-app/` package namespaces не являются VFS mounts и не импортируются; `apps`/`priv-app` в install API — только compatibility aliases для выбора актуального distribution/privilege.
 - `/tmp/`: EPHEMERAL (TTL + LRU), кроме явно объявленного durable mount `/tmp/vdom/`.
 
 - `/dom/`, `/vdom/` и `/tmp/vdom/` — Kernel-owned mounts. Их нельзя изменять обычным `core.fs.writeFile`; изменения semantic DOM идут через session-bound `core.vdom` API и повторно проверяются Kernel. Root может перечислять и читать эти файлы через полный Root VFS, но index/source/live records остаются ограничены полной package identity.

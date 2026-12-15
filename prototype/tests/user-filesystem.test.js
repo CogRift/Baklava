@@ -481,8 +481,11 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
     .find(item => item.id === userPackage.id && item.distribution === "user")?.locallyModified, true);
 
   // Empty, declared VFS mounts remain browsable before any file is stored.
+  // The legacy global /apps package namespace is intentionally not mounted.
   const rootMounts = await env.core.fs.list(root, "/");
-  for (const name of ["apps", "boot", "cache", "dom", "state", "sys", "system", "tmp", "users", "vdom"]) {
+  assert.equal(rootMounts.some(item => item.name === "apps"), false);
+  await assert.rejects(env.core.fs.stat(root, "/apps"), error => error.code === "ENOENT");
+  for (const name of ["boot", "cache", "dom", "state", "sys", "system", "tmp", "users", "vdom"]) {
     assert.ok(rootMounts.some(item => item.name === name && item.type === "directory"),
       "Root must enumerate the empty or populated /" + name + " mount");
     assert.equal((await env.core.fs.stat(root, "/" + name)).type, "directory");
@@ -556,6 +559,41 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, otherAppPath)), "app-before-root");
   await env.core.fs.writeFile(root, otherAppPath, "app-after-root");
   assert.equal(new TextDecoder().decode(await env.core.fs.readFile(target, "private.txt")), "app-after-root");
+
+  // Root projection must keep legacy inline user-file-v1 descriptors visible
+  // before the owning data directory is opened and migrates them to v2.
+  const legacySystemDataPath = "/users/alice/scoped/system/system/" + systemPackage.id + "/data/legacy.txt";
+  const legacySystemAppRoot = legacySystemDataPath.slice(0, legacySystemDataPath.lastIndexOf("/data/"));
+  const legacyBytes = new TextEncoder().encode("legacy system package data");
+  const hex = value => Array.from(value, byte => byte.toString(16).padStart(2, "0")).join("");
+  const legacyDigest = hex(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", legacyBytes)));
+  const legacyDescriptor = {
+    schema: "user-file-v1", uid: "alice", appId: systemPackage.id,
+    distribution: "system", ownerUid: "system", path: legacySystemDataPath,
+    byteLength: legacyBytes.byteLength, sha256: legacyDigest, modifiedAt: Date.now()
+  };
+  const userFsKey = await env.durableStore.getOrCreateCryptoKey("security/user-fs-hmac-v1", globalThis.crypto);
+  const legacySeal = hex(new Uint8Array(await globalThis.crypto.subtle.sign(
+    "HMAC", userFsKey, new TextEncoder().encode(JSON.stringify(legacyDescriptor))
+  )));
+  const legacyPathHash = hex(new Uint8Array(await globalThis.crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(legacySystemDataPath)
+  )));
+  const legacyStorageKey = "fs/users/alice/system/system/" + systemPackage.id + "/" + legacyPathHash;
+  await env.durableStore.commit([{
+    type: "put", key: legacyStorageKey,
+    value: { ...legacyDescriptor, content: legacyBytes, seal: legacySeal }
+  }]);
+  assert.ok((await env.core.fs.list(root, legacySystemAppRoot))
+    .some(item => item.name === "data" && item.type === "directory"),
+  "Root must project the data directory from a valid legacy user-file-v1 descriptor");
+  const legacySystemDataRoot = legacySystemDataPath.slice(0, legacySystemDataPath.lastIndexOf("/"));
+  const legacyDataEntries = await env.core.fs.list(root, legacySystemDataRoot);
+  assert.ok(legacyDataEntries.some(item => item.name === "legacy.txt" && item.type === "file"));
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, legacySystemDataPath)),
+    "legacy system package data");
+  assert.equal((await env.durableStore.get(legacyStorageKey)).schema, "user-file-v2",
+    "opening the data root performs the normal fenced v1-to-v2 migration");
 
   // Root can also inspect and mutate VDOM paths through the same VFS facade.
   const vdomPath = "/vdom/nodes/local/priv.files.root-writer/root-state.json";
