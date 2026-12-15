@@ -385,6 +385,8 @@ export class MockKernel {
   #kernelProcessId = null;
   #files = new Map();
   #fileObjectIds = new Map();
+  #systemFsOverrides = new Set();
+  #systemFsDeletedPaths = new Set();
   #userFsFiles = new Map();
   #userFsMeta = new Map();
   #fifoStates = new Map();
@@ -1414,6 +1416,26 @@ export class MockKernel {
     });
   }
 
+  #isPackagePayloadPath(path) {
+    if (typeof path !== "string" || path.length > 512) return false;
+    const parts = path.split("/").filter(Boolean);
+    if (parts[0] === "system") {
+      return parts.length >= 4 && parts[1] === "apps" && SAFE_ID.test(parts[2]);
+    }
+    if (parts[0] === "users") {
+      return parts.length >= 5 && SAFE_ID.test(parts[1]) && parts[2] === "apps" && SAFE_ID.test(parts[3]);
+    }
+    return false;
+  }
+
+  #packageLocalOverrideCount(record) {
+    const root = packageFileRoot(record).replace(/\/$/, "") + "/";
+    let count = 0;
+    for (const path of this.#systemFsOverrides) if (path.startsWith(root)) count++;
+    for (const path of this.#systemFsDeletedPaths) if (path.startsWith(root)) count++;
+    return count;
+  }
+
   #isSystemFsPersistablePath(path) {
     if (typeof path !== "string" || !path.startsWith("/") || path === "/" || path.length > 512) return false;
     try {
@@ -1423,7 +1445,8 @@ export class MockKernel {
     }
     const first = path.split("/").filter(Boolean)[0] || "";
     const segments = path.split("/").filter(Boolean);
-    if (["users", "security", "system", "packages"].includes(first)) return false;
+    if (["users", "security", "system", "packages"].includes(first) &&
+        !this.#isPackagePayloadPath(path)) return false;
     if (["/tmp/scoped", "/tmp/dom", "/cache/scoped", "/cache/raw"].some(prefix =>
       path === prefix || path.startsWith(prefix + "/"))) return false;
     if (this.#isCodeSpaceStatePath(path)) return false;
@@ -1521,6 +1544,15 @@ export class MockKernel {
     }
 
     for (const { path, record } of records) {
+      if (this.#isPackagePayloadPath(path)) {
+        if (record.kind === "deleted") {
+          this.#systemFsOverrides.delete(path);
+          this.#systemFsDeletedPaths.add(path);
+        } else {
+          this.#systemFsOverrides.add(path);
+          this.#systemFsDeletedPaths.delete(path);
+        }
+      }
       if (record.kind === "file") {
         this.#userFsMeta.delete(path);
         this.#files.set(path, record.content.slice());
@@ -1629,6 +1661,15 @@ export class MockKernel {
       .sort((a, b) => a.record.path.split("/").length - b.record.path.split("/").length ||
         a.record.path.localeCompare(b.record.path));
     for (const { record } of accepted) {
+      if (this.#isPackagePayloadPath(record.path)) {
+        if (record.kind === "deleted") {
+          this.#systemFsOverrides.delete(record.path);
+          this.#systemFsDeletedPaths.add(record.path);
+        } else {
+          this.#systemFsOverrides.add(record.path);
+          this.#systemFsDeletedPaths.delete(record.path);
+        }
+      }
       if (record.kind === "file") {
         this.#userFsMeta.delete(record.path);
         this.#files.set(record.path, record.content.slice());
@@ -3731,14 +3772,6 @@ export class MockKernel {
     const normalized = normalizeFsPath(path);
     const first = normalized.split("/")[1];
 
-    // Installed package payloads are exposed as a verified read-only Root
-    // projection. Writes must go through the signed package installer.
-    if (operation === "write" &&
-        (/^\/system\/apps(?:\/|$)/.test(normalized) ||
-         /^\/users\/[^/]+\/apps(?:\/|$)/.test(normalized))) {
-      throw new KernelError("EROFS", "Installed package payloads are publisher-signed and read-only");
-    }
-
     // A confirmed Root session owns the complete VFS namespace. The check is
     // bound to the exact installed package profile and its Kernel grants; it is
     // not inferred from a client-supplied path or privilege-level field.
@@ -3851,7 +3884,7 @@ export class MockKernel {
   }
 
   #rootPackageNode(path) {
-    if (typeof path !== "string") return null;
+    if (typeof path !== "string" || this.#systemFsDeletedPaths.has(path)) return null;
     for (const record of this.#installedApps.values()) {
       const root = packageFileRoot(record).replace(/\/$/, "");
       const userRoot = record.distribution === "user" ? "/users/" + record.ownerUid : null;
@@ -3861,11 +3894,29 @@ export class MockKernel {
       }
       if (!path.startsWith(root + "/")) continue;
       const relative = path.slice(root.length + 1);
+      const overrideMeta = this.#userFsMeta.get(path);
+      if (this.#systemFsOverrides.has(path)) {
+        if (overrideMeta?.kind === "directory") {
+          return { record, relative, type: "directory", size: 0 };
+        }
+        const override = this.#files.get(path);
+        if (override instanceof Uint8Array) {
+          return { record, relative, type: "file", size: override.byteLength };
+        }
+      }
       if (record.entryPaths?.includes(relative)) {
         const index = this.#packageFileIndexes.get(packageRegistryKey(record));
-        return { record, relative, type: "file", size: index?.sizes?.get(relative) ?? 0 };
+        const override = this.#files.get(path);
+        return {
+          record, relative, type: "file",
+          size: override instanceof Uint8Array ? override.byteLength : index?.sizes?.get(relative) ?? 0
+        };
       }
-      if (record.entryPaths?.some(entry => entry.startsWith(relative + "/"))) {
+      const hasSignedChildren = record.entryPaths?.some(entry =>
+        entry.startsWith(relative + "/") && !this.#systemFsDeletedPaths.has(root + "/" + entry));
+      const hasOverlayChildren = [...this.#systemFsOverrides].some(candidate =>
+        candidate.startsWith(path + "/") && !this.#systemFsDeletedPaths.has(candidate));
+      if (hasSignedChildren || hasOverlayChildren) {
         return { record, relative, type: "directory", size: 0 };
       }
     }
@@ -3895,10 +3946,23 @@ export class MockKernel {
       if (relative === null) continue;
       for (const entry of record.entryPaths || []) {
         if (relative && !entry.startsWith(relative + "/")) continue;
+        const fullPath = root + "/" + entry;
+        if (this.#systemFsDeletedPaths.has(fullPath)) continue;
         const remainder = relative ? entry.slice(relative.length + 1) : entry;
         if (!remainder) continue;
         const separator = remainder.indexOf("/");
         add(separator < 0 ? remainder : remainder.slice(0, separator), separator < 0 ? "file" : "directory");
+      }
+      for (const fullPath of this.#systemFsOverrides) {
+        if (!fullPath.startsWith(root + "/") || this.#systemFsDeletedPaths.has(fullPath)) continue;
+        const overlayRelative = fullPath.slice(root.length + 1);
+        if (relative && !overlayRelative.startsWith(relative + "/")) continue;
+        const remainder = relative ? overlayRelative.slice(relative.length + 1) : overlayRelative;
+        if (!remainder) continue;
+        const separator = remainder.indexOf("/");
+        const type = separator >= 0 || this.#userFsMeta.get(fullPath)?.kind === "directory"
+          ? "directory" : "file";
+        add(separator < 0 ? remainder : remainder.slice(0, separator), type);
       }
     }
     return [...children.values()].sort((a, b) =>
@@ -4104,6 +4168,9 @@ export class MockKernel {
           path: resolved, appId: packageNode.record.id,
           distribution: packageNode.record.distribution, ownerUid: packageNode.record.ownerUid
         });
+        if (this.#systemFsOverrides.has(resolved)) {
+          return this.#readSystemFsFileForCompare(resolved);
+        }
         return this.#readInstalledBapPackageFile(packageNode.record, packageNode.relative);
       }
       const special = this.#userFsMeta.get(resolved);
@@ -4148,7 +4215,10 @@ export class MockKernel {
         });
         return { bytesWritten: content.byteLength, durable: false };
       }
-      if (requested.startsWith("/users/") && !userDataPath) {
+      const packageProjectionPath = this.#hasRootFsAccess(session) &&
+        this.#isPackagePayloadPath(requested) &&
+        this.#rootPackageNode(requested.slice(0, requested.lastIndexOf("/")) || "/")?.type === "directory";
+      if (requested.startsWith("/users/") && !userDataPath && !packageProjectionPath) {
         throw new KernelError("EISDIR", "The user filesystem mount root is a directory");
       }
       const content = bytes(value);
@@ -4245,6 +4315,17 @@ export class MockKernel {
           });
           return existed;
         }, "write");
+      }
+      const rootPackageNode = this.#hasRootFsAccess(session) ? this.#rootPackageNode(normalized) : null;
+      if (rootPackageNode?.type === "file") {
+        const persisted = await this.#persistSystemFsUpdates(session,
+          new Map([[normalized, { kind: "deleted" }]]));
+        this.#recordAuditEvent("fs.root.package.unlink", session, {
+          path: normalized, appId: rootPackageNode.record.id,
+          distribution: rootPackageNode.record.distribution, ownerUid: rootPackageNode.record.ownerUid,
+          durable: persisted.durable
+        });
+        return true;
       }
       if (normalized.startsWith("/users/") || normalized === "/") throw new KernelError("EISDIR");
       const meta = this.#userFsMeta.get(normalized);
@@ -4861,6 +4942,31 @@ export class MockKernel {
       const systemMutationAccess = rootAccess || systemWriteAccess;
       if (source === "/" || destination === "/") throw new KernelError("EBUSY");
       if (source.split("/")[1] !== destination.split("/")[1] && !systemMutationAccess) throw new KernelError("EXDEV");
+      const sourcePackageNode = rootAccess ? this.#rootPackageNode(source) : null;
+      if (sourcePackageNode?.type === "file") {
+        if (this.#rootPackageNode(destination) || this.#files.has(destination) ||
+            this.#userFsMeta.has(destination) || this.#systemPathHasChildren(destination)) {
+          throw new KernelError("EEXIST");
+        }
+        const destinationParent = destination.slice(0, destination.lastIndexOf("/")) || "/";
+        if (!this.#systemPathIsDirectory(destinationParent)) {
+          throw new KernelError(this.#files.has(destinationParent) ? "ENOTDIR" : "ENOENT");
+        }
+        if (!this.#canWriteSystemPath(session, destination)) throw new KernelError("EACCES");
+        const content = this.#systemFsOverrides.has(source)
+          ? await this.#readSystemFsFileForCompare(source)
+          : await this.#readInstalledBapPackageFile(sourcePackageNode.record, sourcePackageNode.relative);
+        const persisted = await this.#persistSystemFsUpdates(session, new Map([
+          [source, { kind: "deleted" }],
+          [destination, { kind: "file", content }]
+        ]));
+        this.#recordAuditEvent("fs.root.package.rename", session, {
+          from: source, to: destination, appId: sourcePackageNode.record.id,
+          distribution: sourcePackageNode.record.distribution,
+          ownerUid: sourcePackageNode.record.ownerUid, durable: persisted.durable
+        });
+        return { moved: 1 };
+      }
       const sourceOwner = this.#userFsOwnerSession(session, source);
       const destinationOwner = this.#userFsOwnerSession(session, destination);
       if (source.startsWith("/users/") || destination.startsWith("/users/")) {
@@ -6840,7 +6946,10 @@ export class MockKernel {
     const key = packageRegistryKey(identity);
     const prefix = packageDurablePrefix(identity);
     const packageRoot = packageFileRoot(identity);
-    return this.#withDurableLease(this.#packageLockKey(identity), async lease => this.#withGate(async () => {
+    const uninstallLeaseKeys = [
+      this.#packageLockKey(identity), "systemfs/locks/tree"
+    ].sort();
+    return this.#withDurableLeases(uninstallLeaseKeys, async leases => this.#withGate(async () => {
       const current = await this.#refreshInstalledApp(appId, identity.ownerUid, identity.distribution);
       if (!current || packageRegistryKey(current) !== key) throw new KernelError("ESTALE", "Package identity changed before removal");
       const operations = [];
@@ -6860,6 +6969,11 @@ export class MockKernel {
         const stagingPrefix = "packages-v2/staging/" + identity.distribution + "/" + identity.ownerUid + "/" + appId + "/";
         const stageKeys = await this.#durableStore.listKeys(stagingPrefix);
         operations.push(...stageKeys.map(key => ({ type: "delete", key })));
+        const overlayRows = await this.#durableStore.list("systemfs/overrides/");
+        operations.push(...overlayRows.filter(row =>
+          typeof row.value?.path === "string" && row.value.path.startsWith(packageRoot) &&
+          this.#isPackagePayloadPath(row.value.path)
+        ).map(row => ({ type: "delete", key: row.key })));
         if (identity.distribution === "system" &&
             (this.#preinstalledAppIds.has(appId) || record.systemPackage === true)) {
           operations.push({
@@ -6869,15 +6983,33 @@ export class MockKernel {
         }
         if (operations.length > 10000) throw new KernelError("E2BIG", "Package removal exceeds durable transaction limit");
         if (operations.length) {
-          await lease.renew();
-          await lease.commit(operations);
+          for (const lease of leases) await lease.renew();
+          if (typeof this.#durableStore.commitWithLeases !== "function") {
+            throw new KernelError("ENOTSUP", "Package removal requires fenced package and filesystem cleanup");
+          }
+          await this.#durableStore.commitWithLeases(leases, operations);
         }
       }
       if (identity.distribution === "system" &&
           (this.#preinstalledAppIds.has(appId) || record.systemPackage === true)) {
         this.#preinstallSuppressed.add(appId);
       }
-      for (const path of [...this.#files.keys()]) if (path.startsWith(packageRoot)) this.#files.delete(path);
+      for (const path of [...this.#files.keys()]) if (path.startsWith(packageRoot)) {
+        this.#files.delete(path);
+        this.#fileObjectIds.delete(path);
+      }
+      for (const path of [...this.#systemFsOverrides]) {
+        if (path.startsWith(packageRoot)) this.#systemFsOverrides.delete(path);
+      }
+      for (const path of [...this.#systemFsDeletedPaths]) {
+        if (path.startsWith(packageRoot)) this.#systemFsDeletedPaths.delete(path);
+      }
+      for (const path of [...this.#userFsMeta.keys()]) {
+        if (path.startsWith(packageRoot)) {
+          this.#userFsMeta.delete(path);
+          this.#fifoStates.delete(path);
+        }
+      }
       for (const path of [...this.#files.keys()]) {
         const owner = parsePackageDataPath(path);
         if (owner?.appId === appId && owner.distribution === identity.distribution && owner.ownerUid === identity.ownerUid) {
@@ -6944,7 +7076,8 @@ export class MockKernel {
     const sourcePrefix = packageDurablePrefix(source);
     const sourceRoot = packageFileRoot(source);
     return this.#withDurableLeases([
-      this.#packageLockKey(source), this.#packageLockKey(targetIdentity)
+      this.#packageLockKey(source), this.#packageLockKey(targetIdentity),
+      "systemfs/locks/tree"
     ], async leases => this.#withGate(async () => {
       const current = await this.#refreshInstalledApp(appId, source.ownerUid, source.distribution);
       if (!current || packageRegistryKey(current) !== sourceKey) {
@@ -7001,9 +7134,58 @@ export class MockKernel {
         quarantineProfile: nextInstallMode === "quarantine" ? current.quarantineProfile : null
       });
       const operations = [];
+      const overlayMoves = [];
+      const overlayPaths = new Set([
+        ...[...this.#systemFsOverrides].filter(path => path.startsWith(sourceRoot)),
+        ...[...this.#systemFsDeletedPaths].filter(path => path.startsWith(sourceRoot))
+      ]);
       let metaNext = null;
       if (this.#durableStore) {
+        const overlayRows = await this.#durableStore.list("systemfs/overrides/");
+        for (const row of overlayRows) {
+          const record = row.value;
+          if (typeof record?.path !== "string" || !record.path.startsWith(sourceRoot) ||
+              !this.#isPackagePayloadPath(record.path)) continue;
+          if (row.key !== await this.#systemFsStorageKey(record.path) ||
+              await this.#verifySystemFsRecord(record) !== true) {
+            throw new KernelError("E_INTEGRITY", "Root package overlay failed integrity validation during distribution move");
+          }
+          overlayPaths.add(record.path);
+        }
+        for (const sourcePath of [...overlayPaths].sort()) {
+          const sourceKeyForOverlay = await this.#systemFsStorageKey(sourcePath);
+          let sourceOverlay = await this.#durableStore.get(sourceKeyForOverlay);
+          if (!sourceOverlay) {
+            const kind = this.#systemFsDeletedPaths.has(sourcePath) ? "deleted"
+              : this.#userFsMeta.get(sourcePath)?.kind === "directory" ? "directory" : "file";
+            const content = kind === "file" ? this.#files.get(sourcePath) : null;
+            if (kind === "file" && !(content instanceof Uint8Array)) {
+              throw new KernelError("E_INTEGRITY", "Root package override content is unavailable during distribution move");
+            }
+            sourceOverlay = await this.#makeSystemFsRecord(sourcePath, kind, content);
+          }
+          const targetPath = targetRoot + sourcePath.slice(sourceRoot.length);
+          if (!this.#isPackagePayloadPath(targetPath)) {
+            throw new KernelError("EINVAL", "Root package overlay target path is invalid after distribution move");
+          }
+          const targetKeyForOverlay = await this.#systemFsStorageKey(targetPath);
+          if (await this.#durableStore.get(targetKeyForOverlay)) {
+            throw new KernelError("EEXIST", "A Root overlay already exists at the target package path");
+          }
+          const targetOverlay = await this.#makeSystemFsRecord(
+            targetPath, sourceOverlay.kind, sourceOverlay.content ?? null
+          );
+          overlayMoves.push({
+            sourcePath, targetPath,
+            sourceKey: sourceKeyForOverlay, targetKey: targetKeyForOverlay,
+            sourceRecord: sourceOverlay, targetRecord: targetOverlay
+          });
+        }
         const packageKeys = await this.#durableStore.listKeys(sourcePrefix);
+        operations.push(...overlayMoves.flatMap(item => [
+          { type: "delete", key: item.sourceKey },
+          { type: "put", key: item.targetKey, value: item.targetRecord }
+        ]));
         metaNext = {
           ...meta,
           distribution: targetIdentity.distribution,
@@ -7036,6 +7218,20 @@ export class MockKernel {
             key: this.#grantStorageKey(targetIdentity.ownerUid, appId, capability, targetIdentity),
             value: grant
           });
+        }
+      } else {
+        for (const sourcePath of [...overlayPaths].sort()) {
+          const targetPath = targetRoot + sourcePath.slice(sourceRoot.length);
+          if (!this.#isPackagePayloadPath(targetPath) ||
+              this.#systemFsOverrides.has(targetPath) || this.#systemFsDeletedPaths.has(targetPath)) {
+            throw new KernelError("EEXIST", "A Root overlay already exists at the target package path");
+          }
+          const kind = this.#systemFsDeletedPaths.has(sourcePath) ? "deleted"
+            : this.#userFsMeta.get(sourcePath)?.kind === "directory" ? "directory" : "file";
+          if (kind === "file" && !(this.#files.get(sourcePath) instanceof Uint8Array)) {
+            throw new KernelError("E_INTEGRITY", "Root package override content is unavailable during distribution move");
+          }
+          overlayMoves.push({ sourcePath, targetPath, targetRecord: { kind } });
         }
       }
       // Grants are bound to the old package identity. Never copy them to the new identity.
@@ -7071,8 +7267,35 @@ export class MockKernel {
           grantedAt: Date.now(), managed: true, source: "install-profile"
         });
       }
-      for (const [path, content] of moving) this.#files.set(targetRoot + path.slice(sourceRoot.length), content.slice());
-      for (const [path] of moving) this.#files.delete(path);
+      for (const [path, content] of moving) {
+        const targetPath = targetRoot + path.slice(sourceRoot.length);
+        this.#files.set(targetPath, content.slice());
+        const objectId = this.#fileObjectIds.get(path);
+        if (objectId) this.#fileObjectIds.set(targetPath, objectId);
+        this.#files.delete(path);
+        this.#fileObjectIds.delete(path);
+      }
+      for (const [path, descriptor] of [...this.#userFsMeta.entries()]) {
+        if (!path.startsWith(sourceRoot)) continue;
+        const targetPath = targetRoot + path.slice(sourceRoot.length);
+        this.#userFsMeta.set(targetPath, { ...descriptor });
+        this.#userFsMeta.delete(path);
+      }
+      for (const item of overlayMoves) {
+        this.#systemFsOverrides.delete(item.sourcePath);
+        this.#systemFsDeletedPaths.delete(item.sourcePath);
+        if (item.targetRecord.kind === "deleted") {
+          this.#systemFsDeletedPaths.add(item.targetPath);
+        } else {
+          this.#systemFsOverrides.add(item.targetPath);
+        }
+      }
+      for (const sourcePath of overlayPaths) {
+        if (this.#systemFsOverrides.has(sourcePath) || this.#systemFsDeletedPaths.has(sourcePath)) continue;
+        const targetPath = targetRoot + sourcePath.slice(sourceRoot.length);
+        const kind = this.#userFsMeta.get(targetPath)?.kind;
+        if (kind === "directory") this.#systemFsOverrides.add(targetPath);
+      }
       this.#installedApps.deleteRecord(current);
       this.#appRegistrySeals.delete(sourceKey);
       const movedFileIndex = this.#packageFileIndexes.get(sourceKey);
@@ -7404,6 +7627,13 @@ export class MockKernel {
 
   async #readInstalledBapPackageFile(record, path) {
     const root = packageFileRoot(record);
+    const projectedPath = root + path;
+    if (this.#systemFsDeletedPaths.has(projectedPath)) {
+      throw new KernelError("ENOENT", "Installed package entry was removed by Root");
+    }
+    if (this.#systemFsOverrides.has(projectedPath)) {
+      return this.#readSystemFsFileForCompare(projectedPath);
+    }
     const index = this.#packageFileIndexes.get(packageRegistryKey(record));
     const expectedDigest = index?.digests?.get(path);
     const expectedSize = index?.sizes?.get(path);
@@ -7524,7 +7754,15 @@ export class MockKernel {
     if (!SAFE_ID.test(uid)) throw new KernelError("EINVAL", "Invalid package inventory UID");
     return [...this.#installedApps.values()]
       .filter(record => record.distribution === "system" || (record.distribution === "user" && record.ownerUid === uid))
-      .map(record => ({ ...record, requested: [...record.requested] }))
+      .map(record => {
+        const localOverrideCount = this.#packageLocalOverrideCount(record);
+        return {
+          ...record,
+          requested: [...record.requested],
+          locallyModified: localOverrideCount > 0,
+          localOverrideCount
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id) || a.distribution.localeCompare(b.distribution));
   }
 

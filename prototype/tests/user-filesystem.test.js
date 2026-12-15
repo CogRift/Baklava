@@ -408,16 +408,19 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   assert.equal(env.kernel.hasGrant(root, "files.system.read"), true);
   assert.equal(env.kernel.hasGrant(root, "files.system.write"), true);
 
+  const systemPackageBap = await createDemoBap(env.systemServices, {
+    id: "filesystem.root-system-package", name: "Root System Package"
+  });
   const systemPackage = await env.core.installer.install(
-    await createDemoBap(env.systemServices, {
-      id: "filesystem.root-system-package", name: "Root System Package"
-    }),
-    true,
-    { mode: "isolation", distribution: "system" }
+    systemPackageBap, true, { mode: "isolation", distribution: "system" }
   );
+  const pristineSystemInventory = env.core.installer.listPackages("local")
+    .find(item => item.id === systemPackage.id && item.distribution === "system");
+  assert.equal(pristineSystemInventory?.locallyModified, false);
+  assert.equal(pristineSystemInventory?.localOverrideCount, 0);
 
-  // Root sees the package registry as a read-only VFS tree without loading
-  // package blobs until a specific file is read.
+  // Root sees a lazy package VFS projection; package blobs are loaded only
+  // when a specific file is read, and edits are persisted as local overrides.
   const systemApps = await env.core.fs.list(root, "/system/apps");
   assert.ok(systemApps.some(item => item.name === systemPackage.id && item.type === "directory"));
   const systemPackageRoot = "/system/apps/" + systemPackage.id;
@@ -438,12 +441,44 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   assert.equal((await env.core.fs.stat(root, systemPackageRoot + "/manifest.json")).type, "file");
   assert.equal((await env.core.fs.lstat(root, systemPackageRoot + "/code")).type, "directory");
   assert.equal((await env.kernel.resolve(root, systemPackageRoot + "/assets/icon.svg")).type, "file");
-  await assert.rejects(env.core.fs.writeFile(root, systemPackageRoot + "/manifest.json", "{}"),
-    error => error.code === "EROFS");
-  await assert.rejects(env.core.fs.unlink(root, systemPackageRoot + "/manifest.json"),
-    error => error.code === "EROFS");
-  await assert.rejects(env.core.fs.rename(root, systemPackageRoot + "/manifest.json",
-    systemPackageRoot + "/manifest-copy.json"), error => error.code === "EROFS");
+  // Root edits an installed package through the writable VFS overlay. The
+  // signed content-addressed base remains intact, while VFS and runtime reads
+  // resolve to the Root override.
+  const editedModule = "export const rootEdited = true;";
+  await env.core.fs.writeFile(root, systemPackageRoot + "/code/main.js", editedModule);
+  assert.equal(new TextDecoder().decode(
+    await env.core.fs.readFile(root, systemPackageRoot + "/code/main.js")
+  ), editedModule);
+  assert.equal(await env.systemServices.readInstalledModule(systemPackage.id, "code/main.js"), editedModule);
+  const editedSystemInventory = env.core.installer.listPackages("local")
+    .find(item => item.id === systemPackage.id && item.distribution === "system");
+  assert.equal(editedSystemInventory?.locallyModified, true);
+  assert.ok(editedSystemInventory.localOverrideCount > 0);
+
+  const addedPath = systemPackageRoot + "/code/root-patched.js";
+  const renamedPath = systemPackageRoot + "/code/root-patched-renamed.js";
+  await env.core.fs.writeFile(root, addedPath, "export const addedByRoot = true;");
+  assert.ok((await env.core.fs.list(root, systemPackageRoot + "/code"))
+    .some(item => item.name === "root-patched.js" && item.type === "file"));
+  await env.core.fs.rename(root, addedPath, renamedPath);
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, renamedPath)),
+    "export const addedByRoot = true;");
+  await env.core.fs.unlink(root, renamedPath);
+  await assert.rejects(env.core.fs.readFile(root, renamedPath), error => error.code === "ENOENT");
+  assert.ok(!(await env.core.fs.list(root, systemPackageRoot + "/code"))
+    .some(item => item.name === "root-patched-renamed.js"));
+
+  const userPackage = await env.core.installer.install(
+    await createDemoBap(env.systemServices, {
+      id: "filesystem.root-user-package", name: "Root User Package"
+    }), true
+  );
+  const userPackageModule = "/users/local/apps/" + userPackage.id + "/code/main.js";
+  await env.core.fs.writeFile(root, userPackageModule, "export const userRootEdited = true;");
+  assert.equal(new TextDecoder().decode(await env.core.fs.readFile(root, userPackageModule)),
+    "export const userRootEdited = true;");
+  assert.equal(env.core.installer.listPackages("local")
+    .find(item => item.id === userPackage.id && item.distribution === "user")?.locallyModified, true);
 
   // Empty, declared VFS mounts remain browsable before any file is stored.
   const rootMounts = await env.core.fs.list(root, "/");
@@ -550,6 +585,19 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
   const recovered = createPrototypeEnvironment({ documentRef:null, durableStateStore:env.durableStore });
   await recovered.ready;
   const recoveredRoot = recovered.kernel.createSession({ appId:installed.id, uid:"local" });
+  assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(
+    recoveredRoot, systemPackageRoot + "/code/main.js"
+  )), editedModule, "Root package overrides survive Kernel reconstruction");
+  assert.equal(await recovered.systemServices.readInstalledModule(systemPackage.id, "code/main.js"),
+    editedModule, "runtime module loading keeps resolving the Root override after recovery");
+  assert.equal(recovered.core.installer.listPackages("local")
+    .find(item => item.id === systemPackage.id && item.distribution === "system")?.locallyModified, true,
+  "App Manager inventory marks the recovered System package as locally modified");
+  assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(
+    recoveredRoot, userPackageModule
+  )), "export const userRootEdited = true;", "User-distribution package overrides survive recovery");
+  await assert.rejects(recovered.core.fs.readFile(recoveredRoot, renamedPath),
+    error => error.code === "ENOENT", "package tombstones survive Kernel reconstruction");
   const recoveredUsers = await recovered.core.fs.list(recoveredRoot, "/");
   assert.ok(recoveredUsers.some(item => item.name === "users" && item.type === "directory"));
   const recoveredSystemApps = await recovered.core.fs.list(recoveredRoot, "/system/apps");
@@ -579,6 +627,17 @@ test("confirmed Root profile can browse and mutate the complete VFS across user,
     "/users/alice/home/root-home.txt")), "home-after-root");
   assert.equal(new TextDecoder().decode(await recovered.core.fs.readFile(recoveredRoot,
     "/users/alice/scoped/user/alice/filesystem.root-target/data/private.txt")), "app-after-root");
+
+  await recovered.core.installer.uninstall(systemPackage.id, "system", "system");
+  const cleanReinstall = await recovered.core.installer.install(systemPackageBap, true, {
+    mode: "isolation", distribution: "system"
+  });
+  assert.equal(cleanReinstall.id, systemPackage.id);
+  assert.equal(recovered.core.installer.listPackages("local")
+    .find(item => item.id === systemPackage.id && item.distribution === "system")?.locallyModified, false,
+  "uninstall must remove Root overrides so a clean reinstall starts from the signed BAP payload");
+  assert.notEqual(await recovered.systemServices.readInstalledModule(systemPackage.id, "code/main.js"),
+    editedModule, "a same-ID reinstall must not inherit the previous installation's Root override");
 });
 
 test("files.system.write cannot be used outside a confirmed Root-profile package", async () => {

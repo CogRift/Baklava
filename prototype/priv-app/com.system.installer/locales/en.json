@@ -20,6 +20,7 @@
   "signature": "Signature",
   "signatureUnverified": "verified by Kernel during install",
   "packageLocation": "location",
+  "locallyModifiedByRoot": "Locally modified by Root",
   "desktopShortcut": "desktop shortcut enabled",
   "noDesktopShortcut": "no desktop shortcut",
   "systemPackage": "system package",
